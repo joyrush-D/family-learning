@@ -200,6 +200,39 @@ class TopicRollupTest(unittest.TestCase):
         self.assertEqual((by_name['count'], by_name['topic_id']), (1, ''), by_name)
 
 
+    def test_advice_turns_the_weakest_topic_into_one_action(self):
+        for index in range(3):
+            self.save_wrong(day(0), '10以内的加法', label='第%d题' % (index + 1))
+        self.save_wrong(day(0), '20以内的退位减法', label='第9题')
+        code, out = self.request('/api/wrong/advice?days=30&limit=3')
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(out['advice']), 1, out['advice'])
+        row = out['advice'][0]
+        self.assertEqual((row['name'], row['action'], row['open']), ('10以内的加法', 'correct', 3), row)
+        self.assertIn('没订正', row['headline'])
+        self.assertEqual(row['sample']['label'], '第3题', row['sample'])
+        self.assertEqual(out['pending']['count'], 0)
+
+    def test_a_weak_topic_can_be_put_on_the_review_calendar_once(self):
+        for index in range(3):
+            self.save_wrong(day(0), '10以内的加法', label='第%d题' % (index + 1))
+        body = dict(child=self.child, day='2026-03-02', topic='10以内的加法', request_key='r' + 'a' * 31)
+        code, first = self.request('/api/wrong/review', body)
+        self.assertEqual(code, 200, first)
+        event = first['event']
+        self.assertEqual((event['day'], event['start_time'], event['end_time']), ('2026-03-02', '19:30', '19:50'), event)
+        self.assertEqual(event['title'], '复习：10以内的加法')
+        code, again = self.request('/api/wrong/review', body)
+        self.assertEqual(code, 200, again)
+        self.assertEqual(again['event']['id'], event['id'], again)
+        with sqlite3.connect(self.db) as c:
+            rows = c.execute('SELECT id,title,note,child_ids FROM calendar_events WHERE id=?', (event['id'],)).fetchall()
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn('来自错题本', rows[0][2])
+        code, missing = self.request('/api/wrong/review', dict(body, topic='20以内的退位减法', request_key='s' + 'a' * 31))
+        self.assertEqual((code, missing['code']), (409, 'wrong_topic_absent'), missing)
+
+
     def test_an_unknown_window_is_a_plain_400(self):
         for bad in ('soon', '0', '99999'):
             code, out = self.request('/api/wrong/topics?days=' + bad)

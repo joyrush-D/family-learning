@@ -320,6 +320,71 @@ class Store:
         return dict(days=days, window=dict(start=start, today=today.isoformat()),
                     topics=out, pending=dict(count=pending))
 
+    def advice(self, days='30', limit=3):
+        """薄弱点的可执行建议：每条带证据与一个明确动作（只读）。"""
+        try:
+            want = int(str(limit))
+        except (TypeError, ValueError):
+            raise ValueError('建议条数请用 1 到 5')
+        if not 1 <= want <= 5:
+            raise ValueError('建议条数请用 1 到 5')
+        rollup = self.topics(days)
+        weak = [row for row in rollup['topics'] if row['weak']][:want]
+        out = []
+        for topic in weak:
+            items = self.topic_items(topic['topic_id'] or topic['name'], days)['items']
+            sample = items[0] if items else None
+            if topic['open']:
+                action, headline = 'correct', '先订正：还有 %d 题没订正' % topic['open']
+            elif topic['score'] >= 3:
+                action, headline = 'retest', '反复错：明天用同类型 3 题复测'
+            else:
+                action, headline = 'practice', '再练：找 5 题同类型练一遍'
+            out.append(dict(name=topic['name'], topic_id=topic['topic_id'], days=topic['days'],
+                            items=topic['items'], open=topic['open'], score=topic['score'],
+                            tier=topic['tier'], reason=topic['reason'], action=action, headline=headline,
+                            sample=dict(id=sample['id'], label=sample['label'], day=sample['day'],
+                                        text=(sample['text'] or '')[:80]) if sample else None))
+        return dict(days=days, window=rollup['window'], advice=out, pending=rollup['pending'])
+
+    def review(self, obj):
+        """把一条薄弱知识点排进复习（单次家庭安排，幂等）。"""
+        child = _text(obj, 'child', 100, required=True, name='孩子')
+        day = _text(obj, 'day', 10, required=True, name='日期')
+        if not DAY.fullmatch(day):
+            raise WrongReviewError('日期格式不正确')
+        name = _text(obj, 'topic', 120, name='知识点')
+        key = _text(obj, 'request_key', 64, name='提交标识')
+        if not name:
+            raise WrongReviewError('请选择要排进复习的知识点')
+        if not BATCH_KEY.fullmatch(key):
+            raise WrongReviewError('提交标识格式不正确')
+        weak = {row['name']: row for row in self.advice(obj.get('days', '30'), 5)['advice']}
+        row = weak.get(name) or next((item for item in weak.values() if item['topic_id'] and item['topic_id'] == name), None)
+        if row is None:
+            raise WrongReviewError('这个知识点最近没有待处理的错题，暂时不用排复习', 409, 'wrong_topic_absent')
+        start = _text(obj, 'start_time', 5) or '19:30'
+        try:
+            begin = dt.datetime.combine(dt.date.fromisoformat(day), dt.time.fromisoformat(start))
+        except ValueError:
+            raise WrongReviewError('开始时间格式不正确')
+        end = (begin + dt.timedelta(minutes=20)).strftime('%H:%M')
+        ident = hashlib.sha256(('wrong-review:' + key + ':' + (row['topic_id'] or row['name'])).encode()).hexdigest()[:32]
+        with self.app.connect() as c:
+            c.row_factory = sqlite3.Row
+            owner = next((p['id'] for p in self.app.profiles(c) if p['name'] == child), '')
+        if not owner:
+            raise WrongReviewError('请选择孩子')
+        note = '来自错题本：%s。%s。' % (row['reason'], row['headline'])
+        body = dict(id=ident, version=0, child_ids=[owner], title='复习：' + row['name'], category='study',
+                    day=day, start_time=start, end_time=end, location='', note=note,
+                    status='confirmed', repeat='none', until='', repeat_days=[], extra_times=[])
+        event = self.app.calendar_store().save(body)
+        return dict(ok=True, event=dict(id=event['id'], day=event['day'], start_time=event['start_time'],
+                                        end_time=event['end_time'], title=event['title'],
+                                        existing=bool(event.get('updated') and event['updated'] != event.get('created'))),
+                    topic=dict(name=row['name'], topic_id=row['topic_id']), note=note)
+
     @staticmethod
     def _span(days):
         try:

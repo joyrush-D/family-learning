@@ -2970,6 +2970,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400,{'error':str(e),'code':'topics_query_invalid'})
                 except family_wrong_review.WrongReviewError as e:
                     return self.reply(e.status,dict(error=str(e),code=e.code))
+            if path=='/api/wrong/advice':
+                query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
+                if set(query)-{'days','limit'} or any(len(v)!=1 for v in query.values()):
+                    return self.reply(400,{'error':'只支持 days 和 limit 两个参数','code':'advice_query_invalid'})
+                try:
+                    return self.reply(200,wrong_review_store().advice(query.get('days',['30'])[0],query.get('limit',['3'])[0]))
+                except family_wrong_review.WrongReviewError as e:
+                    return self.reply(e.status,dict(error=str(e),code=e.code))
+                except ValueError as e:
+                    return self.reply(400,{'error':str(e),'code':'advice_query_invalid'})
             if path=='/api/agent/collector': return self.reply(200,agent_store().collector_plan())
             if path=='/api/agent/fragment/plan': return self.reply(200,agent_store().collector_plan(fragment=True))
             if path=='/api/teachers': return self.reply(200,teacher_store().snapshot())
@@ -3303,6 +3313,10 @@ class Handler(BaseHTTPRequestHandler):
                 try: return self.reply(200,draft_from_material(obj))
                 except family_llm.LLMDraftError as e: return self.reply(503,dict(error=str(e)))
                 except ValueError as e: return self.reply(400,dict(error=str(e)))
+            if self.path=='/api/wrong/review':
+                try: return self.reply(200,wrong_review_store().review(obj))
+                except family_wrong_review.WrongReviewError as e: return self.reply(e.status,dict(error=str(e),code=e.code))
+                except ValueError as e: return self.reply(400,{'error':str(e),'code':'wrong_review_invalid'})
             if self.path=='/api/wrong/followup':
                 try: return self.reply(200,wrong_review_store().followup(obj))
                 except family_wrong_review.WrongReviewError as e: return self.reply(e.status,dict(error=str(e),code=e.code))
