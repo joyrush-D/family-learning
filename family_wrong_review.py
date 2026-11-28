@@ -347,6 +347,62 @@ class Store:
                                         text=(sample['text'] or '')[:80]) if sample else None))
         return dict(days=days, window=rollup['window'], advice=out, pending=rollup['pending'])
 
+    @staticmethod
+    def _variants(text, topic_name):
+        """同一道算式题的变式：只换数字，运算与量级不变；按与原题的距离排序。"""
+        found = re.search(r'(\d{1,3})\s*([+\-×x*÷/／])\s*(\d{1,3})', str(text or ''))
+        if not found:
+            return []
+        left, op, right = int(found.group(1)), found.group(2), int(found.group(3))
+        limit = 100 if '100以内' in topic_name else 20 if '20以内' in topic_name else 10 if '10以内' in topic_name else 20
+        made = []
+        if op == '+':
+            for a in range(1, limit):
+                for b in range(1, limit + 1 - a):
+                    made.append(('%d + %d = ?' % (a, b), a + b, abs(a - left) + abs(b - right)))
+        elif op in ('-', '−'):
+            for a in range(1, limit + 1):
+                for b in range(1, a):
+                    made.append(('%d - %d = ?' % (a, b), a - b, abs(a - left) + abs(b - right)))
+        elif op in ('×', 'x', '*'):
+            for a in range(2, 10):
+                for b in range(2, 10):
+                    made.append(('%d × %d = ?' % (a, b), a * b, abs(a - left) + abs(b - right)))
+        elif op in ('÷', '/', '／'):
+            for b in range(2, 10):
+                for answer in range(1, 10):
+                    made.append(('%d ÷ %d = ?' % (b * answer, b), answer, abs(answer - left) + abs(b - right)))
+        made.sort(key=lambda row: (row[2], row[0]))
+        original = '%d %s %d = ?' % (left, op, right)
+        return [(question, answer) for question, answer, _ in made if question != original]
+
+    def drill(self, name, count='5', days='30'):
+        """同一个知识点出几道变式练习（本地生成，不调用模型，不需要联网）。"""
+        try:
+            want = int(str(count))
+        except (TypeError, ValueError):
+            raise ValueError('练习题数量请用 1 到 10')
+        if not 1 <= want <= 10:
+            raise ValueError('练习题数量请用 1 到 10')
+        view = self.topic_items(name, days)
+        seeds = [item for item in view['items'] if self._variants(item['text'], view['name'])]
+        if not seeds:
+            raise WrongReviewError('这个知识点的题面里还没有可改写的算式，暂时出不了变式题', 409, 'drill_unavailable')
+        out, seen = [], set()
+        for seed in seeds:
+            for question, answer in self._variants(seed['text'], view['name']):
+                if question in seen:
+                    continue
+                seen.add(question)
+                out.append(dict(question=question, answer=answer, seed=seed['label'] or '', day=seed['day']))
+                if len(out) >= want:
+                    break
+            if len(out) >= want:
+                break
+        if not out:
+            raise WrongReviewError('这个知识点暂时凑不出不同的变式题', 409, 'drill_unavailable')
+        return dict(name=view['name'], topic_id=view['topic_id'], count=len(out), items=out)
+
     def review(self, obj):
         """把一条薄弱知识点排进复习（单次家庭安排，幂等）。"""
         child = _text(obj, 'child', 100, required=True, name='孩子')

@@ -2970,6 +2970,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400,{'error':str(e),'code':'topics_query_invalid'})
                 except family_wrong_review.WrongReviewError as e:
                     return self.reply(e.status,dict(error=str(e),code=e.code))
+            if path=='/api/wrong/drill':
+                query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
+                if set(query)-{'topic','count','days'} or any(len(v)!=1 for v in query.values()):
+                    return self.reply(400,{'error':'只支持 topic、count 和 days 三个参数','code':'drill_query_invalid'})
+                try:
+                    return self.reply(200,wrong_review_store().drill(query.get('topic',[''])[0],
+                                                                    query.get('count',['5'])[0],
+                                                                    query.get('days',['30'])[0]))
+                except family_wrong_review.WrongReviewError as e:
+                    return self.reply(e.status,dict(error=str(e),code=e.code))
+                except ValueError as e:
+                    return self.reply(400,{'error':str(e),'code':'drill_query_invalid'})
             if path=='/api/wrong/advice':
                 query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
                 if set(query)-{'days','limit'} or any(len(v)!=1 for v in query.values()):

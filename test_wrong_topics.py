@@ -233,6 +233,25 @@ class TopicRollupTest(unittest.TestCase):
         self.assertEqual((code, missing['code']), (409, 'wrong_topic_absent'), missing)
 
 
+    def test_drill_turns_saved_questions_into_variants_with_answers(self):
+        for index in range(2):
+            self.save_wrong(day(0), '10以内的加法', label='第%d题' % (index + 1))
+        code, out = self.request('/api/wrong/drill?topic=' + quote('10以内的加法') + '&count=5')
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out['count'], 5, out)
+        sums = []
+        for item in out['items']:
+            left, right = [int(part) for part in item['question'].replace('= ?', '').split('+')]
+            self.assertEqual(left + right, item['answer'], item)
+            self.assertLessEqual(left + right, 10, item)
+            sums.append(item['question'])
+        self.assertEqual(len(set(sums)), 5, sums)
+        code, many = self.request('/api/wrong/drill?topic=' + quote('10以内的加法') + '&count=99')
+        self.assertEqual((code, many['code']), (400, 'drill_query_invalid'), many)
+        code, none = self.request('/api/wrong/drill?topic=' + quote('20以内的退位减法'))
+        self.assertEqual((code, none['code']), (409, 'drill_unavailable'), none)
+
+
     def test_an_unknown_window_is_a_plain_400(self):
         for bad in ('soon', '0', '99999'):
             code, out = self.request('/api/wrong/topics?days=' + bad)
