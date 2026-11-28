@@ -5,8 +5,14 @@ does not depend on the vision model, and no real family data, upload or network 
 """
 from http.client import HTTPConnection
 from urllib.parse import quote
+
+PNG = bytes.fromhex(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4'
+    '890000000d49444154789c6360000002000100ffff03000006000557bfab4400'
+    '00000049454e44ae426082')
 import datetime
 import json
+import os
 import pathlib
 import sqlite3
 import tempfile
@@ -111,6 +117,29 @@ class TopicRollupTest(unittest.TestCase):
         self.assertEqual((second['items'], second['days'], second['score']), (1, 1, 1.0), second)
         self.assertFalse(second['weak'])
 
+    def upload(self, name='虚构错题.png'):
+        c = HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+        try:
+            c.request('POST', '/api/upload', body=PNG, headers={
+                'X-Family-Token': app.TOKEN, 'X-File-Name': quote(name),
+                'Content-Type': 'application/octet-stream'})
+            r = c.getresponse()
+            body = json.loads(r.read())
+            self.assertEqual(r.status, 200, body)
+            return body['attachment']['id']
+        finally:
+            c.close()
+
+    def save_wrong(self, when, hint, label='第1题', key=None):
+        attachment = self.upload()
+        key = key or ('k' + str(len(self.ids)) + 'a' * 30)[:32]
+        code, out = self.request('/api/wrong/save', {
+            'child': self.child, 'day': when, 'subject': '数学', 'request_key': key,
+            'items': [{'label': label, 'text': '3+5', 'attachment': attachment, 'topic_hint': hint}],
+        })
+        self.assertEqual(code, 200, out)
+        self.ids.append(out['saved'][0]['id'])
+
     def test_a_topic_lists_its_questions_and_a_correction_closes_one(self):
         first = self.wrong(day(3), '10以内的加法', label='第1题')
         second = self.wrong(day(1), '10以内的加法', label='第2题')
@@ -147,6 +176,29 @@ class TopicRollupTest(unittest.TestCase):
         first = out['topics'][0]
         self.assertEqual((first['items'], first['days'], first['score']), (2, 2, 2.0), first)
         self.assertTrue(first['weak'])
+
+    def test_a_saved_topic_is_linked_to_the_fixed_tree(self):
+        packs = sorted((pathlib.Path.home() / '.local/share/family-learning/application/knowledge').glob('cn-math-taxonomy-*'))
+        if not packs:
+            self.skipTest('本机没有知识点包，跳过树关联检查')
+        patcher = patch.dict(os.environ, {'FAMILY_TAXONOMY_DIR': str(packs[-1])})
+        patcher.start(); self.addCleanup(patcher.stop)
+        self.save_wrong(day(0), '10以内的加法', label='第1题')
+        self.save_wrong(day(0), '20以内的退位减法', label='第2题')
+        with sqlite3.connect(self.db) as c:
+            rows = dict(c.execute('SELECT record_id,topic_id FROM wrong_topics'))
+        self.assertEqual(sorted(rows.values()), ['', 'cnm_p010'], rows)
+        code, rollup = self.request('/api/wrong/topics?days=30')
+        self.assertEqual(code, 200, rollup)
+        found = {row['name']: row for row in rollup['topics']}
+        self.assertEqual(found['10以内的加法']['topic_id'], 'cnm_p010', found)
+        self.assertEqual(found['20以内的退位减法']['topic_id'], '', found)
+        code, by_id = self.request('/api/wrong/topic?name=cnm_p010')
+        self.assertEqual(code, 200, by_id)
+        self.assertEqual((by_id['count'], by_id['topic_id']), (1, 'cnm_p010'), by_id)
+        code, by_name = self.request('/api/wrong/topic?name=' + quote('20以内的退位减法'))
+        self.assertEqual((by_name['count'], by_name['topic_id']), (1, ''), by_name)
+
 
     def test_an_unknown_window_is_a_plain_400(self):
         for bad in ('soon', '0', '99999'):

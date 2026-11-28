@@ -12,8 +12,58 @@ import json
 import math
 import re
 import sqlite3
+import time
 
+import family_taxonomy
 import family_wrong_questions as fwq
+
+
+_TOPIC_INDEX = {'stamp': 0, 'by_name': {}, 'by_id': {}}
+
+
+def _topic_text(value):
+    return re.sub(r'\s+', '', str(value or '')).replace('（', '(').replace('）', ')')
+
+
+def topic_index():
+    """知识点树：名字→id 与 id→规范名（只认全等；加载失败给空表，调用方按原文本处理）。"""
+    try:
+        stamp = family_taxonomy.pack_status().get('sha') or 0
+    except Exception:
+        stamp = 0
+    if stamp and stamp == _TOPIC_INDEX['stamp'] and _TOPIC_INDEX['by_name']:
+        return _TOPIC_INDEX
+    try:
+        pack = family_taxonomy.load_pack()
+        by_name, by_id = {}, {}
+        for topic in pack.get('topics', []):
+            by_name.setdefault(_topic_text(topic.get('name')), topic['id'])
+            by_id[topic['id']] = topic.get('name', '')
+        _TOPIC_INDEX.update(stamp=stamp or time.time(), by_name=by_name, by_id=by_id)
+    except Exception:
+        pass
+    return _TOPIC_INDEX
+
+
+def resolve_topic(hint):
+    """把家长核对过的知识点文本解析成树里的 id 与规范名；认不出返回空 id，保留原文。"""
+    text = _topic_text(hint)
+    if not text:
+        return '', ''
+    index = topic_index()
+    topic_id = index['by_name'].get(text, '')
+    if not topic_id:
+        return '', str(hint).strip()
+    return topic_id, index['by_id'].get(topic_id, str(hint).strip())
+
+
+TOPIC_SIDE = ('CREATE TABLE IF NOT EXISTS wrong_topics (record_id INTEGER PRIMARY KEY, topic_id TEXT NOT NULL DEFAULT \'\', '
+              'name TEXT NOT NULL DEFAULT \'\', source TEXT NOT NULL DEFAULT \'model_hint\', created_at TEXT NOT NULL)')
+
+
+def _ensure_topics(conn):
+    conn.execute(TOPIC_SIDE)
+
 
 HEX32 = re.compile(r'^[a-f0-9]{32}$')
 DAY = re.compile(r'^\d{4}-\d{2}-\d{2}$')
@@ -198,22 +248,116 @@ class Store:
         today = dt.date.today()
         return (today - dt.timedelta(days=span - 1)).isoformat(), today
 
-    def topic_items(self, name, days='30'):
-        """一道知识点下的错题清单（只读）。name 为保存时写入的知识点文本。"""
-        name = _text({'name': name}, 'name', 80, required=True, name='知识点')
+    def _side_map(self, c):
+        """record_id → (topic_id, 规范名)；侧表不存在时给空表（老库照常按原文聚合）。"""
+        try:
+            return {row['record_id']: (row['topic_id'], row['name'])
+                    for row in c.execute('SELECT record_id,topic_id,name FROM wrong_topics')}
+        except sqlite3.OperationalError:
+            return {}
+
+    def topics(self, days='30'):
+        """按知识点汇总错题（窗口内）：只读，不改任何数据。"""
         start, today = self._window(days)
-        line = re.compile(r'知识点（家长核对）：' + re.escape(name) + r'\s*$', re.M)
+        line = re.compile(r'知识点（家长核对）：([^\n]+)')
+        buckets = {}
+        pending = 0
+        with self.app.connect() as c:
+            c.row_factory = sqlite3.Row
+            sql = ("SELECT id,day,subject,title,note,related_record_id,followup_kind FROM records "
+                   "WHERE source='错题照片核对' AND day<=?")
+            args = [today.isoformat()]
+            if start:
+                sql += " AND day>=?"
+                args.append(start)
+            rows = c.execute(sql + " ORDER BY day,id", args).fetchall()
+            fixed = {row['related_record_id'] for row in c.execute(
+                "SELECT DISTINCT related_record_id FROM records WHERE related_record_id IS NOT NULL "
+                "AND followup_kind IN ('订正','复测','独立复测')")}
+            side = self._side_map(c)
+        for row in rows:
+            topic_id, name = side.get(row['id'], ('', ''))
+            if not name:
+                match = line.search(row['note'] or '')
+                name = match.group(1).strip() if match else ''
+                if name:
+                    topic_id = topic_index()['by_name'].get(_topic_text(name), '')
+            if not name:
+                pending += 1
+                continue
+            key = ('id:' + topic_id) if topic_id else ('name:' + _topic_text(name))
+            item = buckets.get(key)
+            if item is None:
+                item = buckets[key] = dict(name=name, topic_id=topic_id, items=0, days={}, open=0)
+            item['items'] += 1
+            open_now = row['id'] not in fixed
+            item['days'].setdefault(row['day'], [0, 0])
+            item['days'][row['day']][0] += 1
+            item['days'][row['day']][1] += 1 if open_now else 0
+            if open_now:
+                item['open'] += 1
+        out = []
+        for item in buckets.values():
+            score = 0.0
+            for day, (count, open_count) in item['days'].items():
+                age = (today - dt.date.fromisoformat(day)).days
+                recent = 1.0 if age <= 7 else 0.7 if age <= 14 else 0.4 if age <= 30 else 0.2
+                strength = count if count < 1 else min(1 + 0.5 * (count - 1), 2)
+                state = (open_count * 1.0 + (count - open_count) * 0.7) / count
+                score += recent * strength * state
+            last_day = max(item['days'])
+            times = len(item['days'])
+            out.append(dict(name=item['name'], topic_id=item['topic_id'], items=item['items'], days=times,
+                            last_day=last_day, open=item['open'], score=round(score + 1e-9, 2),
+                            weak=times >= 2 or item['items'] >= 3))
+        out.sort(key=lambda topic: (not topic['weak'], -topic['score'], topic['last_day'], topic['name']))
+        for topic in out:
+            topic['tier'] = '反复错' if (topic['days'] >= 3 or topic['score'] >= 3) else '要留意'
+            span_text = '全部' if start is None else '近 %d 天' % self._span(days)
+            tail = '，还有 %d 题没订正' % topic['open'] if topic['open'] else '，都已订正'
+            topic['reason'] = '%s错了 %d 次（%d 题），最近一次 %s%s' % (
+                span_text, topic['days'], topic['items'], topic['last_day'][5:], tail)
+        return dict(days=days, window=dict(start=start, today=today.isoformat()),
+                    topics=out, pending=dict(count=pending))
+
+    @staticmethod
+    def _span(days):
+        try:
+            return int(str(days))
+        except (TypeError, ValueError):
+            return 0
+
+    def topic_items(self, name, days='30'):
+        """一道知识点下的错题清单（只读）。name 可以是知识点 id，也可以是保存时的文本。"""
+        start, today = self._window(days)
+        raw = str(name or '').strip()
+        if not raw:
+            raise ValueError('请填写知识点')
+        topic_id = raw if raw in topic_index()['by_id'] else ''
+        if not topic_id:
+            topic_id = topic_index()['by_name'].get(_topic_text(raw), '')
+        display = topic_index()['by_id'].get(topic_id, raw)
+        line = re.compile(r'知识点（家长核对）：' + re.escape(display) + r'\s*$', re.M)
         with self.app.connect() as c:
             c.row_factory = sqlite3.Row
             sql = ("SELECT id,day,subject,title,note FROM records WHERE source='错题照片核对'"
                    " AND day<=?" + (" AND day>=?" if start else "") + " ORDER BY day DESC,id DESC")
             args = [today.isoformat()] + ([start] if start else [])
-            rows = [row for row in c.execute(sql, args) if line.search(row['note'] or '')]
+            rows = c.execute(sql, args).fetchall()
+            side = self._side_map(c)
             fixed = {row['related_record_id'] for row in c.execute(
                 "SELECT DISTINCT related_record_id FROM records WHERE related_record_id IS NOT NULL "
                 "AND followup_kind IN ('订正','复测','独立复测')")}
-        items = []
+        picked = []
         for row in rows:
+            saved_id, saved_name = side.get(row['id'], ('', ''))
+            hit = (topic_id and saved_id == topic_id) or (not topic_id and saved_name == display)
+            if not hit and line.search(row['note'] or ''):
+                hit = True
+            if hit:
+                picked.append(row)
+        items = []
+        for row in picked:
             title = row['title'] or ''
             label = title.split('：', 1)[1] if '：' in title else ''
             text = ''
@@ -223,7 +367,7 @@ class Store:
                     break
             items.append(dict(id=row['id'], day=row['day'], subject=row['subject'], title=title,
                               label=label, text=text, open=row['id'] not in fixed))
-        return dict(name=name, days=days, items=items,
+        return dict(name=display, topic_id=topic_id, days=days, items=items,
                     open=sum(1 for item in items if item['open']), count=len(items))
 
     def followup(self, obj):
@@ -266,74 +410,6 @@ class Store:
                     request_key=request_key)
         result = self.app.save_record(body)
         return dict(ok=True, record_id=(result or {}).get('id', ''), kind=kind, day=day)
-
-    def topics(self, days='30'):
-        """按知识点汇总错题（窗口内）：只读，不改任何数据。"""
-        if isinstance(days, str) and days == 'all':
-            window = None
-        else:
-            try:
-                span = int(str(days))
-            except (TypeError, ValueError):
-                raise ValueError('时间窗口请用 7、30、90 或 all')
-            if not 1 <= span <= 3650:
-                raise ValueError('时间窗口请用 7、30、90 或 all')
-            window = span
-        today = dt.date.today()
-        start = None if window is None else (today - dt.timedelta(days=window - 1)).isoformat()
-        topic_line = re.compile(r'知识点（家长核对）：([^\n]+)')
-        with self.app.connect() as c:
-            c.row_factory = sqlite3.Row
-            sql = ("SELECT id,day,subject,title,note,related_record_id,followup_kind FROM records "
-                   "WHERE source='错题照片核对' AND day<=?")
-            args = [today.isoformat()]
-            if start:
-                sql += " AND day>=?"
-                args.append(start)
-            rows = c.execute(sql + " ORDER BY day,id", args).fetchall()
-            fixed = {row['related_record_id'] for row in c.execute(
-                "SELECT DISTINCT related_record_id FROM records WHERE related_record_id IS NOT NULL "
-                "AND followup_kind IN ('订正','复测','独立复测')")}
-        buckets = {}
-        pending = 0
-        for row in rows:
-            match = topic_line.search(row['note'] or '')
-            name = match.group(1).strip() if match else ''
-            if not name:
-                pending += 1
-                continue
-            item = buckets.setdefault(name, {'name': name, 'items': 0, 'days': {}, 'open': 0})
-            item['items'] += 1
-            open_now = row['id'] not in fixed
-            item['days'].setdefault(row['day'], [0, 0])
-            item['days'][row['day']][0] += 1
-            item['days'][row['day']][1] += 1 if open_now else 0
-            if open_now:
-                item['open'] += 1
-        out = []
-        for name, item in buckets.items():
-            score = 0.0
-            for day, (count, open_count) in item['days'].items():
-                age = (today - dt.date.fromisoformat(day)).days
-                recent = 1.0 if age <= 7 else 0.7 if age <= 14 else 0.4 if age <= 30 else 0.2
-                strength = count if count < 1 else min(1 + 0.5 * (count - 1), 2)
-                state = (open_count * 1.0 + (count - open_count) * 0.7) / count
-                score += recent * strength * state
-            last_day = max(item['days'])
-            times = len(item['days'])
-            out.append(dict(name=name, items=item['items'], days=times, last_day=last_day,
-                            open=item['open'], score=round(score + 1e-9, 2),
-                            weak=times >= 2 or item['items'] >= 3))
-        out.sort(key=lambda t: (not t['weak'], -t['score'], t['last_day'], t['name']))
-        for topic in out:
-            topic['tier'] = '反复错' if (topic['days'] >= 3 or topic['score'] >= 3) else '要留意'
-            span_text = '全部' if window is None else '近 %d 天' % window
-            tail = '，还有 %d 题没订正' % topic['open'] if topic['open'] else '，都已订正'
-            topic['reason'] = '%s错了 %d 次（%d 题），最近一次 %s%s' % (
-                span_text, topic['days'], topic['items'], topic['last_day'][5:], tail)
-        return dict(days='all' if window is None else window,
-                    window=dict(start=start, today=today.isoformat()),
-                    topics=out, pending=dict(count=pending))
 
     def save(self, obj):
         """保存家长核对后的错题为学习记录；同一批请求重放幂等。"""
@@ -476,8 +552,15 @@ class Store:
                                         natural_w=region['natural_width'], natural_h=region['natural_height'],
                                         x=region['x'], y=region['y'], width=region['width'], height=region['height'])
                 c.execute(REGION_TABLE)
+            _ensure_topics(c)
             for record, item in zip(records, parsed):
                 result = self.app.save_record(record, connection=c)
+                hint = item.get('topic_hint') or ''
+                if hint and not result.get('replayed'):
+                    topic_id, canonical = resolve_topic(hint)
+                    c.execute('INSERT OR REPLACE INTO wrong_topics (record_id,topic_id,name,source,created_at) VALUES (?,?,?,?,?)',
+                              (result['record_id'], topic_id, canonical or hint, 'model_hint',
+                               self.app.dt.datetime.now().isoformat(timespec='seconds')))
                 if item['region'] is not None:
                     meta = item['meta']
                     prior = c.execute('SELECT * FROM wrong_regions WHERE record_id=?', (result['record_id'],)).fetchone()
