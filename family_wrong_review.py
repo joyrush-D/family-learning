@@ -271,9 +271,21 @@ class Store:
                 sql += " AND day>=?"
                 args.append(start)
             rows = c.execute(sql + " ORDER BY day,id", args).fetchall()
-            fixed = {row['related_record_id'] for row in c.execute(
-                "SELECT DISTINCT related_record_id FROM records WHERE related_record_id IS NOT NULL "
-                "AND followup_kind IN ('订正','复测','独立复测')")}
+            follow_rows = c.execute(
+                "SELECT related_record_id, followup_kind, note FROM records WHERE related_record_id IS NOT NULL "
+                "AND followup_kind IN ('订正','复测','独立复测') ORDER BY id").fetchall()
+            fixed = {row['related_record_id'] for row in follow_rows}
+            review = {}
+            for row in follow_rows:
+                kind = row['followup_kind']
+                note = row['note'] or ''
+                if kind in ('复测', '独立复测'):
+                    if '复核结果：错' in note or '两项检查不一致' in note:
+                        review[row['related_record_id']] = 'failed'
+                    elif '复核结果：对' in note:
+                        review[row['related_record_id']] = 'passed'
+                elif review.get(row['related_record_id']) is None:
+                    review[row['related_record_id']] = 'corrected'
             side = self._side_map(c)
         for row in rows:
             topic_id, name = side.get(row['id'], ('', ''))
@@ -291,30 +303,53 @@ class Store:
                 item = buckets[key] = dict(name=name, topic_id=topic_id, items=0, days={}, open=0)
             item['items'] += 1
             open_now = row['id'] not in fixed
-            item['days'].setdefault(row['day'], [0, 0])
+            verdict = 'open' if open_now else review.get(row['id'], 'corrected')
+            if verdict == 'passed':
+                item['passed'] = item.get('passed', 0) + 1
+            elif verdict == 'failed':
+                item['failed'] = item.get('failed', 0) + 1
+            item['days'].setdefault(row['day'], [0, 0.0])
             item['days'][row['day']][0] += 1
-            item['days'][row['day']][1] += 1 if open_now else 0
+            item['days'][row['day']][1] += (1.0 if verdict == 'open' else
+                                            0.3 if verdict == 'passed' else
+                                            1.2 if verdict == 'failed' else 0.7)
             if open_now:
                 item['open'] += 1
         out = []
         for item in buckets.values():
             score = 0.0
-            for day, (count, open_count) in item['days'].items():
+            for day, (count, weight) in item['days'].items():
                 age = (today - dt.date.fromisoformat(day)).days
                 recent = 1.0 if age <= 7 else 0.7 if age <= 14 else 0.4 if age <= 30 else 0.2
                 strength = count if count < 1 else min(1 + 0.5 * (count - 1), 2)
-                state = (open_count * 1.0 + (count - open_count) * 0.7) / count
-                score += recent * strength * state
+                score += recent * strength * (weight / count)
             last_day = max(item['days'])
             times = len(item['days'])
+            passed = item.get('passed', 0)
+            failed = item.get('failed', 0)
             out.append(dict(name=item['name'], topic_id=item['topic_id'], items=item['items'], days=times,
-                            last_day=last_day, open=item['open'], score=round(score + 1e-9, 2),
-                            weak=times >= 2 or item['items'] >= 3))
+                            last_day=last_day, open=item['open'], passed=passed, failed=failed,
+                            score=round(score + 1e-9, 2),
+                            weak=(times >= 2 or item['items'] >= 3) and not (failed == 0 and passed and not item['open'])))
         out.sort(key=lambda topic: (not topic['weak'], -topic['score'], topic['last_day'], topic['name']))
         for topic in out:
-            topic['tier'] = '反复错' if (topic['days'] >= 3 or topic['score'] >= 3) else '要留意'
+            if topic['failed'] and not topic['open']:
+                topic['tier'] = '再练一次'
+            elif topic['days'] >= 3 or topic['score'] >= 3:
+                topic['tier'] = '反复错'
+            elif topic['passed'] and not topic['open']:
+                topic['tier'] = '已稳住'
+            else:
+                topic['tier'] = '要留意'
             span_text = '全部' if start is None else '近 %d 天' % self._span(days)
-            tail = '，还有 %d 题没订正' % topic['open'] if topic['open'] else '，都已订正'
+            if topic['open']:
+                tail = '，还有 %d 题没订正' % topic['open']
+            elif topic['failed']:
+                tail = '，再试时没做对，需要再练'
+            elif topic['passed']:
+                tail = '，独立再做新题时做对了'
+            else:
+                tail = '，都已订正'
             topic['reason'] = '%s错了 %d 次（%d 题），最近一次 %s%s' % (
                 span_text, topic['days'], topic['items'], topic['last_day'][5:], tail)
         return dict(days=days, window=dict(start=start, today=today.isoformat()),
@@ -334,14 +369,19 @@ class Store:
         for topic in weak:
             items = self.topic_items(topic['topic_id'] or topic['name'], days)['items']
             sample = items[0] if items else None
-            if topic['open']:
+            if topic.get('failed') and not topic['open']:
+                action, headline = 'retest', '再试没做对：再找一道新题试试'
+            elif topic['open']:
                 action, headline = 'correct', '先订正：还有 %d 题没订正' % topic['open']
+            elif topic.get('passed') and topic['score'] < 2:
+                action, headline = 'review', '已独立做对：把复习放到这周，隔两天再看一次'
             elif topic['score'] >= 3:
                 action, headline = 'retest', '反复错：明天用同类型 3 题复测'
             else:
                 action, headline = 'practice', '再练：找 5 题同类型练一遍'
             out.append(dict(name=topic['name'], topic_id=topic['topic_id'], days=topic['days'],
                             items=topic['items'], open=topic['open'], score=topic['score'],
+                            passed=topic.get('passed', 0), failed=topic.get('failed', 0),
                             tier=topic['tier'], reason=topic['reason'], action=action, headline=headline,
                             sample=dict(id=sample['id'], label=sample['label'], day=sample['day'],
                                         text=(sample['text'] or '')[:80]) if sample else None))

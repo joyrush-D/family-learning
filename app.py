@@ -99,7 +99,7 @@ _PROJ_GENERATION = 0
 
 
 def _db_signature():
-    """(database mtime, WAL mtime, database size): any committed write changes at least one of them."""
+    """(path, database mtime, WAL mtime, database size): any committed write changes at least one of them."""
     try:
         st = os.stat(DB)
         db = (st.st_mtime_ns, st.st_size)
@@ -109,7 +109,7 @@ def _db_signature():
         wal = os.stat(str(DB) + '-wal').st_mtime_ns
     except OSError:
         wal = 0
-    return (db[0], wal, db[1])
+    return (str(DB), db[0], wal, db[1])
 
 
 def _clear_projection_cache():
@@ -180,7 +180,7 @@ def _cached_projection(kind, child, day, compute, serialize=False):
     is the exact response body bytes; otherwise a deep copy is returned so a caller cannot change what the next hit sees."""
     child, day = child or '', day or ''
     signature = _db_signature()
-    prefix = (kind, child, day)
+    prefix = (kind, child, day, str(DB))
     key = (*prefix, signature)
     stale = None
     with _PROJ_CACHE_LOCK:
@@ -192,7 +192,7 @@ def _cached_projection(kind, child, day, compute, serialize=False):
                 value = current[1]
                 return value if serialize else copy.deepcopy(value)
         for older in reversed(_PROJ_CACHE):
-            if older[:3] == prefix:
+            if older[:4] == prefix:
                 stale = _PROJ_CACHE[older][1]
                 break
     if stale is not None:

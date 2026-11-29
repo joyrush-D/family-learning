@@ -92,6 +92,37 @@ class TopicRollupTest(unittest.TestCase):
                 (self.child, when, '数学', '订正：第1题', '已订正', '错题订正', when + 'T21:00:00',
                  record_id, '订正'))
 
+    def retry(self, record_id, when, note, kind='复测'):
+        with sqlite3.connect(self.db) as c:
+            c.execute(
+                "INSERT INTO records(child,day,subject,title,note,source,created,"
+                "related_record_id,followup_kind) VALUES(?,?,?,?,?,?,?,?,?)",
+                (self.child, when, '数学', '新题再试 · 第1题', note, '错题订正', when + 'T21:00:00',
+                 record_id, kind))
+
+    def test_a_passed_retry_lowers_the_score_and_a_failed_one_raises_it(self):
+        passed = self.wrong(day(2), '10以内的加法', label='第1题')
+        self.retry(passed, day(1), '题库核对：对；复核结果：对（独立作答，两项检查一致）')
+        failed = self.wrong(day(2), '10以内的减法', label='第2题')
+        self.wrong(day(1), '10以内的减法', label='第3题')
+        self.retry(failed, day(1), '题库核对：对；复核结果：错（独立作答，两项检查不一致）')
+        code, out = self.request('/api/wrong/topics?days=30')
+        self.assertEqual(code, 200, out)
+        rows = {row['name']: row for row in out['topics']}
+        done = rows['10以内的加法']
+        self.assertEqual((done['passed'], done['failed'], done['open']), (1, 0, 0), done)
+        self.assertEqual(done['tier'], '已稳住', done)
+        self.assertAlmostEqual(done['score'], 0.3, places=2)
+        again = rows['10以内的减法']
+        self.assertEqual((again['passed'], again['failed'], again['open']), (0, 1, 1), again)
+        self.assertEqual(again['tier'], '要留意', again)
+        self.assertTrue(1.2 < again['score'] <= 2.2, again)
+        self.assertIn('还有 1 题没订正', again['reason'])
+        code, adv = self.request('/api/wrong/advice?days=30&limit=3')
+        self.assertEqual(code, 200, adv)
+        actions = {row['name']: row['action'] for row in adv['advice']}
+        self.assertEqual(actions.get('10以内的减法'), 'correct', adv)
+
     def test_the_rollup_reads_names_days_and_open_items(self):
         self.wrong(day(25), '10以内的加法', label='第3题')
         self.wrong(day(25), '10以内的加法', label='第7题')
