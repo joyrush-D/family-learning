@@ -408,7 +408,7 @@ def qq_history(config, source, read_cli, deadline, bootstrap=False):
     raise CollectError('qq_continuity_unverified')
 
 
-def cli_json(args, env=None, timeout=45):
+def cli_json(args, env=None, timeout=240):
     try:
         result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False)
         if result.returncode != 0:
@@ -436,7 +436,7 @@ class Client:
         url = self.url + path
         request = urllib.request.Request(url, data=None if body is None else json.dumps(body, ensure_ascii=False).encode(), headers=headers)
         try:
-            with self.opener.open(request, timeout=remaining(deadline) if deadline is not None else 30) as response:
+            with self.opener.open(request, timeout=remaining(deadline) if deadline is not None else 120) as response:
                 checked(response.getcode() == 200 and response.geturl() == url, 'app_request_failed')
                 raw = response.read(MAX_RESPONSE + 1)
                 checked(len(raw) <= MAX_RESPONSE, 'app_response_too_large')
@@ -486,9 +486,15 @@ def run_once(config, client=None, read_cli=cli_json, bootstrap_qq=False):
                 # Ascending history queries preserve the earliest unread prefix,
                 # including a new source whose server-side sentinel is zero.
                 after = ['--after-message', cursor] if int(cursor) else []
-                envelope = read_cli([config['wechat_cli'], 'history', chat, '--view', 'agent', '--order', 'asc', *after,
-                                     '--limit', '200', '--strict-read-only', '--include-media-paths', 'false'],
-                                    env=wechat_env())
+                args = [config['wechat_cli'], 'history', chat, '--view', 'agent', '--order', 'asc', *after,
+                        '--limit', '200', '--strict-read-only', '--include-media-paths', 'false']
+                try:
+                    envelope = read_cli(args, env=wechat_env())
+                except CollectError:
+                    # A first read in a fresh process pays for opening WeChat's own data; one quiet retry turns a
+                    # cold miss into a read instead of a visible gap for the whole interval.
+                    time.sleep(2)
+                    envelope = read_cli(args, env=wechat_env())
                 messages, new_cursor, latest = wechat_page(envelope, source)
             else:
                 messages, new_cursor, latest = qq_history(config, source, read_cli,
