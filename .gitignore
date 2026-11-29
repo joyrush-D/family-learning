@@ -241,6 +241,7 @@
 !/family_wrong_review.py
 !/test_wrong_review.py
 !/test_wrong_topics.py
+!/test_school_intake_dates.py
 !/test_wrong_regions.py
 !/test_wrong_regions_ui.cjs
 !/wrong-review.js
