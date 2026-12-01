@@ -277,9 +277,42 @@ class RecordError(ValueError):
         super().__init__(message);self.status=status;self.code=code
         self.not_saved=False;self.request_known=False
 
+def wal_safe_sqlite(version=None):
+    """WAL only where SQLite has the WAL-reset corruption fix: 3.51.3+, or its 3.50.7 / 3.44.6 backports (sqlite.org/wal.html)."""
+    v=tuple(version or sqlite3.sqlite_version_info)
+    return v>=(3,51,3) or (3,50,7)<=v<(3,51,0) or (3,44,6)<=v<(3,45,0)
+
+_JOURNAL_READY=set();_JOURNAL_LOCK=threading.Lock()
+
+def _journal(c):
+    """Once per database file and process, before any schema statement. In WAL a projection's long read transaction no longer
+    blocks a save's COMMIT, and a waiting save no longer blocks later readers (warm DDL); the mode persists in the file. Durability
+    stays at the default synchronous=FULL, the -wal/-shm files stay SQLite's own, backups keep using its backup API. A runtime
+    without the WAL-reset fix never enables WAL: it leaves an existing WAL database only when no other connection holds it, and
+    otherwise refuses instead of writing to it."""
+    key=os.path.abspath(DB)
+    if key in _JOURNAL_READY: return
+    with _JOURNAL_LOCK:
+        if key in _JOURNAL_READY: return
+        safe=wal_safe_sqlite();mode=c.execute('PRAGMA journal_mode').fetchone()[0].lower()
+        if safe and mode!='wal':
+            try: mode=c.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower()
+            except sqlite3.OperationalError as error:
+                # Entering WAL needs a moment without other readers: keep the rollback journal for now, retry on the next connection.
+                print('SQLite WAL not enabled yet, rollback journal kept: '+str(error),flush=True);return
+        elif not safe and mode=='wal':
+            try: mode=c.execute('PRAGMA journal_mode=DELETE').fetchone()[0].lower()
+            except sqlite3.OperationalError: pass
+            if mode=='wal':
+                raise sqlite3.OperationalError('SQLite '+sqlite3.sqlite_version+' lacks the WAL-reset fix (needs 3.51.3+, 3.50.7 or 3.44.6) '
+                                               'and the database is still in WAL; close its other connections or use a fixed SQLite')
+        _JOURNAL_READY.add(key)
+
 def connect():
     c = sqlite3.connect(DB, factory=_CachedConnection)
     c.row_factory = sqlite3.Row
+    try: _journal(c)
+    except BaseException: c.close(); raise
     c.execute("CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY, child TEXT, day TEXT, category TEXT, subject TEXT, title TEXT, note TEXT, source TEXT, score REAL, total REAL, created TEXT, attachments TEXT NOT NULL DEFAULT '[]', related_record_id INTEGER, followup_kind TEXT NOT NULL DEFAULT '')")
     for name, declaration in [('attachments', "TEXT NOT NULL DEFAULT '[]'"), ('related_record_id', 'INTEGER'), ('followup_kind', "TEXT NOT NULL DEFAULT ''"), ('assistance', "TEXT NOT NULL DEFAULT ''"), ('practice_relation', "TEXT NOT NULL DEFAULT ''"), ('comparison_note', "TEXT NOT NULL DEFAULT ''"), ('care_choice', "TEXT NOT NULL DEFAULT ''"), ('care_review_on', "TEXT NOT NULL DEFAULT ''"), ('request_key', "TEXT NOT NULL DEFAULT ''"), ('request_hash', "TEXT NOT NULL DEFAULT ''"), ('transcript', "TEXT NOT NULL DEFAULT ''"), ('transcript_state', "TEXT NOT NULL DEFAULT ''"), ('linked_task_id', "TEXT NOT NULL DEFAULT ''"), ('linked_task_at', "TEXT NOT NULL DEFAULT ''")]:
         if name not in [r['name'] for r in c.execute('PRAGMA table_info(records)')]:
