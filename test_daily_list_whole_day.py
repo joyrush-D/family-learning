@@ -929,6 +929,47 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         try: store.act(dict(id=r['pending'], action='accept'))
         except family_agent.AgentError as error: self.assertNotIn('school_older_restatement', repr((error.args, vars(error))))
 
+    def _complete(self, f, task_id):
+        import family_agent
+        real = _p8_dt.datetime
+        class Fixed(real):
+            @classmethod
+            def now(cls, tz=None):
+                value = real(2026, 11, 4, 20, tzinfo=family_agent.TZ)
+                return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+        with _p8_patch.object(f.app.dt, 'datetime', Fixed):  # the parent's explicit completion through the existing save path
+            f.app.save_task(dict(id=task_id, status='已完成', note='虚构家长已核对完成。'))
+
+    def test_d_a_parent_completed_target_keeps_its_proven_reminder_historical(self):
+        import family_agent, family_agenda
+        r = self._f01(); f = r['f']; store = self._app_store(f); task_id = r['row']['task_id']
+        self.assertEqual(store.snapshot()['pending_count'], 0)
+        self._complete(f, task_id)
+        before = self._raw_rows(f)
+        snap = store.snapshot()
+        item = next(x for x in snap['items'] if x['id'] == r['pending'])
+        self.assertEqual((item['state'], item['historical']['task_id'], snap['pending_count']), ('pending', task_id, 0))
+        day = family_agenda.snapshot(f.app, '2026-11-04', '2026-11-06')
+        row = next(x for x in day['inbox'] if x.get('kind') == 'task' and x.get('task_id') == task_id)
+        self.assertEqual((row['closed'], row['status']), (True, '已完成'))  # the parent's completion is kept
+        self.assertNotIn('version', row)
+        self.assertIn(r['late'], [p['ref'] for p in row['agenda']['publications']])
+        self.assertNotIn(r['pending'], [x['id'] for x in day['inbox']])
+        with self.assertRaises(family_agent.AgentError) as refused:
+            store.act(dict(id=r['pending'], action='accept'))
+        self.assertIn('school_older_restatement', repr((refused.exception.args, vars(refused.exception))))
+        self.assertEqual(before, self._raw_rows(f))  # snapshot reads and the refusal write nothing
+
+    def test_d_a_completed_target_still_keeps_competing_later_and_unknown_notices_for_review(self):
+        for name, kwargs in (('second candidate item', dict(second=True)),
+                             ('later expansion', dict(time='2026-11-04T18:00:00+08:00', text='再更正今天数学《每日练习》：第26页1—4题都要做，今晚做、签字，周五交。')),
+                             ('unknown sending time', dict(unknown=True))):
+            with self.subTest(name):
+                r = self._f01(**kwargs); f = r['f']; self._complete(f, r['row']['task_id'])
+                snap = self._app_store(f).snapshot()
+                self.assertNotIn('historical', next(x for x in snap['items'] if x['id'] == r['pending']))
+                self.assertEqual(snap['pending_count'], 1)
+
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda
         meaning = lambda quote: family_agenda.date_meaning(quote, '2026-11-05', '2026-11-04')

@@ -2243,7 +2243,9 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset()):
     basis='\n'.join(str((_message(c,r)[0] or {}).get('text') or '') for r in adopted if r not in pending)
     if shifts or not _restatement_covered(said,basis):return False
     named=family_agent._school_named_objects(said)
-    holders=[t for t in tasks.values() if t.get('child_ids')==task['child_ids'] and not t.get('closed') and subject_key(t.get('agenda'))==subject_key(a)
+    # The explicitly bound target that passes this whole proof stays the one candidate after the parent completed it: a
+    # parent's 已完成 never turns a proven old reminder into a new card. Other closed items are no competitors, as before.
+    holders=[t for t in tasks.values() if t.get('child_ids')==task['child_ids'] and (t is task or not t.get('closed')) and subject_key(t.get('agenda'))==subject_key(a)
              and named<=family_agent._school_named_objects(str(t.get('title') or '')+'\n'+str(t.get('body') or ''))]
     return len(holders)==1 and holders[0] is task
 
