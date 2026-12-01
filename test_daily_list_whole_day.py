@@ -691,6 +691,11 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                task_reason='本条把原第26页第1—3题、第4题不做改为第1—4题，范围扩大，需按更正后要求执行；签字与周五交回保留。',
                task_purpose='learning', task_submission='家长签字后，周五交给老师。')
 
+    CHILD_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，做完由孩子自己签名，周五交给数学老师。'
+    RANGE_ONLY_CORRECTION = '更正今天数学《每日练习》的范围：第26页只做第1—3题，第4题不做，其余要求不变。'
+    CHILD_SIGN_CURRENT = ('数学：完成《每日练习》第26页第1—3题', '完成数学《每日练习》第26页第1—3题；第4题不做。\n每题写出算式并验算。\n做完由孩子自己签名。\n周五交给老师。')
+    PARENT_SIGN_NOTICE = '再提醒今天那份数学《每日练习》：第26页1—4题，今晚做，完成后请家长签字，周五交。'
+
     def _store(self, now):
         from test_agent import AgentTests
         f = AgentTests(methodName='runTest'); f.setUp(); self.addCleanup(f.doCleanups)
@@ -724,12 +729,14 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         a = t.get('agenda') or {}
         return (t['title'], t.get('action'), t.get('status'), a.get('due_on'), a.get('due_kind'), a.get('complete_on'))
 
-    def _f01(self, *, time='2026-11-04T16:00:00+08:00', sender_id='fiction-math', text=None, second=False, notice=None, unknown=False):
+    def _f01(self, *, time='2026-11-04T16:00:00+08:00', sender_id='fiction-math', text=None, second=False, notice=None, unknown=False,
+             original=None, correction=None, current=None):
         import family_agenda
         f = self._store('2026-11-04T18:30:00+08:00')
-        first = self._ingest(f, 'h-m01', '2026-11-04T15:40:00+08:00', self.ORIGINAL, 'fiction-math')
-        fixed = self._ingest(f, 'h-m09', '2026-11-04T17:00:00+08:00', self.CORRECTION, 'fiction-math')
-        item = self._save(f, 'p8-f01-current', *self.CURRENT, '2026-11-06', [(first, self.ORIGINAL), (fixed, self.CORRECTION)], quote=self.ORIGINAL)
+        original, correction, current = original or self.ORIGINAL, correction or self.CORRECTION, current or self.CURRENT
+        first = self._ingest(f, 'h-m01', '2026-11-04T15:40:00+08:00', original, 'fiction-math')
+        fixed = self._ingest(f, 'h-m09', '2026-11-04T17:00:00+08:00', correction, 'fiction-math')
+        item = self._save(f, 'p8-f01-current', *current, '2026-11-06', [(first, original), (fixed, correction)], quote=original)
         task_id = f.store.act(dict(id=item, action='accept'))['task_id']
         if second:
             words = '数学《每日练习》第25页订正，周五交给数学老师。'
@@ -757,7 +764,7 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         with f.app.connect() as c: tasks = f.app.tasks(c); profile = f.app.profiles(c)[0]
         row = next(x for x in snapshot['inbox'] if x.get('kind') == 'task' and x.get('task_id') == task_id)
         view = family_agenda.day_view(snapshot['inbox'], tasks, [], profile, '2026-11-04', '2026-11-04', 'wrong')
-        return dict(before=before, after=[t for t in tasks if t['id'] == task_id][0], row=row, snapshot=snapshot, pending=pending, late=late,
+        return dict(before=before, after=[t for t in tasks if t['id'] == task_id][0], row=row, snapshot=snapshot, pending=pending, late=late, f=f,
                     shown=[r for g in view['groups'] for r in g['items'] if r.get('task_id') == task_id])
 
     def test_f01_older_reminder_after_an_adopted_correction_is_history_not_a_review(self):
@@ -782,7 +789,9 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                                                                    notice=dict(title='数学：在《每日练习》写解题想法', change='append'))),
                              ('new count', dict(text='再提醒今天那份数学《每日练习》：第26页1—5题，今晚做、签字，周五交。',
                                                 notice=dict(title='数学：完成《每日练习》第26页1—5题', change='update', due='2026-11-06'))),
-                             ('new standard', dict(text='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，用红笔写出解题想法，周五交。'))):
+                             ('new standard', dict(text='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，用红笔写出解题想法，周五交。')),
+                             ('new parent signer over a child self-sign', dict(text=self.PARENT_SIGN_NOTICE, original=self.CHILD_SIGN_ORIGINAL,
+                                                                              correction=self.RANGE_ONLY_CORRECTION, current=self.CHILD_SIGN_CURRENT))):
             with self.subTest(name):
                 r = self._f01(**kwargs)
                 self.assertEqual(self._state(r['before']), self._state(r['after']))
@@ -790,6 +799,41 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                 if name != 'later expansion': self.assertEqual(r['row']['version']['state'], 'review')
                 self.assertEqual(r['row']['title'], self.CURRENT[0])
                 self.assertNotIn(r['pending'], [x['id'] for x in r['snapshot']['inbox']])
+
+    def _raw_rows(self, f):
+        with f.store._db() as c:
+            return ([tuple(x) for x in c.execute('SELECT id,state,plan,evidence,updated,task_id FROM agent_items ORDER BY id')],
+                    [tuple(x) for x in c.execute('SELECT * FROM agent_messages ORDER BY source_id,id')])
+
+    def _app_store(self, f):
+        import family_agent
+        return family_agent.Store(f.app.connect, f.app.profiles, f.app.DATA, initialize=False, app=f.app)
+
+    def test_d_a_proven_historical_reminder_asks_nothing_and_accept_is_refused(self):
+        import family_agent
+        r = self._f01(); f = r['f']; store = self._app_store(f); before = self._raw_rows(f)
+        snap = store.snapshot()
+        item = next(x for x in snap['items'] if x['id'] == r['pending'])
+        self.assertEqual(item['state'], 'pending')
+        self.assertEqual(item['historical']['task_id'], r['row']['task_id'])
+        self.assertEqual(snap['pending_count'], 0)
+        with self.assertRaises(family_agent.AgentError) as refused:
+            store.act(dict(id=r['pending'], action='accept'))
+        info = repr((refused.exception.args, vars(refused.exception)))
+        self.assertIn('409', info); self.assertIn('school_older_restatement', info)
+        self.assertEqual(before, self._raw_rows(f))  # reads and the refusal write nothing; raw card, plan and evidence unchanged
+        with f.app.connect() as c: task = [t for t in f.app.tasks(c) if t['id'] == r['row']['task_id']][0]
+        self.assertEqual(self._state(r['before']), self._state(task))
+
+    def test_d_an_unproven_notice_stays_actionable(self):
+        for name, kwargs in (('unnamed independent action', dict(text='数学：另外写一句解题想法。', notice=dict(title='数学：写解题想法', change='append'))),
+                             ('new parent signer', dict(text=self.PARENT_SIGN_NOTICE, original=self.CHILD_SIGN_ORIGINAL,
+                                                        correction=self.RANGE_ONLY_CORRECTION, current=self.CHILD_SIGN_CURRENT))):
+            with self.subTest(name):
+                r = self._f01(**kwargs); snap = self._app_store(r['f']).snapshot()
+                item = next(x for x in snap['items'] if x['id'] == r['pending'])
+                self.assertNotIn('historical', item)
+                self.assertEqual(snap['pending_count'], 1)
 
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda

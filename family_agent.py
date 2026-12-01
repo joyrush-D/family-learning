@@ -2189,6 +2189,8 @@ class Store:
             from family_collect import CollectError
             inbox = inbox_status(self.data)
         except (OSError, ValueError, TypeError, CollectError): inbox = None
+        # Read before this store's own connection opens: the same shared proof the day list used, no write, no extra lock.
+        historical = _historical_notices(self.app)
         with self._db() as c:
             runtime = c.execute('SELECT * FROM agent_runtime WHERE id=1').fetchone()
             items = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='pending' ORDER BY updated DESC,id")]
@@ -2197,6 +2199,8 @@ class Store:
                 row['evidence'] = json.loads(row['evidence']); row['plan'] = json.loads(row['plan']); row.pop('job_id')
                 row['needs_task_details'] = row['kind'] == 'school' and _needs_task_details(row['title'])
                 row['goal_id'] = row['plan'].get('parent_goal_id') or row['plan'].get('school_goal_id') or (row['id'] if row['kind']=='care' and row['state']=='accepted' else '')
+                # A proven late historical reminder stays pending as recorded, but is reachable history: nothing to accept.
+                if row['state'] == 'pending' and row['id'] in historical: row['historical'] = historical[row['id']]
             items = [r for r in items if not (r['state']=='accepted' and r['plan'].get('parent_goal_id'))]
             # Plan §4: the pending list shows what a parent can act on. hold/ref stay out of it; the archive below keeps
             # the recently expired ones so a parent can restore what was parked.
@@ -2263,7 +2267,7 @@ class Store:
                                 child_id=source['child_id'], source=source['name'], name=row['name'], mime=row['mime'],
                                 time=json.loads(row['payload'])['time']))
             failed = c.execute('SELECT COUNT(*) FROM agent_jobs WHERE done=0 AND attempts>=?', (MAX_ATTEMPTS,)).fetchone()[0]
-            pending = sum(1 for r in items if r['state'] == 'pending')
+            pending = sum(1 for r in items if r['state'] == 'pending' and not r.get('historical'))
             expired_count = c.execute("SELECT COUNT(*) FROM agent_items WHERE state='expired'").fetchone()[0]
             # The archive a parent sees is always one child's: each child's own count and newest page.
             expired_by_child = {cid: self._expired_rows(c, cid) for (cid,) in
@@ -2389,6 +2393,10 @@ class Store:
                                                      'review_on', 'estimated_minutes', 'expected_updated','advice','school_new'}:
             raise AgentError('处理结构不正确')
         action = _text(obj, 'action', 20, True)
+        # The shared projection's proof that this pending notice is a late historical reminder: accepting it would restore
+        # stale requirements over an adopted later correction, so it is refused before any write; its card stays pending.
+        if action == 'accept' and isinstance(obj.get('id'), str) and obj['id'] in _historical_notices(self.app):
+            raise AgentError('这是较早发出的同一事项提醒，原事项已按更晚的更正保留，原文已并入原事项出处，无需确认。', 409, 'school_older_restatement')
         # All acceptance entry points share the same goal/version validation.
         if action in ('accept', 'dismiss') and isinstance(obj.get('id'), str):
             with self._db() as check:
@@ -2804,6 +2812,16 @@ def _school_origin(store, c, task, child_id):
             store._message_context(c,dict(child_id=child_id,source_id=source,message_id=message))
     except (ValueError,KeyError,TypeError): raise AgentError('原事项来源不完整，请先核对') from None
     return row
+
+
+def _historical_notices(app):
+    """The shared day projection's own proof (family_agenda.historical_notices) of late historical reminders, read only;
+    without an app or a readable projection nothing is proven, so every card stays as actionable as it was."""
+    if app is None: return {}
+    try:
+        import family_agenda
+        return family_agenda.historical_notices(app)
+    except Exception: return {}
 
 
 def school_targets(app, store, child_id, connection=None, *, shared=False, evidence=None, limit=24):

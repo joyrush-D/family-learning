@@ -1879,7 +1879,7 @@ document.addEventListener('click',e=>{
 });
 
 function agentTime(value){return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'尚未记录或时间待核对'}
-function agentPending(childID){return (data.agent?.items||[]).filter(x=>x.state==='pending'&&(!childID||x.child_id===childID)&&(!x.plan?.exam_result_pending||data.tasks.some(t=>t.id===x.task_id&&!taskClosed(t))))}
+function agentPending(childID){return (data.agent?.items||[]).filter(x=>x.state==='pending'&&!x.historical&&(!childID||x.child_id===childID)&&(!x.plan?.exam_result_pending||data.tasks.some(t=>t.id===x.task_id&&!taskClosed(t))))}
 // School evidence uses the existing record form and source key; it never completes a task.
 function resetSchoolRecord(){
  schoolRecordContext=null;const f=$('#recordForm');f.elements.subject.required=false;for(const key of ['child','source','category'])f.elements[key].disabled=false;f.elements.category.innerHTML=data.record_categories.map(v=>'<option>'+esc(v)+'</option>').join('');$('#courseRecordHint').classList.add('hide');
@@ -2300,8 +2300,11 @@ function openSchoolOriginal(ref,childID,taskID=''){
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-school-original-ref]');if(b)openSchoolOriginal(b.dataset.schoolOriginalRef,b.dataset.schoolOriginalChild,b.dataset.schoolTaskMaterial||'')});
 window.addEventListener('beforeunload',e=>{if(schoolOriginalPending(schoolOriginal)||schoolOriginal?.busy){e.preventDefault();e.returnValue=''}});
+// A proven late historical reminder (server item.historical, the shared projection's proof): reachable history, no accept.
+function agentHistoricalHTML(item){const c=data.children.find(c=>c.id===item.child_id),ref=(item.evidence||[]).map(e=>e?.ref).find(Boolean);return `<article class="agent-item school-review" data-agent-item="${esc(item.id)}" data-agent-historical><div class="task-meta"><strong class="task-owner">${esc(c?.name||'归属待核对')}</strong><span class="review-badge">较早提醒 · 已并入原事项</span></div><h3>${esc(item.title)}</h3><p class="small muted">${esc(item.historical.note||'较早发出的同一事项提醒；原事项要求不变。')}</p>${ref?`<div class="toolbar"><button data-school-original-ref="${esc(ref)}" data-school-original-child="${esc(item.child_id)}">原通知与原件</button></div>`:''}</article>`}
 function schoolKnownBrief(item){const brief=item.kind==='school'&&item.plan?.school_task;return brief?.title&&brief?.goal?brief:null}
 function agentItemHTML(item,options={}){
+ if(item.historical)return agentHistoricalHTML(item);
  const c=data.children.find(c=>c.id===item.child_id),care=item.care_id&&(data.care?.items||[]).some(c=>c.id===item.care_id),record=item.record_id&&data.records.some(r=>r.id===item.record_id),plan=item.plan&&typeof item.plan==='object'&&Object.keys(item.plan).length;
  const brief=item.plan?.school_task;
  const isPlannedCare=item.kind==='care'&&plan, reviewPlan=item.kind==='review'&&plan,needsDetails=item.kind==='school'&&item.needs_task_details&&item.state==='pending'&&!schoolKnownBrief(item),reviewGap=brief?.state==='review'&&Boolean(brief?.reason);
