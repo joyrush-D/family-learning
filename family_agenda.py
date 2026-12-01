@@ -1290,7 +1290,51 @@ def _compound_drops(shown):
     return drops
 
 
-def action_lines(title,action,words=None):
+# Display only: wording that names the same step on one card (完成后 ≈ 做完, 夹里 ≈ 夹, a leading 请, a closing 后 that only
+# orders it) and the more specific wording another line already carries (明早 within 明天, 数学老师 within 老师).
+_SAME_STEP=((re.compile(r'完成后'),'做完'),(re.compile(r'(夹|袋|盒)里'),r'\1'),(re.compile(r'^请'),''),(re.compile(r'后$'),''),
+            (re.compile(r'(?:语文|数学|英语|科学)老师'),'老师'),(re.compile(r'明早'),'明天'))
+_SPECIFIC=re.compile(r'明早|(?:语文|数学|英语|科学)老师')
+_DISPLAY_NEG=re.compile(r'不|没|无|免|别|勿|未|禁')
+_DISPLAY_CLAUSE=re.compile(r'[，,；;。！!？?]')
+_GENERIC_DONE=re.compile(r'(?:今天|今晚)?(?:完成|做完)(今天|今晚)?的?(语文|数学|英语|科学)?(《[^》]+》)[。！!]?')
+
+
+def _step_key(clause):
+    clause=clause.strip()
+    for pattern,repl in _SAME_STEP:clause=pattern.sub(repl,clause)
+    return _plain(clause)
+
+
+def _restated_in(short,long):
+    """Display only: each clause of short is the same step as one clause of long, in the same or a more specific wording;
+    never across a negation, a number long lacks, or a more specific time or teacher only short names."""
+    if _DISPLAY_NEG.search(short) or _DISPLAY_NEG.search(long):return False
+    if any(m.group() not in long for m in _SPECIFIC.finditer(short)):return False
+    if set(re.findall(r'\d+',short))-set(re.findall(r'\d+',long)):return False
+    keys={_step_key(c) for c in _DISPLAY_CLAUSE.split(long)}-{''}
+    own=[k for k in (_step_key(c) for c in _DISPLAY_CLAUSE.split(short)) if k]
+    return bool(own) and all(len(k)>=2 and k in keys for k in own)
+
+
+def _specific_repeats(lines,heading,complete_on=''):
+    """After every other reading: a line whose each clause another shown line states as the same step in the same or a
+    more specific wording goes (做完放进英语夹里，明天带来 within 完成后放进英语夹，明早带来; 请家长签字 and 周五交给老师 within
+    家长签字后，周五交给数学老师); of two equal ones the first stays. A bare completion of the title's own object (完成今天英语
+    《每日练习》) goes only when the item's completion day is a known date fact; otherwise its date words stay."""
+    drops=set()
+    for i,line in enumerate(lines):
+        done=_GENERIC_DONE.fullmatch(line.strip())
+        if (done and done.group(3) in heading and re.search(r'完成|做完',heading) and (not done.group(2) or done.group(2) in heading)
+                and (not re.search(r'今天|今晚',line) or exact_day(complete_on)) and len(lines)-len(drops)>1):
+            drops.add(i);continue
+        for j,other in enumerate(lines):
+            if j!=i and j not in drops and _restated_in(line,other) and (not _restated_in(other,line) or j<i):
+                drops.add(i);break
+    return [line for i,line in enumerate(lines) if i not in drops]
+
+
+def action_lines(title,action,words=None,complete_on=''):
     """The saved action's lines as a card under this title shows them; display only, nothing is saved or rewritten.
 
     Only words the card would repeat are left out: the title's own label (语文：) opens no line; a label such as
@@ -1350,7 +1394,7 @@ def action_lines(title,action,words=None):
         parts=_steps(line)
         if i in edited:parts=[part.strip().strip('；;，,') for part in parts]
         out.extend(part for part in parts if _plain(part))
-    return out
+    return _specific_repeats(out,heading,complete_on)
 
 def _cited_by(c):
     """Every live school item's own stored words by the child and original it cites, read once per listing."""
@@ -1441,7 +1485,7 @@ def enrich(app,c,tasks):
         task['agenda'].update(subject_fields(subject_title,own_quote,saved=saved_subject,corrected=(task.get('focus') or {}).get('subject','')))
         # Only a card that leaves repeated words out carries its own lines; every other task keeps its exact shape and
         # its card reads the saved lines as they are.
-        lines=action_lines(task['title'],task.get('action',''),task['agenda'].get('complete_words'))
+        lines=action_lines(task['title'],task.get('action',''),task['agenda'].get('complete_words'),task['agenda'].get('complete_on',''))
         if lines!=[x.strip() for x in str(task.get('action') or '').splitlines() if x.strip()]:task['action_lines']=lines
     return tasks
 

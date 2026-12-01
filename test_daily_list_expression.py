@@ -796,6 +796,44 @@ class PendingTierTests(unittest.TestCase):
             {'school_task': {'state': 'review', 'title': '带水彩笔', 'goal': '明天带水彩笔'}}), 'confirm')
 
 
+class StoredBodyRepetitionTests(unittest.TestCase):
+    """Phase 12, display only: the two exact stored bodies of fixed actual model replies (fictional) and guarded variants."""
+    ENGLISH_TITLE = '英语：完成《每日练习》并放入英语夹'
+    ENGLISH_BODY = ('完成英语《每日练习》：看图选词第1—3题；标星单词 under、near 各抄写一遍。\n不需要录音。\n做完放进英语夹里，明天带来。\n'
+                    '提交要求：做完放进英语夹，明天带来。\n补充要求：完成今天英语《每日练习》。\n完成后放进英语夹，明早带来。\n不用在群里发照片。')
+    MATH_TITLE = '数学：完成《每日练习》第26页第1—3题'
+    MATH_BODY = '完成数学《每日练习》第26页第1—3题；第4题不做。\n每题写出算式并验算。\n请家长签字。\n周五交给老师。\n提交要求：家长签字后，周五交给数学老师。'
+
+    def test_english_shows_each_step_once_with_the_more_specific_time(self):
+        body = self.ENGLISH_BODY
+        self.assertEqual(family_agenda.action_lines(self.ENGLISH_TITLE, body, None, '2026-11-04'),
+                         ['看图选词第1—3题', '标星单词 under、near 各抄写一遍。', '不需要录音。', '完成后放进英语夹，明早带来。', '不用在群里发照片。'])
+        self.assertEqual(body, self.ENGLISH_BODY)
+
+    def test_an_unknown_completion_day_keeps_its_only_date_words(self):
+        shown = family_agenda.action_lines(self.ENGLISH_TITLE, self.ENGLISH_BODY)
+        self.assertIn('完成今天英语《每日练习》。', shown)
+        self.assertIn('完成后放进英语夹，明早带来。', shown)
+        self.assertNotIn('做完放进英语夹里，明天带来。', shown)
+
+    def test_math_shows_the_signer_and_handback_once_in_order(self):
+        self.assertEqual(family_agenda.action_lines(self.MATH_TITLE, self.MATH_BODY, None, '2026-11-04'),
+                         ['第4题不做。', '每题写出算式并验算。', '家长签字后，周五交给数学老师。'])
+
+    def test_guarded_variants_stay_complete(self):
+        for title, body in (('数学：完成练习', '孩子核对后自己签名。\n家长核对后签字。'),
+                            ('英语：朗读课文', '第1段读两遍。\n第2段读三遍。'),
+                            ('英语：提交朗读', '录音上传班级作业区。\n纸本周五交给老师。'),
+                            ('英语：朗读课文', '不用录音。\n需要拍一张书页照片，上传班级作业区。')):
+            with self.subTest(body):
+                self.assertEqual(family_agenda.action_lines(title, body, None, '2026-11-04'), body.split('\n'))
+
+    def test_specificity_negation_and_other_objects_are_never_folded(self):
+        self.assertEqual(family_agenda.action_lines('英语：A', '完成后放进英语夹，明早带来。\n做完放进英语夹里，明天带来。'), ['完成后放进英语夹，明早带来。'])
+        self.assertEqual(family_agenda.action_lines('语文：A', '不用交给老师。\n周五交给数学老师。'), ['不用交给老师。', '周五交给数学老师。'])
+        self.assertEqual(family_agenda.action_lines('语文：A', '明天带来。\n明天带来跳绳。'), ['明天带来。', '明天带来跳绳。'])
+
+
 if __name__ == '__main__':
     unittest.main()
 
