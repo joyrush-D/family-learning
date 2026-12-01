@@ -2195,6 +2195,45 @@ def _signers_covered(said_signs,basis_signs):
     return True
 
 
+# A handover's own recipient, read where it binds to the handover itself (交给数学老师、交给组长、交给课代表): the qualified
+# identity as written (数学老师 is not 英语老师; 课代表, 组长 and 老师 are distinct); a bare 交/交回/上交 names none (''). An
+# unlisted identity after 交给 is kept as written, never dropped as noise. A negating, pausing, optional or conditional word
+# before it in its own clause leaves its polarity unknown (None).
+_HANDOVER=re.compile(r'交给|交回给|上交给|交还给|交到|交回|上交|提交|交')
+_RECIPIENT=re.compile(r'(?:语文|数学|英语|科学|道德与法治|道法|体育|美术|音乐|信息|劳动)?(?:小组长|组长|课代表|班长|班主任|老师)|家长')
+_HANDOVER_UNSURE=re.compile(_SIGN_LEFTOVER.pattern+r'|可以|自愿|选做|如需|如果')
+
+
+def _handover_recipients(text):
+    """(recipient, negated) of each handover predicate in its own clause; recipient '' for a bare handover."""
+    out=set()
+    for clause in re.split(r'[，,。；;！!？?\n、]',text or ''):
+        for verb in _HANDOVER.finditer(clause):
+            rest=clause[verb.end():]
+            if verb.group() in ('交给','交回给','上交给','交还给','交到'):
+                named=_RECIPIENT.match(rest)
+                recipient=named.group() if named else ('other:'+rest[:6] if rest else '')
+            else:recipient=''
+            out.add((recipient,None if _HANDOVER_UNSURE.search(clause[:verb.start()]) else False))
+    return out
+
+
+def _recipients_covered(said,basis):
+    """Each handover the notice asks for goes to a recipient the adopted originals already name positively: a named one exactly
+    as written; an unqualified 老师 only as the one teacher named there; a bare handover only as the one recipient there (a
+    generic restatement there, 周五交回都不变, never hides it) or over generic handovers alone. Two named recipients there prove
+    no generic mapping; an unknown polarity there proves no handover here."""
+    if any(negated is None for _,negated in basis):return not said
+    named={r for r,negated in basis if r and negated is False};generic=any(not r and negated is False for r,negated in basis)
+    for recipient,negated in said:
+        if negated is None:return False
+        if recipient:
+            if recipient in named or recipient=='老师' and len(named)==1 and next(iter(named)).endswith('老师'):continue
+            return False
+        if not (len(named)==1 or not named and generic):return False
+    return True
+
+
 def _restatement_covered(said,basis):
     """Every effective part of an older notice's own words (each action, range, count, standard and signer, clause by
     clause) already stands in the item's adopted originals (basis); anything not proven there is a new requirement."""
@@ -2207,6 +2246,8 @@ def _restatement_covered(said,basis):
     # child's own signature never covers a parent's, and an unnamed signer there proves no named one here.
     # Each signature asked here must be the adopted originals' own, by signer and by polarity (_signers_covered).
     if not _signers_covered(_sign_actors(said),_sign_actors(basis)):return False
+    # Whom each handover goes to, proven before any stripping (the strip below drops 交给…老师/课代表/组长 and subject words).
+    if not _recipients_covered(_handover_recipients(said),_handover_recipients(basis)):return False
     kept=_RESTATE_STRIP.sub('',flat)
     return all(not (rest:=_RESTATE_STRIP.sub('',clause)) or rest in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
