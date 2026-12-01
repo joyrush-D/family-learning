@@ -673,6 +673,161 @@ class ImageOriginalDateScopeTests(unittest.TestCase):
         self.assertEqual(family_agenda.completion_day('英语：老师布置的两项要求见图片。', '', self.SENT, ''), '')
         self.assertEqual(family_agenda.completion_day(self.FOLLOW, '', DAY + 'T16:02:00', ''), '')  # no written timezone
 
+import datetime as _p8_dt
+import unittest as _p8_unittest
+from unittest.mock import patch as _p8_patch
+
+
+class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
+    """M4 phase 8, fictional only: real Store ingest/save/accept -> snapshot/day_view; no model or network."""
+    ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，请家长签字，周五交给数学老师。'
+    CORRECTION = '更正今天数学《每日练习》的范围：第26页只做第1—3题，第4题不做。写算式、验算和家长签字、周五交回都不变。'
+    REMINDER = '再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，周五交。'
+    CURRENT = ('数学：完成《每日练习》第26页第1—3题', '完成数学《每日练习》第26页第1—3题；第4题不做。\n每题写出算式并验算。\n请家长签字。\n周五交给老师。')
+    # M4-FAILURES F01's saved raw parsed reply, unchanged but for its fictional ref and target in this store.
+    RAW = dict(title_quote='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，周五交。', due='2026-11-06',
+               task_title='数学：完成《每日练习》第26页1—4题', task_goal='今晚完成数学《每日练习》第26页第1—4题。\n做完请家长签字。\n周五交给老师。',
+               task_advice='可先让孩子独立完成，家长签字前快速看一眼书写和是否漏题。', task_change='update', task_state='review',
+               task_reason='本条把原第26页第1—3题、第4题不做改为第1—4题，范围扩大，需按更正后要求执行；签字与周五交回保留。',
+               task_purpose='learning', task_submission='家长签字后，周五交给老师。')
+
+    def _store(self, now):
+        from test_agent import AgentTests
+        f = AgentTests(methodName='runTest'); f.setUp(); self.addCleanup(f.doCleanups)
+        f.now = _p8_dt.datetime.fromisoformat(now); f.p8_cursor = '10'
+        return f
+
+    def _ingest(self, f, key, time, text, sender_id, sender='虚构周老师'):
+        message = dict(id=key, time=time, kind='text', sender=sender, sender_id=sender_id, unread=False, message_order='1', text=text)
+        f.store.ingest(dict(source_id=f.source['id'], expected_cursor=f.p8_cursor, cursor=key, checked_at=time, last_message_time=time,
+                            error='', messages=[message]))
+        f.p8_cursor = key
+        return 'message:' + f.source['id'] + ':' + key
+
+    def _save(self, f, job, title, goal, due, cited, *, change='new', target='', state='ready', reason='虚构完整原文。', advice='',
+              submission='', quote=''):
+        import family_agent
+        plan = dict(school_task=dict(title=title, goal=goal, advice=advice, state=state, reason=reason, purpose='learning',
+                                     submission=submission, change=change, target_id=target, policy=family_agent.SCHOOL_TASK_POLICY),
+                    school_date_quote=quote)
+        f.store._save(job, 'fixed-' + job, [dict(child_id='child-1', kind='school', title=title, body=goal, due=due,
+                                                 evidence=[dict(ref=ref, text=text) for ref, text in cited], plan=plan)], f.now)
+        with f.store._db() as c: return c.execute('SELECT id FROM agent_items WHERE job_id=?', (job,)).fetchone()[0]
+
+    @staticmethod
+    def _state(t):
+        a = t.get('agenda') or {}
+        return (t['title'], t.get('action'), t.get('status'), a.get('due_on'), a.get('due_kind'), a.get('complete_on'))
+
+    def _f01(self, *, time='2026-11-04T16:00:00+08:00', sender_id='fiction-math', text=None, second=False):
+        import family_agenda
+        f = self._store('2026-11-04T18:30:00+08:00')
+        first = self._ingest(f, 'h-m01', '2026-11-04T15:40:00+08:00', self.ORIGINAL, 'fiction-math')
+        fixed = self._ingest(f, 'h-m09', '2026-11-04T17:00:00+08:00', self.CORRECTION, 'fiction-math')
+        item = self._save(f, 'p8-f01-current', *self.CURRENT, '2026-11-06', [(first, self.ORIGINAL), (fixed, self.CORRECTION)], quote=self.ORIGINAL)
+        task_id = f.store.act(dict(id=item, action='accept'))['task_id']
+        if second:
+            words = '数学《每日练习》第25页订正，周五交给数学老师。'
+            other = self._ingest(f, 'h-m02', '2026-11-04T15:50:00+08:00', words, 'fiction-math')
+            extra = self._save(f, 'p8-f01-other', '数学：订正《每日练习》第25页', '订正数学《每日练习》第25页。\n周五交给数学老师。', '2026-11-06',
+                               [(other, words)], quote=words)
+            f.store.act(dict(id=extra, action='accept'))
+        with f.app.connect() as c: before = [t for t in f.app.tasks(c) if t['id'] == task_id][0]
+        said, raw = text or self.REMINDER, self.RAW
+        late = self._ingest(f, 'h-m04', time, said, sender_id, '虚构周老师' if sender_id == 'fiction-math' else '虚构李老师')
+        pending = self._save(f, 'p8-f01-late', raw['task_title'], raw['task_goal'], raw['due'], [(late, said)], change=raw['task_change'],
+                             target=task_id, state=raw['task_state'], reason=raw['task_reason'], advice=raw['task_advice'],
+                             submission=raw['task_submission'], quote=said if text else raw['title_quote'])
+        snapshot = family_agenda.snapshot(f.app, '2026-11-04', '2026-11-06')
+        with f.app.connect() as c: tasks = f.app.tasks(c); profile = f.app.profiles(c)[0]
+        row = next(x for x in snapshot['inbox'] if x.get('kind') == 'task' and x.get('task_id') == task_id)
+        view = family_agenda.day_view(snapshot['inbox'], tasks, [], profile, '2026-11-04', '2026-11-04', 'wrong')
+        return dict(before=before, after=[t for t in tasks if t['id'] == task_id][0], row=row, snapshot=snapshot, pending=pending, late=late,
+                    shown=[r for g in view['groups'] for r in g['items'] if r.get('task_id') == task_id])
+
+    def test_f01_older_reminder_after_an_adopted_correction_is_history_not_a_review(self):
+        r = self._f01()
+        self.assertEqual(self._state(r['before']), self._state(r['after']))
+        self.assertNotIn('version', r['row'])
+        self.assertEqual(r['row']['title'], self.CURRENT[0])
+        self.assertIn('第4题不做', r['row']['body'])
+        self.assertIn(r['late'], [p['ref'] for p in r['row']['agenda']['publications']])
+        self.assertNotIn(r['pending'], [x['id'] for x in r['snapshot']['inbox']])
+        self.assertEqual(len(r['shown']), 1)
+        self.assertNotIn('version', r['shown'][0])
+
+    def test_f01_review_protection_stays_for_every_unproven_or_later_notice(self):
+        for name, kwargs in (('other publisher', dict(sender_id='fiction-other')),
+                             ('later expansion', dict(time='2026-11-04T18:00:00+08:00', text='再更正今天数学《每日练习》：第26页1—4题都要做，今晚做、签字，周五交。')),
+                             ('older cancel', dict(text='今天数学《每日练习》第26页取消，不用做了。')),
+                             ('second candidate item', dict(second=True))):
+            with self.subTest(name):
+                r = self._f01(**kwargs)
+                self.assertEqual(self._state(r['before']), self._state(r['after']))
+                self.assertIn('version', r['row'])
+                self.assertNotIn(r['pending'], [x['id'] for x in r['snapshot']['inbox']])
+
+    def test_f02_bring_words_keep_their_own_role(self):
+        import family_agenda
+        meaning = lambda quote: family_agenda.date_meaning(quote, '2026-11-05', '2026-11-04')
+        self.assertEqual(meaning('英语：今晚完成《虚构星芽》第7页第1—3题。做完放进英语夹，明早带来。'), 'bring')
+        self.assertEqual(meaning('英语《每日练习》见今天这份附件，今晚完成，做完放进英语夹里，明天带来'), 'bring')
+        self.assertEqual(meaning('英语：今晚完成《虚构星芽》第8页第1—3题。明早交给英语老师。'), 'handback')
+        self.assertEqual(meaning('做完放进英语夹，11月5日前带来。'), 'deadline')
+        self.assertEqual(meaning('做完放进英语夹，不用明天带来。'), 'deadline')
+        facts = family_agenda.day_facts(dict(due_on='2026-11-05', due_kind='bring', complete_on='2026-11-04', published_on='2026-11-04'),
+                                        '2026-11-04', '2026-11-04', True)
+        self.assertEqual([(x['kind'], x['label'], x['state']) for x in facts if x['role'] == 'due'], [('bring', '带来', 'next_morning')])
+        self.assertEqual([x['value'] for x in facts if x['role'] == 'complete'], ['2026-11-04'])
+        old = family_agenda.day_facts(dict(due_on='2026-11-05', due_kind='deadline'), '2026-11-04', '2026-11-04', True)
+        self.assertEqual([(x['label'], x['state']) for x in old if x['role'] == 'due'], [('截止', 'next_morning')])
+
+    def test_f02_f03_store_to_day_projection(self):
+        import family_agent, family_agenda
+        f = self._store('2026-11-04T16:00:00+08:00'); sent = '2026-11-04T16:00:00+08:00'; ids = {}
+        for key, title, text, due in (
+                ('bring', '英语：完成《虚构星芽》第7页', '英语：今晚完成《虚构星芽》第7页第1—3题。做完放进英语夹，明早带来。', '2026-11-05'),
+                ('handback', '英语：完成《虚构星芽》第8页', '英语：今晚完成《虚构星芽》第8页第1—3题。明早交给英语老师。', '2026-11-05'),
+                ('unfinished', '数学：完成《虚构数格》第9页', '数学：今晚完成《虚构数格》第9页第1—3题。周五交给老师。', '2026-11-06'),
+                ('future-return-only', '数学：交回《虚构数格》第10页', '数学：周五交回《虚构数格》第10页。', '2026-11-06'),
+                ('future-completion', '数学：完成《虚构数格》第11页', '数学：明晚完成《虚构数格》第11页。周五交回。', '2026-11-06'),
+                ('closed', '数学：完成《虚构数格》第12页', '数学：今晚完成《虚构数格》第12页。周五交给老师。', '2026-11-06'),
+                ('completion-unknown', '数学：完成《虚构数格》第13页', '数学：完成《虚构数格》第13页。周五交回。', '2026-11-06')):
+            ref = self._ingest(f, key, sent, text, 'fiction-' + key, '虚构任老师')
+            ids[key] = f.store.act(dict(id=self._save(f, 'p8-' + key, title, text, due, [(ref, text)], quote=text), action='accept'))['task_id']
+        real = _p8_dt.datetime
+        class Fixed(real):
+            @classmethod
+            def now(cls, tz=None):
+                value = real(2026, 11, 4, 20, tzinfo=family_agent.TZ)
+                return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+        with _p8_patch.object(f.app.dt, 'datetime', Fixed):
+            f.app.save_task(dict(id=ids['closed'], status='已完成', note='虚构家长已核对完成。'))
+        with f.app.connect() as c: tasks = f.app.tasks(c); profile = f.app.profiles(c)[0]
+        by = {t['id']: t for t in tasks}
+        snapshot = family_agenda.snapshot(f.app, '2026-11-04', '2026-11-06')
+        def isolated(key, day='2026-11-05'):
+            own = family_agenda._Inbox(x for x in snapshot['inbox'] if x.get('task_id') == ids[key])
+            view = family_agenda.day_view(own, tasks, [], profile, day, '2026-11-04', 'wrong')
+            return view, [r for g in view['groups'] for r in g['items'] if r.get('task_id') == ids[key]]
+        bring = by[ids['bring']]['agenda']
+        self.assertEqual((bring['due_kind'], bring['due_on'], bring['complete_on']), ('bring', '2026-11-05', '2026-11-04'))
+        self.assertEqual(by[ids['handback']]['agenda']['due_kind'], 'handback')
+        row = isolated('bring', '2026-11-04')[1][0]
+        self.assertEqual([(x['label'], x['value'], x['state']) for x in row['facts'] if x['role'] == 'due'], [('带来', '2026-11-05', 'next_morning')])
+        view, rows = isolated('unfinished')
+        self.assertEqual((view['counts']['overdue'], [r['when'] for r in rows]), (1, ['overdue']))
+        a = by[ids['unfinished']]['agenda']
+        self.assertEqual((a['complete_on'], a['due_on'], a['due_kind']), ('2026-11-04', '2026-11-06', 'handback'))
+        self.assertEqual(sorted(x['value'] for x in rows[0]['facts'] if x['role'] in ('complete', 'due')), ['2026-11-04', '2026-11-06'])
+        for key in ('future-return-only', 'future-completion', 'completion-unknown'):
+            self.assertEqual(isolated(key)[0]['counts']['overdue'], 0, key)
+        self.assertEqual(by[ids['completion-unknown']]['agenda']['complete_on'], '')
+        view, rows = isolated('closed')
+        self.assertEqual(rows, [])
+        self.assertNotIn(ids['closed'], [u.get('task_id') for u in view.get('upcoming', [])])
+
+
 if __name__ == '__main__':
     import sys
     if sys.argv[1:2] == ['--serve-actual']:

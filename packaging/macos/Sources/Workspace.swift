@@ -667,7 +667,10 @@ extension DayItem {
             let rel = rowRelative(f.value, day: day)
             if f.role == "submit" { add(rel + "交") }
             else if f.role == "check" { add(rel + "核对") }
-            else if f.role == "due" { add(rel == "明天" ? "明天交" : rel + "截止") }
+            else if f.role == "due" {  // 检查、活动、安排日、带来 keep their own role word; only a work deadline or handback reads 明天交
+                let plain = f.label.isEmpty || f.label == "截止" || f.label == "交回"
+                add(plain ? (rel == "明天" ? "明天交" : rel + "截止") : rel + f.label)
+            }
         }
         if has("明天带") || has("带到学校") || has("带去学校") { add("明天带") }
         if has("不用录音") { add("不用录音") }

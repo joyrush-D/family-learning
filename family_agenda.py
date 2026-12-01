@@ -496,6 +496,11 @@ def _day_clauses(quote,due,published):
             if date(published) and family_agent._school_clause_day(c,published)==due]
 
 
+# A bare carry of the work itself on its own named day (明早带来、明天早上带来、周五携带), with nothing but that day before it.
+_BARE_BRING=re.compile(r'(?:请|再|并|就|都|要)?(?:明天|明早|后天|下?周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号])'
+                       r'(?:早上|上午|中午|下午|早读时?|到校时|上学时)?(?:请|再|就|都|要)?(?:带来|携带)[。！!]?')
+
+
 def date_meaning(quote,due,published,title='',goal=''):
     """'event' when due is the arranged day of the held event this item's own action attends.
 
@@ -523,8 +528,8 @@ def date_meaning(quote,due,published,title='',goal=''):
         if (roles and all(r=={'handback'} for r in roles) and not any(re.search(r'之前|以前|前',c) for c in own)
                 and not any(re.search(r'不|没|无|未|别|勿|免',c[:re.search(r'上交|提交|交',c).start()]) for c in own)):return 'handback'
         # Only carrying a thing of its own on that day, at its lesson or arrival (明天体育课带跳绳), is the day's arrangement:
-        # a day it must come before (11月5日前带跳绳), a negation, another predicate (准备好、不用带) or the work itself (明天带来)
-        # stays the deadline, and the parent's own plan day is never touched.
+        # a day it must come before (11月5日前带跳绳), a negation or another predicate (准备好、不用带) stays the deadline, the
+        # work itself carried in (明天带来) is its own carrying day below, and the parent's own plan day is never touched.
         # A bare 带去 carries what its own sentence proved prepared just before it (今晚准备好两张实验观察表，明天科学课带去): the same.
         carried=[_own_clauses(s)[pair[1]] for s in re.split(r'[。；;！!？?\n]',quote or '') if (pair:=prepared_carry(s,published))]
         if own and not any(roles) and all(family_agent._school_native_errand(c,()) and re.search(_CARRIED,c) or re.fullmatch(_CARRIED_TO,c.strip())
@@ -544,6 +549,10 @@ def date_meaning(quote,due,published,title='',goal=''):
                                           and not re.search(r'(?:之前|以前|前)(?![一二两三四五六七八九十\d])|完成|做完|写完|读完|'
                                                             +family_agent._SCHOOL_SIGN+'|'+_EVENT_STATE+'|'+family_agent._SCHOOL_CHANGE,c)
                                           and not family_agent._school_negated_day(c) for c in own):return 'inspection'
+        # The work itself carried in on that day by its own words alone (做完放进英语夹，明早带来; 明天携带) is that day's
+        # carrying role (带来), not a generic deadline: no bound before it, negation, check, handback or other predicate of its
+        # own. Who receives it, a time, or its being handed in are never added; 交回 stays 交回 above.
+        if own and not any(roles) and all(_BARE_BRING.fullmatch(c.strip()) for c in own):return 'bring'
         return 'deadline'
     if due not in _action_deadlines(quote,published):return 'event'
     words,placed=family_agent._school_own_words(quote,0,len(quote.rstrip('。；;！!？? \n')),title,goal)
@@ -2071,6 +2080,44 @@ def _one_pending_affair(c,items,store=None):
     return [x for x in items if x['id'] not in attached]
 
 
+# Reasons a proven older restatement answers itself: its publisher and sending time are proved again below, and a same,
+# append or update relation, or the family's own progress, is no question about a stale input. Any other reason keeps review.
+_RESTATEMENT_ANSWERED={'发布者不同或未核实','不是原发布者之后的通知','是同一事项的再次提醒','是补充要求','家庭已有完成、状态或修改','家庭已有反馈'}
+
+
+def _older_restatement(c,store,task,group,tasks):
+    """One notice sent before this item's own already adopted later original (a 17:00 correction), by that same verified
+    publisher, on the one open item of this child and subject holding every object it names, is that item's historical
+    reminder arriving late, never a new version. Each message's own sending time decides; arrival order proves nothing, and
+    an unknown time, another or unverified publisher, a second notice or candidate item, or a cancel never qualify."""
+    if len(group)!=1 or not task.get('child_ids') or not str(task.get('body') or '').strip():return False
+    x=group[0];rel=x['relation'];a=task['agenda'];child=task['child_ids'][0]
+    if rel.get('change') not in ('update','same','append'):return False
+    adopted=[str(p.get('ref','')) for p in a.get('publications') or [] if str(p.get('ref','')).startswith('message:')]
+    refs=[str(r) for r in rel.get('refs') or []]
+    if len(adopted)<2 or not refs or set(refs)&set(adopted):return False
+    def stamp(ref):return sent_at(str((_message(c,ref)[0] or {}).get('time') or ''))
+    def publisher(ref):
+        if not _read_publisher(c,ref) or not _wholly_read(c,store,child,ref):return ''
+        try:
+            source_id,message_id=ref[8:].rsplit(':',1)
+            source,message=store._message_context(c,dict(child_id=child,source_id=source_id,message_id=message_id))
+            return family_agent._publisher_cross_channel(store,source,message,c) or ''
+        except Exception:return ''
+    sent=[stamp(r) for r in refs];adopted_at=[stamp(r) for r in adopted]
+    if not all(sent) or not all(adopted_at):return False
+    who={publisher(r) for r in refs+adopted}
+    if len(who)!=1 or '' in who:return False
+    # The already applied later original: one adopted after the first, sent after this notice.
+    if not any(t>max(sent) for t in adopted_at[1:]):return False
+    said='\n'.join(str((_message(c,r)[0] or {}).get('text') or '') for r in refs)
+    if re.search(_VERSION_CANCEL,said):return False
+    named=family_agent._school_named_objects(said)
+    holders=[t for t in tasks.values() if t.get('child_ids')==task['child_ids'] and not t.get('closed') and subject_key(t.get('agenda'))==subject_key(a)
+             and named<=family_agent._school_named_objects(str(t.get('title') or '')+'\n'+str(t.get('body') or ''))]
+    return len(holders)==1 and holders[0] is task
+
+
 def _one_affair_versions(c,items,store):
     tasks={x['task_id']:x for x in items if x['kind']=='task'};notices={}
     for x in items:
@@ -2159,6 +2206,12 @@ def _one_affair_versions(c,items,store):
                       due_on=a.get('due_on',''),due_kind=a.get('due_kind',''),complete_on=a.get('complete_on',''))
         listed=[dict(id=n['id'],change=n['relation']['change'],title=n['relation']['title'],lines=n['relation']['lines'],
                      publications=publications(n['agenda']),published_at=str(n['agenda'].get('published_at') or '')) for n in group]
+        # A proven older restatement (_older_restatement) is a historical reminder arriving late: no version and nothing for
+        # the parent to sort; its original stays on the item and every current requirement, day and family state stays.
+        if why and set(why)<=_RESTATEMENT_ANSWERED and _older_restatement(c,store,task,group,tasks):
+            pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if p not in pubs]
+            task['agenda']=dict(a,publications=pubs)
+            continue
         if not why:
             pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if p not in pubs]
             # A date-only update of the same lesson-day affair (带瓶改到下周一) keeps its own role; a new role is read when stated.
@@ -2191,7 +2244,8 @@ def _one_affair_versions(c,items,store):
 # calls a model or writes, and every date, subject and role it shows is the enriched metadata above, never re-read from words.
 SUBJECT_GENERAL, SUBJECT_UNKNOWN = '综合事务', '科目待定'
 # A role names only its own action: who hands in or checks stays in the original words, never added by the label.
-DUE_LABELS = {'event': '活动日期', 'handback': '交回', 'inspection': '检查', 'arranged': '安排日'}
+# 带来 is the day the work itself is carried in by its own words (明早带来): never 交回, a recipient, a time or done.
+DUE_LABELS = {'event': '活动日期', 'handback': '交回', 'inspection': '检查', 'arranged': '安排日', 'bring': '带来'}
 CORRECTION_KINDS = ('订正', '复测', '独立复测')
 # How a row relates to the viewed day, from its saved dates only: 今天 (done/planned/due that day), 已过期限, 以后 (a later
 # date), 之前安排 (an earlier plan still open), 日期未写明 (no exact date; never guessed, never counted as today) and 已过 (a
@@ -2263,7 +2317,7 @@ def day_facts(agenda, day, today, school):
     if due:
         kind = a.get('due_kind') or 'deadline'
         state = ('passed' if _passed(a, day) else 'overdue') if due < day else \
-            'next_morning' if kind in ('deadline', 'handback') and due == (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat() else ''
+            'next_morning' if kind in ('deadline', 'handback', 'bring') and due == (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat() else ''
         facts.append(dict(role='due', kind=kind, label=DUE_LABELS.get(kind, '截止'), value=due, known=True, state=state))
     else:
         facts.append(dict(role='due', label='截止' if school else '交回', value='日期未写明，不猜', known=False))
@@ -2277,6 +2331,11 @@ def day_role(agenda, day):
     if day in dates: return 'today'
     due = exact_day(a.get('due_on'))
     if due and due < day and not _passed(a, day): return 'overdue'
+    # The work's own explicit completion day already over while its handback or deadline is still ahead (11月4日今晚完成、
+    # 周五交回, viewed on 11月5日) is overdue work, both original days kept as saved. Only a later handback, a later or unknown
+    # completion day never makes it early overdue; a closed row stays in its own list; the family's own plan is no school day.
+    complete = exact_day(a.get('complete_on'))
+    if complete and complete < day and due and due > day: return 'overdue'
     if any(d and d > day for d in dates): return 'later'
     # The parent's own earlier plan of a past lesson or arranged day, still open, is 之前安排, never history.
     if _passed(a, day) and not exact_day(a.get('scheduled_on')): return 'passed'
