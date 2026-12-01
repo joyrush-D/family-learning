@@ -124,7 +124,7 @@ function loginProxy(appPort,user,password){
    {name:'narrow',width:900,native:'snapshot'},
    // At 900 the chosen item is a detail page over the kept list: 返回清单 brings back the same list before choosing again.
    {name:'back to list',click:'detail-back'},{name:'list kept',until:'row-'+item.id},{name:'900 pick',click:'row-'+item.id},...fits(item),{name:'back state',native:'state'},
-   {name:'web tools for the same task',click:'row-'+item.id},{name:'check entry',click:'check-web'},{name:'web state',native:'state'}];
+   {name:'web tools for the same task',click:'row-'+item.id},{name:'check entry',click:'check-web'},{name:'web surface ready',native:'wait_surface',surface:'web',task:item.id,timeout:15},{name:'web state',native:'state'}];
   const stepsFile=path.join(out,'native-steps.json');fs.writeFileSync(stepsFile,JSON.stringify(steps));
   const shots=path.join(out,'shots');fs.mkdirSync(shots,{recursive:true});
   const support=fs.mkdtempSync(path.join(os.tmpdir(),'grove-native-support-'));
@@ -187,6 +187,7 @@ assert.ok(!/以后交|明早/.test(r['list'].text),'no invented handback or morn
   assert.ok(['cancelled','none'].includes(leave.quit_reply),'the app did not approve termination: '+leave.quit_reply);
   assert.ok(final.events.some(e=>e.discard_prompt),'the discard prompt defaulted to keep editing');
   assert.equal(r['other state'].child,other.child_id);assert.notEqual(r['next state'].day,r['today state'].day);assert.equal(r['today state'].day,first.today);
+  assert.equal(r['web surface ready'].ok,true,"the same task's web page actually shows within the bound: "+JSON.stringify(r['web surface ready']));
   assert.equal(r['web state'].web_visible,true,'the existing check entry opens the same task in the web tools');
   assert.equal(final.isolation.support_is_default,false);
   // The server's own rows: one record per request, wrong note and correction on the same task, oral addition signed, other child untouched.
