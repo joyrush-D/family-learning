@@ -1320,16 +1320,18 @@ def _restated_in(short,long):
 def _specific_repeats(lines,heading,complete_on=''):
     """After every other reading: a line whose each clause another shown line states as the same step in the same or a
     more specific wording goes (做完放进英语夹里，明天带来 within 完成后放进英语夹，明早带来; 请家长签字 and 周五交给老师 within
-    家长签字后，周五交给数学老师); of two equal ones the first stays. A bare completion of the title's own object (完成今天英语
+    家长签字后，周五交给数学老师) only when that other line adds no step the card does not already state (带跳绳 stays beside
+    带跳绳，穿运动鞋); of two equal ones the first stays. A bare completion of the title's own object (完成今天英语
     《每日练习》) goes only when the item's completion day is a known date fact; otherwise its date words stay."""
-    drops=set()
+    drops=set();keys=[{_step_key(c) for c in _DISPLAY_CLAUSE.split(line)}-{''} for line in lines]
     for i,line in enumerate(lines):
         done=_GENERIC_DONE.fullmatch(line.strip())
         if (done and done.group(3) in heading and re.search(r'完成|做完',heading) and (not done.group(2) or done.group(2) in heading)
                 and (not re.search(r'今天|今晚',line) or exact_day(complete_on)) and len(lines)-len(drops)>1):
             drops.add(i);continue
         for j,other in enumerate(lines):
-            if j!=i and j not in drops and _restated_in(line,other) and (not _restated_in(other,line) or j<i):
+            if (j!=i and j not in drops and _restated_in(line,other) and (not _restated_in(other,line) or j<i)
+                    and keys[j]<=set().union(*(keys[k] for k in range(len(lines)) if k!=j))):
                 drops.add(i);break
     return [line for i,line in enumerate(lines) if i not in drops]
 
