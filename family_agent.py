@@ -2007,10 +2007,15 @@ class Store:
             child=next(p for p in self.profiles(c) if p['id']==source['child_id'])
             task=next((t for t in self.app.tasks(c) if t['id']==task_id),None) if self.app else None
             if task is None or task['child']!=child['name']: raise AgentError('事项与当前孩子不一致',403)
-            original=_school_origin(self,c,task,child['id'])
+            canonical=_school_origin(self,c,task,child['id'])
             ref='message:'+source['id']+':'+message['id']
-            original=school_original_source_row(self,c,original,ref)
+            original=school_original_source_row(self,c,canonical,ref)
             ids=[r['upload_id'] for r in c.execute('SELECT upload_id FROM agent_message_attachments WHERE source_id=? AND message_id=? ORDER BY upload_id',(source['id'],message['id']))]
+            if _school_legacy_source_only(self,c,canonical,original,ref,task_id,child['id'],ids,view):
+                # Its own raw words, read-only, as the source alone: no quote, file, page or task scope is claimed for it.
+                view.update(task_id=task_id,attachments=[],unavailable_attachment_ids=[],pdf_material=None,material_draft=None,
+                            nearby_materials=[],action_material=dict(scoped=False,source_message_only=True,quotes=[]))
+                return view
             scoped=school_original_upload_ids(self,c,original,ref,ids)
             if ref not in {e['ref'] for e in json.loads(original['evidence'])}: raise AgentError('原消息不属于当前事项',403)
             view['task_id']=task_id
@@ -9227,6 +9232,27 @@ def school_original_source_row(store,c,canonical,ref):
         # Anything else stays without a scope, so the shared check below keeps it unknown.
         row=_school_text_scope(store,c,row,True) or row
     return row
+
+
+def _school_legacy_source_only(store,c,canonical,row,ref,task_id,child_id,ids,view):
+    """Read-only. True only for this task's own legacy accepted change, repeat or supplement (e.g. an old same fold) that
+    recorded neither an original action nor which original it read, owns this message by its exact relation and own ref,
+    and cites only plain, fully read text with no file, page, media or detail kept elsewhere. Its raw message may then be
+    read as the source alone, never as a task scope, quote or material. The canonical row, any file, page, unread or
+    detail-needing text and any recorded (possibly changed) basis keep the shared scope refusal."""
+    if ids or row['id']==canonical['id']:return False
+    saved=c.execute("SELECT * FROM agent_items WHERE id=? AND child_id=? AND task_id=? AND kind='school' AND state='accepted'",
+                    (row['id'],child_id,task_id)).fetchone()
+    if saved is None:return False
+    plan=json.loads(saved['plan'])
+    if plan.get('school_original_action') is not None or (plan.get('school_task') or {}).get('origin_basis'):return False
+    if canonical['id'] not in (plan.get('school_change_of'),plan.get('school_duplicate_of')):return False
+    if ref not in {e.get('ref') for e in json.loads(saved['evidence'])}:return False
+    m=view['message']
+    if (m.get('kind')!='text' or m.get('unread') or m.get('content_incomplete') or not str(m.get('text') or '').strip()
+            or view['attachments'] or view['unavailable_attachment_ids'] or view.get('pdf_material') or view.get('material_draft')
+            or view.get('pages') or view.get('media')):return False
+    return _school_text_scope(store,c,dict(saved),True) is not None
 
 
 def _school_pdf(store, c, row):

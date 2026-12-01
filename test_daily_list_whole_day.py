@@ -1221,6 +1221,14 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                 self.assertEqual(view['task_id'], r['task_id'])
                 self.assertIn(self.FROZEN[key]['title_quote'], json.dumps(view, ensure_ascii=False))  # the real original words, whole
                 self.assertEqual(before, self._raw_rows(f))  # reading writes nothing
+                # Only its own raw message, as the source: no quote, file, page or confirmed task scope is claimed for it.
+                self.assertEqual(view['action_material'], dict(scoped=False, source_message_only=True, quotes=[]))
+                self.assertEqual((view['message']['id'], view['message']['text'], view['message']['time']),
+                                 ('h-m04', self.FROZEN[key]['title_quote'], '2026-11-04T16:00:00+08:00'))
+                self.assertEqual((view['attachments'], view['unavailable_attachment_ids'], view['pdf_material'], view['material_draft'],
+                                  view['pages'], view['nearby_materials']), ([], [], None, None, [], []))
+                with f.app.connect() as c:  # the adopted current requirement is not replaced by the older original's own words
+                    self.assertEqual([dict(t) for t in f.app.tasks(c) if t['id'] == r['task_id']][0], r['after'])
                 for wrong in (dict(keys, message_id='no-such-message', task_id=r['task_id']), dict(keys, task_id='AGENT-000000000000000000000000'),
                               dict(keys, child_id='child-2', task_id=r['task_id'])):
                     with self.assertRaises(family_agent.AgentError):  # unknown message, foreign task, other child: refused, no fallback
@@ -1228,6 +1236,13 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                 day, task = self._day_row(r)  # still classified: true older reminder history, new receiver review
                 if key == '01': self.assertNotIn('version', task)
                 else: self.assertEqual(task['version']['state'], 'review')
+                with f.store._db() as c:  # an unknown read state is never shown as plain, fully read words
+                    raw = json.loads(c.execute('SELECT payload FROM agent_messages WHERE source_id=? AND id=?', (f.source['id'], 'h-m04')).fetchone()[0])
+                    c.execute('UPDATE agent_messages SET payload=? WHERE source_id=? AND id=?', (json.dumps(dict(raw, unread=True)), f.source['id'], 'h-m04'))
+                with self.assertRaises(family_agent.AgentError) as caught:
+                    store.message(dict(keys, task_id=r['task_id']), f.app.upload_info)
+                self.assertEqual((caught.exception.status, caught.exception.code), (409, 'school_original_scope_stale'))
+                self.assertEqual(store.message(keys, f.app.upload_info)['message']['text'], self.FROZEN[key]['title_quote'])  # the whole original stays readable
 
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda
