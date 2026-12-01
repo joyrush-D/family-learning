@@ -23,4 +23,10 @@ for(const line of ['明天英语课带《单词听写本》，不用在家练习
 }
 assert(labels({lines:['明天带《单词听写本》到英语课。'],work:{kind:'errand',label:'带物品'}}).includes('bring:明天带'),'the carry keeps its 明天带');
 assert(labels({lines:['明天课堂听写Unit 5第1至8个单词。'],work:{kind:'dictation',label:'听写'}}).includes('due:课堂听写'),'a real dictation still reads 课堂听写');
+// Full requirements: every line keeps its own number past ②; the row never falls back to a fixed two-mark list.
+const marks=JSON.parse(JSON.stringify(vm.runInContext(cut(cal,'function groveMark(i){','function groveBadges(r){')+';[0,1,2,3,19,20].map(groveMark)',vm.createContext({}))));
+assert.deepEqual(marks,['①','②','③','④','⑳','(21)'],'the third and fourth requirement are numbered, never undefined');
+assert(!marks.some(m=>/undefined|NaN/.test(m)),'no literal undefined or NaN');
+const rowAt=cal.indexOf('const on=r.id===groveSelected');assert(rowAt>0,'row renderer');
+assert(!cal.includes("['①','②'][")&&cal.slice(rowAt,rowAt+9000).includes('groveMark(i)'),'the row numbers each point with groveMark');
 console.log(JSON.stringify({passed:true,model_calls:0}));
