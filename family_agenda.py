@@ -2085,7 +2085,30 @@ def _one_pending_affair(c,items,store=None):
 _RESTATEMENT_ANSWERED={'发布者不同或未核实','不是原发布者之后的通知','是同一事项的再次提醒','是补充要求','家庭已有完成、状态或修改','家庭已有反馈'}
 
 
-def _older_restatement(c,store,task,group,tasks):
+# Parts an older notice may restate without proof of its own words: an object, a count, a day, a step of the item's own
+# roles, a signer, a restating or subject word. Whatever is left of each clause must stand in the adopted originals.
+_RESTATE_COUNT=r'第?[\d一二三四五六七八九十两]+(?:[—\-－~～至到]第?[\d一二三四五六七八九十两]+)?[页题遍次个张篇课单元道行句]'
+_RESTATE_STRIP=re.compile('|'.join((r'《[^》]{1,40}》',_RESTATE_COUNT,
+    r'再次提醒|再提醒|提醒一下|提醒|再说一下|重申|别忘了|记得|今天那份|今天的那份|今天这份|那份|这份|今天的|大家|同学们|各位家长|家长们',
+    r'语文|数学|英语|科学|道德与法治|道法|体育|美术|音乐|信息|劳动',
+    r'今晚|今天|明天|明早|明晚|后天|下?周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]|晚上|早上|上午|下午|中午',
+    r'请家长签字|家长签字|签字|签名|完成|做完|写完|交回|交给(?:[^，,。；;：:、]{0,6}?(?:老师|课代表|组长))?|上交|提交|交|做',
+    r'并且|并|和|再|都|也|请|要|需要|按时|好|了|的')))
+
+
+def _restatement_covered(said,basis):
+    """Every effective part of an older notice's own words (each action, range, count, standard and signer, clause by
+    clause) already stands in the item's adopted originals (basis); anything not proven there is a new requirement."""
+    F=family_agent;flat=re.sub(r'\s+','',basis);own=re.sub(r'\s+','',said)
+    if not flat or not F._school_named_objects(said)<=F._school_named_objects(basis):return False
+    if not set(F._school_counts(said))<=set(F._school_counts(basis)):return False
+    if any(n.group().lstrip('第') not in flat for n in re.finditer(_RESTATE_COUNT,own)):return False
+    if re.search(F._SCHOOL_SIGN,said) and not re.search(F._SCHOOL_SIGN,basis):return False
+    kept=_RESTATE_STRIP.sub('',flat)
+    return all(not (rest:=_RESTATE_STRIP.sub('',clause)) or rest in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
+
+
+def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset()):
     """One notice sent before this item's own already adopted later original (a 17:00 correction), by that same verified
     publisher, on the one open item of this child and subject holding every object it names, is that item's historical
     reminder arriving late, never a new version. Each message's own sending time decides; arrival order proves nothing, and
@@ -2112,6 +2135,10 @@ def _older_restatement(c,store,task,group,tasks):
     if not any(t>max(sent) for t in adopted_at[1:]):return False
     said='\n'.join(str((_message(c,r)[0] or {}).get('text') or '') for r in refs)
     if re.search(_VERSION_CANCEL,said):return False
+    # Proof is the item's own adopted originals only, never this notice or another notice still waiting for review: every
+    # action, range, count, standard and day role of this one must already stand there, or it stays for review.
+    basis='\n'.join(str((_message(c,r)[0] or {}).get('text') or '') for r in adopted if r not in pending)
+    if shifts or not _restatement_covered(said,basis):return False
     named=family_agent._school_named_objects(said)
     holders=[t for t in tasks.values() if t.get('child_ids')==task['child_ids'] and not t.get('closed') and subject_key(t.get('agenda'))==subject_key(a)
              and named<=family_agent._school_named_objects(str(t.get('title') or '')+'\n'+str(t.get('body') or ''))]
@@ -2120,6 +2147,8 @@ def _older_restatement(c,store,task,group,tasks):
 
 def _one_affair_versions(c,items,store):
     tasks={x['task_id']:x for x in items if x['kind']=='task'};notices={}
+    # Originals still only on an unadopted notice prove nothing about the item's adopted requirement.
+    pending_refs={str(r) for y in items if y.get('kind')!='task' for r in list(y.get('refs') or [])+list((y.get('relation') or {}).get('refs') or [])}
     for x in items:
         rel=x.get('relation')
         if rel and rel['target_id'] in tasks and tasks[rel['target_id']]['child_ids']==x['child_ids']:notices.setdefault(rel['target_id'],[]).append(x)
@@ -2208,7 +2237,7 @@ def _one_affair_versions(c,items,store):
                      publications=publications(n['agenda']),published_at=str(n['agenda'].get('published_at') or '')) for n in group]
         # A proven older restatement (_older_restatement) is a historical reminder arriving late: no version and nothing for
         # the parent to sort; its original stays on the item and every current requirement, day and family state stays.
-        if why and set(why)<=_RESTATEMENT_ANSWERED and _older_restatement(c,store,task,group,tasks):
+        if why and set(why)<=_RESTATEMENT_ANSWERED and _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs):
             pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if p not in pubs]
             task['agenda']=dict(a,publications=pubs)
             continue

@@ -1725,6 +1725,12 @@ extension AppDelegate {
         case "dirty": return ["ok": true, "dirty": workspace?.hasUnsavedInput == true]
         case "web_login", "web_logout":
             // 虚构登录（测试声明的虚构账号）：在网页版自己的登录页里填写并提交，或用网页自己的退出请求；原生端不碰 cookie。
+            // 测试：原始真实点击后，登录窗口在之后的事件循环里才建好；只等已有的 loginWeb 出现（最多 10 秒），
+            // 不另开窗口、不调用登录接口、不重复点击，超时仍按原样失败。
+            if step["native"] as? String == "web_login", loginWeb == nil, surface != "web" {
+                let opened = Date()
+                while loginWeb == nil, Date().timeIntervalSince(opened) < 10 { await sleep(0.1) }
+            }
             guard let web = loginWeb ?? webView, loginWeb != nil || surface == "web" || step["native"] as? String == "web_logout" else { return ["ok": false, "error": "web tools not open"] }
             let login = (try? JSONSerialization.jsonObject(with: Data((environment["FAMILY_DESKTOP_TEST_LOGIN"] ?? "[]").utf8))) as? [String] ?? []
             let script: String

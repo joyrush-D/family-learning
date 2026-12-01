@@ -698,8 +698,13 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         return f
 
     def _ingest(self, f, key, time, text, sender_id, sender='虚构周老师'):
+        # Two clocks: each collection attempt is later than the last (monotonic checked_at, a watermark that only moves
+        # forward), while the message keeps its own sending time; an original sent earlier may be collected later.
+        f.p8_captures = getattr(f, 'p8_captures', 0) + 1
+        f.p8_latest = max(getattr(f, 'p8_latest', ''), time)
         message = dict(id=key, time=time, kind='text', sender=sender, sender_id=sender_id, unread=False, message_order='1', text=text)
-        f.store.ingest(dict(source_id=f.source['id'], expected_cursor=f.p8_cursor, cursor=key, checked_at=time, last_message_time=time,
+        f.store.ingest(dict(source_id=f.source['id'], expected_cursor=f.p8_cursor, cursor=key,
+                            checked_at=(f.now + _p8_dt.timedelta(seconds=f.p8_captures)).isoformat(), last_message_time=f.p8_latest,
                             error='', messages=[message]))
         f.p8_cursor = key
         return 'message:' + f.source['id'] + ':' + key
@@ -719,7 +724,7 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         a = t.get('agenda') or {}
         return (t['title'], t.get('action'), t.get('status'), a.get('due_on'), a.get('due_kind'), a.get('complete_on'))
 
-    def _f01(self, *, time='2026-11-04T16:00:00+08:00', sender_id='fiction-math', text=None, second=False):
+    def _f01(self, *, time='2026-11-04T16:00:00+08:00', sender_id='fiction-math', text=None, second=False, notice=None, unknown=False):
         import family_agenda
         f = self._store('2026-11-04T18:30:00+08:00')
         first = self._ingest(f, 'h-m01', '2026-11-04T15:40:00+08:00', self.ORIGINAL, 'fiction-math')
@@ -735,9 +740,19 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         with f.app.connect() as c: before = [t for t in f.app.tasks(c) if t['id'] == task_id][0]
         said, raw = text or self.REMINDER, self.RAW
         late = self._ingest(f, 'h-m04', time, said, sender_id, '虚构周老师' if sender_id == 'fiction-math' else '虚构李老师')
-        pending = self._save(f, 'p8-f01-late', raw['task_title'], raw['task_goal'], raw['due'], [(late, said)], change=raw['task_change'],
-                             target=task_id, state=raw['task_state'], reason=raw['task_reason'], advice=raw['task_advice'],
-                             submission=raw['task_submission'], quote=said if text else raw['title_quote'])
+        if notice:  # a fixed summary of this notice as its own reading (an independent action or a new count), saved as replied
+            pending = self._save(f, 'p8-f01-late', notice['title'], said, notice.get('due', ''), [(late, said)], change=notice['change'],
+                                 target=task_id, state='review', quote=said)
+        else:
+            pending = self._save(f, 'p8-f01-late', raw['task_title'], raw['task_goal'], raw['due'], [(late, said)], change=raw['task_change'],
+                                 target=task_id, state=raw['task_state'], reason=raw['task_reason'], advice=raw['task_advice'],
+                                 submission=raw['task_submission'], quote=said if text else raw['title_quote'])
+        if unknown:  # its sending time lost after collection: nothing proves it older
+            import json
+            with f.store._db() as c:
+                row = c.execute('SELECT payload FROM agent_messages WHERE source_id=? AND id=?', (f.source['id'], 'h-m04')).fetchone()
+                payload = json.loads(row['payload']); payload['time'] = ''
+                c.execute('UPDATE agent_messages SET payload=? WHERE source_id=? AND id=?', (json.dumps(payload), f.source['id'], 'h-m04'))
         snapshot = family_agenda.snapshot(f.app, '2026-11-04', '2026-11-06')
         with f.app.connect() as c: tasks = f.app.tasks(c); profile = f.app.profiles(c)[0]
         row = next(x for x in snapshot['inbox'] if x.get('kind') == 'task' and x.get('task_id') == task_id)
@@ -760,11 +775,20 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         for name, kwargs in (('other publisher', dict(sender_id='fiction-other')),
                              ('later expansion', dict(time='2026-11-04T18:00:00+08:00', text='再更正今天数学《每日练习》：第26页1—4题都要做，今晚做、签字，周五交。')),
                              ('older cancel', dict(text='今天数学《每日练习》第26页取消，不用做了。')),
-                             ('second candidate item', dict(second=True))):
+                             ('second candidate item', dict(second=True)),
+                             ('unknown sending time', dict(unknown=True)),
+                             ('unnamed independent action', dict(text='数学：另外写一句解题想法。', notice=dict(title='数学：写解题想法', change='append'))),
+                             ('same book independent action', dict(text='数学《每日练习》：另外写一句解题想法。',
+                                                                   notice=dict(title='数学：在《每日练习》写解题想法', change='append'))),
+                             ('new count', dict(text='再提醒今天那份数学《每日练习》：第26页1—5题，今晚做、签字，周五交。',
+                                                notice=dict(title='数学：完成《每日练习》第26页1—5题', change='update', due='2026-11-06'))),
+                             ('new standard', dict(text='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，用红笔写出解题想法，周五交。'))):
             with self.subTest(name):
                 r = self._f01(**kwargs)
                 self.assertEqual(self._state(r['before']), self._state(r['after']))
                 self.assertIn('version', r['row'])
+                if name != 'later expansion': self.assertEqual(r['row']['version']['state'], 'review')
+                self.assertEqual(r['row']['title'], self.CURRENT[0])
                 self.assertNotIn(r['pending'], [x['id'] for x in r['snapshot']['inbox']])
 
     def test_f02_bring_words_keep_their_own_role(self):
