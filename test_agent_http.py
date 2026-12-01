@@ -44,7 +44,7 @@ class AgentHTTPTests(unittest.TestCase):
         import family_agent
         from test_daily_list_whole_day import Phase8WholeDayStoreTests as T
         ns = SimpleNamespace(**vars(app))
-        store = family_agent.Store(app.connect, app.profiles, app.DATA, initialize=False, app=ns)
+        store = family_agent.Store(app.connect, app.profiles, app.DATA, app=ns)  # initialized as app.agent_store() does
         now = dt.datetime.fromisoformat('2026-11-04T18:30:00+08:00'); state = dict(cursor=self.source['cursor'], latest='')
         def ingest(key, time, text, n):
             state['latest'] = max(state['latest'], time)
