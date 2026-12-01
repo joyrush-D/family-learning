@@ -891,11 +891,11 @@ function groveSelect(id,user){
 // 只在这张卡下说明，可再点；迟到的回执（已点了别的、换了孩子或换了天）什么也不打开。从不按标题找另一件事。
 async function groveOpenOn(id,day){
  const child=currentChild()?.id,from=groveDay,want={child,id,day};groveOpenWant=want;groveOpenNote=null;
- const key=child+'/'+day,loaded=()=>{const v=day===data.today?groveToday():groveDays.get(key);return Array.isArray(v?.groups)?v:null};
- if(!loaded()&&day!==data.today)await groveLoadDay(day,true);
+ const key=child+'/'+day,has=()=>{const v=day===data.today?groveToday():groveDays.get(key);return Array.isArray(v?.groups)&&groveRows(v).some(r=>r.id===id)};
+ if(!has()&&day!==data.today)await groveLoadDay(day,true);  // a cached day without this ID is read again: 再点 is a real retry
  if(groveOpenWant!==want||currentChild()?.id!==child||groveDay!==from)return;
- groveOpenWant=null;const v=loaded();
- if(!v||!groveRows(v).some(r=>r.id===id)){
+ groveOpenWant=null;
+ if(!has()){
   groveOpenNote={child,from,id,day,text:(day===data.today?'':groveDays.get(key)?.error)||'那天的清单里没有读到这件事；当前清单未更改，可以再点一次。'};
   if(page==='home')render();return;
  }
