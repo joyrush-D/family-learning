@@ -146,7 +146,7 @@ class CleanupPendingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         result = self._run('--undo', 'run-2')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('restored=4', result.stdout)
+        self.assertIn('restored=2'  # only the reference and the noise row are parked now, result.stdout)
         self.assertEqual(self._dump(without_events=True), before)
         states = self._states()
         for ident in ('hold-old', 'ref-row', 'noise-row', 'stale-row'):
