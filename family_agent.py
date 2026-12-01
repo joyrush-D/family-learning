@@ -2010,16 +2010,10 @@ class Store:
             original=_school_origin(self,c,task,child['id'])
             ref='message:'+source['id']+':'+message['id']
             original=school_original_source_row(self,c,original,ref)
-            if ref not in {e['ref'] for e in json.loads(original['evidence'])}: raise AgentError('原消息不属于当前事项',403)
-            view['task_id']=task_id
-            action=json.loads(original['plan']).get('school_original_action')
-            # No recorded action scope (a legacy accepted change/repeat/supplement such as an old same fold, saved before original
-            # actions were recorded): the verified message (this child, source and task, its owning row proven above) is shown
-            # whole, as read — its files and unread state as they are, nothing claimed read or scoped — never an empty body or a
-            # dropped connection.
-            if not action: return view
             ids=[r['upload_id'] for r in c.execute('SELECT upload_id FROM agent_message_attachments WHERE source_id=? AND message_id=? ORDER BY upload_id',(source['id'],message['id']))]
             scoped=school_original_upload_ids(self,c,original,ref,ids)
+            if ref not in {e['ref'] for e in json.loads(original['evidence'])}: raise AgentError('原消息不属于当前事项',403)
+            view['task_id']=task_id
             if scoped is None: return view
             selected=set(scoped)
             view['attachments']=[u for u in view['attachments'] if u['id'] in selected]
@@ -2031,7 +2025,9 @@ class Store:
             view['material_draft']=None
             view['nearby_materials']=[]
             view['action_material']=dict(scoped=True,quotes=[dict(text=a['quote'],upload_ids=a['upload_ids'],pages=a['pages'])
-                for a in action.get('anchors') or [] if a['ref']==ref])
+                # A legacy accepted change/repeat/supplement (e.g. an old same fold) saved before original actions were recorded keeps
+                # its enforced file scope above; it simply has no recorded action quotes — never a KeyError or a widened scope.
+                for a in (json.loads(original['plan']).get('school_original_action') or {}).get('anchors') or [] if a['ref']==ref])
             return view
 
     def school_messages(self, obj, upload_info):
