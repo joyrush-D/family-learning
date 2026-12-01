@@ -265,7 +265,7 @@ from contextlib import closing
 import family_backup
 for version,expected in [((3,54,0),True),((3,52,0),True),((3,51,3),True),((3,51,2),False),((3,51,0),False),((3,50,7),True),
                          ((3,50,6),False),((3,45,0),False),((3,44,6),True),((3,44,5),False),((3,43,9),False)]:
-    assert app.wal_safe_sqlite(version) is expected,(version,expected)
+    assert app.family_llm.wal_safe_sqlite(version) is expected,(version,expected)
 
 def settle(before):
     for thread in set(threading.enumerate())-before:
@@ -282,15 +282,68 @@ with tempfile.TemporaryDirectory(prefix='synthetic-task-feedback-wal-') as folde
         def rows(key,path=None):
             with closing(sqlite3.connect(path or app.DB)) as c:
                 return c.execute('SELECT count(*) FROM records WHERE request_key=?',(key,)).fetchone()[0]
-        # A database an older runtime left in the rollback journal keeps every row when a fixed runtime opens it.
-        with patch.object(app,'wal_safe_sqlite',lambda version=None:False):
+        import family_agent, family_cleanup_pending
+        unsafe=patch.object(app.family_llm,'wal_safe_sqlite',lambda version=None:False); real_safe=app.family_llm.wal_safe_sqlite()
+        def raw_dump():
+            with closing(sqlite3.connect(app.DB)) as c: return list(c.iterdump())
+        def synchronous(c):
+            try: return c.execute('PRAGMA synchronous').fetchone()[0]
+            finally: c.close()
+        # An unfixed SQLite (mocked gate; only the real fixed SQLite ever creates WAL here) writes in the rollback journal and
+        # keeps no per-path cache: once another connection has switched the same file to WAL and still reads it, every writer
+        # (app, Agent round, pending cleanup, usage ledger) refuses and no row changes.
+        with unsafe:
             app.snapshot()
             app.save_task_feedback(dict(task_id='T01',child='示例甲',day='2026-12-01',request_key='synthetic-wal-old-0001',note='虚构旧反馈'))
             settle(started)
-        assert journal()=='delete' and rows('synthetic-wal-old-0001')==1
-        app._JOURNAL_READY.discard(os.path.abspath(app.DB)); app.connect().close()
-        assert journal()==('wal' if app.wal_safe_sqlite() else 'delete') and rows('synthetic-wal-old-0001')==1
-        if app.wal_safe_sqlite():
+            assert journal()=='delete' and rows('synthetic-wal-old-0001')==1
+            if real_safe:
+                round_open=family_agent._round_connect(app.connect); round_open().close()
+                holder=sqlite3.connect(app.DB); assert holder.execute('PRAGMA journal_mode=WAL').fetchone()[0]=='wal'
+                holder.execute('BEGIN'); holder.execute('SELECT count(*) FROM records').fetchone(); before=raw_dump()
+                for name,open_writer in [('app.connect',app.connect),('Agent round',round_open),
+                                         ('pending cleanup',lambda:family_cleanup_pending._connect(app.DB))]:
+                    try: open_writer().close()
+                    except sqlite3.OperationalError as error: assert 'WAL-reset' in str(error),(name,error)
+                    else: raise AssertionError(name+' opened a WAL file on an unfixed SQLite')
+                try: app.family_llm._ledger_start(data,'synthetic-task','synthetic-model','synthetic-protocol')
+                except app.family_llm.LLMDraftError: pass
+                else: raise AssertionError('the usage ledger wrote a WAL file on an unfixed SQLite')
+                family_cleanup_pending._connect(app.DB,read_only=True).close()
+                assert raw_dump()==before and rows('synthetic-wal-old-0001')==1
+                holder.rollback(); holder.close()
+                app.connect().close()  # alone again: the unfixed SQLite returns the file to its rollback journal
+                assert journal()=='delete' and raw_dump()==before
+        if real_safe:
+            # A fixed SQLite (no per-path cache) puts the same file into WAL on the next connection and keeps every row.
+            app.connect().close(); assert journal()=='wal' and raw_dump()==before
+            # Each writer connection is synchronous=FULL: app, the Agent round's own connection, pending cleanup, the ledger.
+            assert synchronous(app.connect())==2
+            round_open=family_agent._round_connect(app.connect); round_open().close(); raw=round_open()
+            assert type(raw) is sqlite3.Connection and synchronous(raw)==2
+            assert synchronous(family_cleanup_pending._connect(app.DB))==2
+            ro=family_cleanup_pending._connect(app.DB,read_only=True)
+            try: ro.execute("INSERT INTO records(child) VALUES ('synthetic')")
+            except sqlite3.OperationalError as error: assert 'readonly' in str(error),error
+            else: raise AssertionError('the read-only cleanup connection wrote')
+            finally: ro.close()
+            seen=[]; durable=app.family_llm.durable_sqlite
+            def spy(connection,enter_wal=False):
+                connection=durable(connection,enter_wal)
+                seen.append((enter_wal,connection.execute('PRAGMA journal_mode').fetchone()[0],connection.execute('PRAGMA synchronous').fetchone()[0]))
+                return connection
+            with patch.object(app.family_llm,'durable_sqlite',spy):
+                handle=app.family_llm._ledger_start(data,'synthetic-task','synthetic-model','synthetic-protocol')
+                app.family_llm._ledger_finish(handle,'synthetic-done',1,(0,0,0))
+            assert handle and seen==[(False,'wal',2),(False,'wal',2)],seen
+            # The same path given another database file (a restored copy, new inode) still enters WAL and keeps its rows.
+            replacement=data/'synthetic-replacement.sqlite3'
+            with closing(sqlite3.connect(app.DB)) as source, closing(sqlite3.connect(replacement)) as target:
+                source.backup(target); target.execute('PRAGMA journal_mode=DELETE')
+            before=raw_dump(); inode=os.stat(app.DB).st_ino
+            assert not os.path.exists(str(app.DB)+'-wal'),'the file is swapped only with every connection closed'
+            os.replace(replacement,app.DB); assert os.stat(app.DB).st_ino!=inode and journal()=='delete'
+            app.connect().close(); assert journal()=='wal' and raw_dump()==before
             held=threading.Event(); release=threading.Event(); outcome=[]; real_tasks=app.tasks
             def tasks(c=None):
                 if threading.current_thread().name=='synthetic-snapshot-reader' and not held.is_set():
@@ -337,11 +390,11 @@ with tempfile.TemporaryDirectory(prefix='synthetic-task-feedback-wal-') as folde
         assert not any(n.endswith(('-wal','-shm','-journal')) for n in names),names
         restored=root/'restored-copy'; family_backup.restore(archive,restored); copy=restored/family_backup.DATABASE
         assert journal(copy)=='delete' and rows('synthetic-wal-old-0001',copy)==1
-        assert not app.wal_safe_sqlite() or rows('synthetic-wal-reader-0001',copy)==1
+        assert not app.family_llm.wal_safe_sqlite() or rows('synthetic-wal-reader-0001',copy)==1
         with closing(sqlite3.connect(app.DB)) as live, closing(sqlite3.connect(copy)) as back:
             for (table,) in live.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'print%' AND name NOT LIKE 'study%'"):
                 assert list(live.execute('SELECT * FROM "%s" ORDER BY 1'%table))==list(back.execute('SELECT * FROM "%s" ORDER BY 1'%table)),table
-        assert journal()==('wal' if app.wal_safe_sqlite() else 'delete') and model.call_count==0
+        assert journal()==('wal' if app.family_llm.wal_safe_sqlite() else 'delete') and model.call_count==0
         settle(started)
 
 print('PASS: WAL gate, existing rollback database kept, held snapshot reader vs real loopback save and exactly-once replay, sidecar-free backup restore')

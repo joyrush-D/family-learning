@@ -8,6 +8,7 @@ this exact run wrote and that have not changed since.
 import argparse
 import datetime as dt
 import json
+import family_llm
 import re
 import sqlite3
 import sys
@@ -229,7 +230,7 @@ def _snapshot_counts(c):
 def _connect(path, read_only=False):
     if read_only:
         return sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True)
-    return sqlite3.connect(str(path))
+    return family_llm.durable_sqlite(sqlite3.connect(str(path)))  # a writer: FULL and the WAL version gate
 
 
 def main(argv=None):

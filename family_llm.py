@@ -190,6 +190,41 @@ def _bound_change_selection(name,messages):
             for change in action['changes']) for action in actions)
 
 
+def wal_safe_sqlite(version=None):
+    """WAL only where SQLite has the WAL-reset corruption fix: 3.51.3+, or its 3.50.7 / 3.44.6 backports (sqlite.org/wal.html)."""
+    v=tuple(version or sqlite3.sqlite_version_info)
+    return v>=(3,51,3) or (3,50,7)<=v<(3,51,0) or (3,44,6)<=v<(3,45,0)
+
+
+def durable_sqlite(connection,enter_wal=False):
+    """Journal and durability guard for each connection that writes family.sqlite3: the app, the Agent round's own
+    connections, pending cleanup and this usage ledger. It lives here because app and the Agent already import this
+    stdlib-only module, so the gate has one copy without an import cycle or a new module.
+
+    Checked on every connection, never cached by path, so another process switching the file to WAL or a replaced file is
+    always seen. A SQLite without the WAL-reset fix never writes a WAL file: alone it returns the file to the rollback
+    journal, otherwise it refuses. Only the app's connect enters WAL, and only on a fixed SQLite. synchronous=FULL is set on
+    each connection, so a build's lower WAL default (NORMAL) never reaches an existing writer."""
+    try:
+        mode=connection.execute('PRAGMA journal_mode').fetchone()[0].lower()
+        if wal_safe_sqlite():
+            if enter_wal and mode!='wal':
+                try: connection.execute('PRAGMA journal_mode=WAL')
+                except sqlite3.OperationalError as error:
+                    # Entering WAL needs a moment without other readers: keep the rollback journal, retry on the next connection.
+                    print('SQLite WAL not enabled yet, rollback journal kept: '+str(error),flush=True)
+        elif mode=='wal':
+            try: mode=connection.execute('PRAGMA journal_mode=DELETE').fetchone()[0].lower()
+            except sqlite3.OperationalError: pass
+            if mode=='wal':
+                raise sqlite3.OperationalError('SQLite '+sqlite3.sqlite_version+' lacks the WAL-reset fix (needs 3.51.3+, 3.50.7 '
+                                               'or 3.44.6) and the database is still in WAL; close its other connections or use a fixed SQLite')
+        connection.execute('PRAGMA synchronous=FULL')
+        return connection
+    except BaseException:
+        connection.close(); raise
+
+
 def _ledger_path(data_path=None):
     value=data_path if data_path is not None else os.environ.get('FAMILY_DATA')
     if value is None or not str(value).strip(): return None
@@ -200,7 +235,7 @@ def _ledger_start(data_path,task,model,protocol):
     path=_ledger_path(data_path)
     if path is None: return None
     try:
-        with closing(sqlite3.connect(path,timeout=5)) as connection:
+        with closing(durable_sqlite(sqlite3.connect(path,timeout=5))) as connection:
             connection.execute(f'''CREATE TABLE IF NOT EXISTS {LEDGER_TABLE} (
                 id INTEGER PRIMARY KEY,
                 started_at TEXT NOT NULL,
@@ -229,7 +264,7 @@ def _ledger_finish(handle,state,elapsed_ms,usage,reported_model=None):
     if handle is None: return
     path,row_id=handle
     try:
-        with closing(sqlite3.connect(path,timeout=5)) as connection:
+        with closing(durable_sqlite(sqlite3.connect(path,timeout=5))) as connection:
             connection.execute(
                 f'''UPDATE {LEDGER_TABLE}
                    SET state=?,elapsed_ms=?,input_tokens=?,output_tokens=?,total_tokens=?,reported_model=?
