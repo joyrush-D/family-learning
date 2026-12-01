@@ -262,3 +262,29 @@ class Store:
                       child_id=source['child_id'] if obj['target'] == 'household' else '', behavior=quote,
                       source_id=source['id'], message_id=message['id'])
         return self.save_observation(fields) | {'already_saved': False}
+
+
+def registered_teacher_names(c, source_id='', child_id=''):
+    """Display names of active registered teachers, read the canonical way (each row's data JSON via Store._view).
+
+    A given source or child narrows to teachers bound to it; an archived teacher never counts."""
+    try:
+        rows = c.execute('SELECT id, data, version, created, updated FROM teachers').fetchall()
+    except Exception:
+        return set()
+    names = set()
+    for row in rows:
+        try:
+            teacher = Store._view(dict(zip(('id', 'data', 'version', 'created', 'updated'), tuple(row))))
+        except (TypeError, ValueError, KeyError):
+            continue
+        if teacher.get('archived'):
+            continue
+        if source_id and source_id not in (teacher.get('source_ids') or []):
+            continue
+        if child_id and child_id not in (teacher.get('child_ids') or []):
+            continue
+        name = ''.join(str(teacher.get('display_name') or '').split())
+        if name:
+            names.add(name)
+    return names

@@ -1501,7 +1501,7 @@ def snapshot(app,start,end):
             store=family_agent.Store(app.connect,app.profiles,app.DATA,initialize=False);cited_by=_cited_by(c)
             for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND state='pending' ORDER BY created DESC,id DESC"):
                 plan=json.loads(row['plan']);brief=plan.get('school_task',{})
-                if row['child_id'] not in ids or _school_tier(row,plan) not in ('todo','confirm'):continue
+                if row['child_id'] not in ids or (_school_tier(row,plan) not in ('todo','confirm') and not (plan or {}).get('school_keep')):continue
                 refs=[e['ref'] for e in json.loads(row['evidence'])]
                 purpose=brief.get('purpose')
                 # Action or not is read only from the saved brief: a read goal whose purpose is neither optional nor unknown.

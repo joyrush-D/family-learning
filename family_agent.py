@@ -2190,9 +2190,12 @@ class Store:
             items = [r for r in items if not (r['state']=='accepted' and r['plan'].get('parent_goal_id'))]
             # Plan §4: the pending list shows what a parent can act on. hold/ref stay out of it; the archive below keeps
             # the recently expired ones so a parent can restore what was parked.
-            hidden = sum(1 for r in items if r['state'] == 'pending' and r['kind'] == 'school'
-                         and school_tier(r, r['plan']) in ('hold', 'ref'))
-            items = [r for r in items if r['state'] != 'pending' or r['kind'] != 'school' or school_tier(r, r['plan']) in ('todo', 'confirm')]
+            # A card the parent explicitly restored is shown again whatever its tier: restoring must never make it vanish
+            # from both the list and the archive. It stays pending (to be checked), never an accepted task.
+            shown = lambda r: (r['state'] != 'pending' or r['kind'] != 'school' or r['plan'].get('school_keep')
+                               or school_tier(r, r['plan']) in ('todo', 'confirm'))
+            hidden = sum(1 for r in items if not shown(r))
+            items = [r for r in items if shown(r)]
             expired = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='expired' ORDER BY updated DESC,id LIMIT 50")]
             for row in expired:
                 row['evidence'] = json.loads(row['evidence']); row['plan'] = json.loads(row['plan']); row.pop('job_id')
@@ -2333,6 +2336,19 @@ class Store:
         for key in ('school_learning', 'school_goal_id'): plan.pop(key, None)
         c.execute('UPDATE agent_items SET state=?,task_id=?,plan=?,updated=? WHERE id=?', ('accepted', owner['task_id'], _json(plan), _now().isoformat(), row['id']))
         return dict(ok=True, state='accepted', task_id=owner['task_id'], deduplicated=True)
+
+    def expired_page(self, offset=0, limit=50):
+        """Every automatically parked card stays reachable: the snapshot carries the newest page, this reads the next ones
+        in the same order. Read only; nothing is restored, re-expired or counted twice."""
+        try: offset = max(0, int(offset)); limit = min(50, max(1, int(limit)))
+        except (TypeError, ValueError): raise AgentError('页码不正确') from None
+        with self._db() as c:
+            total = c.execute("SELECT COUNT(*) FROM agent_items WHERE state='expired'").fetchone()[0]
+            rows = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='expired' ORDER BY updated DESC,id LIMIT ? OFFSET ?", (limit, offset))]
+        for row in rows:
+            row['evidence'] = json.loads(row['evidence']); row['plan'] = json.loads(row['plan']); row.pop('job_id')
+            row['tier'] = school_tier(row, row['plan'])
+        return dict(expired=rows, expired_count=total, offset=offset, limit=limit)
 
     def act(self, obj, *, school_auto=False):
         if not isinstance(obj, dict) or set(obj) - {'id', 'action', 'title', 'due', 'body', 'action_text',
@@ -6752,8 +6768,10 @@ def _school_noise(entry, teacher=False):
     """Return a reason code for a message that provably is not a requirement; '' when in doubt.
 
     A collector placeholder ([图片]/[文件]/…), an unread body or any attachment stays in: each is the anchor the hold
-    tier and the original reader wait for, so only a pure withdrawal is dropped here. Teacher-like display names are
-    exempt from the short-chatter rule because a one-line instruction is normal for them.
+    tier and the original reader wait for, so only a pure withdrawal is dropped here. A short line with no listed verb
+    or date is not proof that it asks nothing ('请穿校服。' from a registered coach): absence of an obligation is never
+    inferred from length or a finite verb list, so only the positively recognised kinds below are dropped, whoever the
+    sender is. `teacher` is kept for callers and no longer widens or narrows what is dropped.
     """
     text=str(entry.get('text') or '').strip()
     if entry.get('attachments'): return ''
@@ -6764,9 +6782,6 @@ def _school_noise(entry, teacher=False):
     bare=_SCHOOL_EMOTE.sub('',text)
     if not re.sub(r'[\W_]+','',bare): return 'emote'
     if re.fullmatch(_SCHOOL_ACK+r'(?:[\W_]*'+_SCHOOL_ACK+r')*[\W_]*',bare): return 'ack'
-    if (not teacher and len(bare)<=20 and not _SCHOOL_SPLIT_REQUIREMENT.search(bare)
-            and not _SCHOOL_NOISE_ACTION.search(bare)
-            and not _SCHOOL_DATE_MENTION.search(bare) and not re.search(r'[0-9？?《]',bare)): return 'chatter'
     return ''
 
 
@@ -10831,6 +10846,21 @@ def _photo_batches(app, now, budget):
         return {'used': 0, 'failed': 1, 'saves': 0}
 
 
+def school_pending_may_park(row, plan, tier, now):
+    """Plan §2, the one gate every automatic parking path shares: age alone never cancels or completes a school card.
+
+    Only a reference card, or a card whose own explicit date has already passed, may be parked by age. An unread card
+    with a future date, an unresolved mandatory action without a known date, a linked card and a card the parent
+    restored stay pending (and keep reaching the original reader), whatever their age.
+    """
+    plan = plan or {}
+    if row['task_id'] or row['record_id'] is not None or row['care_id'] or plan.get('school_keep'): return False
+    if tier == 'ref': return True
+    if tier not in ('hold', 'confirm'): return False
+    due = str(row['due'] or '').strip()[:10]
+    return bool(re.fullmatch(r'\d{4}-\d{2}-\d{2}', due)) and due < now.date().isoformat()
+
+
 def _expire_school_pending(store, now):
     """Plan §2: park stale pending cards as expired (never dismissed: a teacher's resend must not inherit that)."""
     today = now.date().isoformat()
@@ -10839,10 +10869,8 @@ def _expire_school_pending(store, now):
         c.execute('BEGIN IMMEDIATE')
         for r in c.execute("SELECT * FROM agent_items WHERE kind='school' AND state='pending' AND created<?", (cutoff,)).fetchall():
             plan = json.loads(r['plan'] or '{}')
-            if r['task_id'] or r['record_id'] is not None or r['care_id'] or plan.get('school_keep'): continue
             tier = school_tier(r, plan)
-            if tier == 'todo': continue
-            if tier == 'confirm' and r['due'] and r['due'] >= today: continue
+            if not school_pending_may_park(r, plan, tier, now): continue
             last = max([r['created']] + [f.get('at', '') for f in plan.get('school_folded') or []])
             try: last_at = dt.datetime.fromisoformat(last)
             except (TypeError, ValueError): last_at = now - dt.timedelta(hours=SCHOOL_PENDING_TTL[tier])

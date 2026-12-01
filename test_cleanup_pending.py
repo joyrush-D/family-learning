@@ -46,7 +46,8 @@ class CleanupPendingTests(unittest.TestCase):
         self.rows = [
             # id, title, created, due, plan, task_id, evidence ref
             ('confirm-fresh', '带水彩笔', '2026-11-14T10:00:00+08:00', '', _brief('带水彩笔', '明天带水彩笔'), '', 'normal'),
-            ('hold-old', '待核对：[图片]', '2026-11-12T10:00:00+08:00', '', _brief('待核对：[图片]', ''), '', 'normal'),
+            ('hold-old', '待核对：[图片]', '2026-11-12T10:00:00+08:00', '2026-11-13', _brief('待核对：[图片]', ''), '', 'normal'),
+            ('hold-undated', '待核对：[文件]', '2026-11-12T10:00:00+08:00', '', _brief('待核对：[文件]', ''), '', 'normal'),
             ('ref-row', '成绩说明', '2026-11-14T10:00:00+08:00', '', _brief('成绩说明', '看成绩', state='reference'), '', 'normal'),
             ('noise-row', '群里闲聊', '2026-11-14T10:00:00+08:00', '', _brief('群里闲聊', '收到'), '', 'noise'),
             ('stale-row', '旧提醒', '2026-11-12T10:00:00+08:00', '2026-11-13',
@@ -119,7 +120,7 @@ class CleanupPendingTests(unittest.TestCase):
         states = self._states()
         for ident in ('hold-old', 'ref-row', 'noise-row', 'stale-row'):
             self.assertEqual(states[ident], 'expired', ident)
-        for ident in ('confirm-fresh', 'future-due', 'protected', 'duplicate-a'):
+        for ident in ('confirm-fresh', 'future-due', 'protected', 'duplicate-a', 'hold-undated'):
             self.assertEqual(states[ident], 'pending', ident)
         self.assertEqual(states['duplicate-b'], 'pending')
         self.assertEqual(states['accepted-1'], 'accepted')
