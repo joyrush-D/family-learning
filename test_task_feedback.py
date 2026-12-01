@@ -256,3 +256,92 @@ with tempfile.TemporaryDirectory(prefix='synthetic-task-feedback-') as folder:
         else: raise AssertionError('cross-child record accepted')
 
 print('PASS: task-linked media-only feedback, retry, correction history, validation, atomic explicit completion, no reopen')
+
+# 2026-12-02 concurrency (fictional only): the original snapshot's read transaction (BEGIN + SELECT), entered by a separate
+# thread and held before the request, must not turn a parent's feedback save over real loopback HTTP into a 500; the same
+# request key then replays exactly one row. WAL is used only on a SQLite with the WAL-reset fix; backups stay sidecar-free.
+import sqlite3, threading, time, urllib.error, urllib.request, zipfile
+from contextlib import closing
+import family_backup
+for version,expected in [((3,54,0),True),((3,52,0),True),((3,51,3),True),((3,51,2),False),((3,51,0),False),((3,50,7),True),
+                         ((3,50,6),False),((3,45,0),False),((3,44,6),True),((3,44,5),False),((3,43,9),False)]:
+    assert app.wal_safe_sqlite(version) is expected,(version,expected)
+
+def settle(before):
+    for thread in set(threading.enumerate())-before:
+        if thread is not threading.current_thread() and thread.name!='synthetic-server': thread.join(10)
+
+with tempfile.TemporaryDirectory(prefix='synthetic-task-feedback-wal-') as folder:
+    root=Path(folder); data=root/'private'; data.mkdir(); started=set(threading.enumerate())
+    with patch.multiple(app, ROOT=root, DATA=data, DB=data/'family.sqlite3'), \
+         patch.object(app.family_llm,'_chat_json',side_effect=AssertionError('model/network forbidden')) as model:
+        (root/'家庭运行规则.md').write_text('| child-1 | 示例甲 | 男 | 10岁 | 四年级 |\n')
+        (root/'跟踪台账.md').write_text('| T01 | 示例甲 | 虚构跟读 | 本周 | 待跟进 | 虚构学校通知 | 虚构要求 |\n')
+        def journal(path=None):
+            with closing(sqlite3.connect(path or app.DB)) as c: return c.execute('PRAGMA journal_mode').fetchone()[0]
+        def rows(key,path=None):
+            with closing(sqlite3.connect(path or app.DB)) as c:
+                return c.execute('SELECT count(*) FROM records WHERE request_key=?',(key,)).fetchone()[0]
+        # A database an older runtime left in the rollback journal keeps every row when a fixed runtime opens it.
+        with patch.object(app,'wal_safe_sqlite',lambda version=None:False):
+            app.snapshot()
+            app.save_task_feedback(dict(task_id='T01',child='示例甲',day='2026-12-01',request_key='synthetic-wal-old-0001',note='虚构旧反馈'))
+            settle(started)
+        assert journal()=='delete' and rows('synthetic-wal-old-0001')==1
+        app._JOURNAL_READY.discard(os.path.abspath(app.DB)); app.connect().close()
+        assert journal()==('wal' if app.wal_safe_sqlite() else 'delete') and rows('synthetic-wal-old-0001')==1
+        if app.wal_safe_sqlite():
+            held=threading.Event(); release=threading.Event(); outcome=[]; real_tasks=app.tasks
+            def tasks(c=None):
+                if threading.current_thread().name=='synthetic-snapshot-reader' and not held.is_set():
+                    assert c is not None and c.in_transaction,'the snapshot reads inside its own BEGIN'
+                    c.execute('SELECT count(*) FROM records').fetchone(); held.set()
+                    assert release.wait(9),'bounded reader barrier expired'
+                return real_tasks(c)
+            def read():
+                try: outcome.append(app.snapshot())
+                except BaseException as error: outcome.append(error)
+            server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+            serving=threading.Thread(target=server.serve_forever,name='synthetic-server',daemon=True); serving.start()
+            opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            def post(body):
+                request=urllib.request.Request('http://127.0.0.1:%d/api/task/feedback'%server.server_address[1],data=json.dumps(body).encode(),
+                                               headers={'Content-Type':'application/json','X-Family-Token':app.TOKEN},method='POST')
+                begun=time.monotonic()
+                try:
+                    with opener.open(request,timeout=30) as response: return response.status,json.loads(response.read()),time.monotonic()-begun
+                except urllib.error.HTTPError as error: return error.code,json.loads(error.read() or b'{}'),time.monotonic()-begun
+            body=dict(task_id='T01',child='示例甲',day='2026-12-02',request_key='synthetic-wal-reader-0001',note='虚构反馈：跟读已完成，家长听过。')
+            try:
+                with patch.object(app,'tasks',tasks), patch.object(app.Handler,'authorize_request',lambda self:True):
+                    reader=threading.Thread(target=read,name='synthetic-snapshot-reader',daemon=True); reader.start()
+                    assert held.wait(5),'the reader never held its snapshot read transaction'
+                    status,saved,seconds=post(body)
+                    assert reader.is_alive() and not release.is_set(),'the request must run while the reader still holds its read'
+                    assert status==200 and saved['ok'] and not saved['replayed'] and seconds<3,(status,saved.get('error'),seconds)
+                    assert rows(body['request_key'])==1
+                    replay_status,again,replay_seconds=post(body)
+                    assert replay_status==200 and again['replayed'] and again['record_id']==saved['record_id'],(replay_status,again.get('error'))
+                    assert rows(body['request_key'])==1 and reader.is_alive()
+                    release.set(); reader.join(10)
+                    assert not reader.is_alive() and isinstance(outcome[0],dict),outcome
+            finally:
+                release.set(); server.shutdown(); server.server_close()
+            settle(started)
+            print(json.dumps(dict(held_reader_save=status,seconds=round(seconds,3),replay=replay_status,replay_seconds=round(replay_seconds,3),
+                                  rows=rows(body['request_key']),journal=journal(),sqlite=sqlite3.sqlite_version)))
+        else: print('SKIP: SQLite',sqlite3.sqlite_version,'lacks the WAL-reset fix; the rollback journal is kept and the long-reader case is not claimed')
+        # The archive is the backup API's consistent copy in the rollback journal: no -wal/-shm, every live row restored.
+        archive=data/'backups'/'synthetic-wal.zip'; family_backup.create(root,archive)
+        names=zipfile.ZipFile(archive).namelist()
+        assert not any(n.endswith(('-wal','-shm','-journal')) for n in names),names
+        restored=root/'restored-copy'; family_backup.restore(archive,restored); copy=restored/family_backup.DATABASE
+        assert journal(copy)=='delete' and rows('synthetic-wal-old-0001',copy)==1
+        assert not app.wal_safe_sqlite() or rows('synthetic-wal-reader-0001',copy)==1
+        with closing(sqlite3.connect(app.DB)) as live, closing(sqlite3.connect(copy)) as back:
+            for (table,) in live.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'print%' AND name NOT LIKE 'study%'"):
+                assert list(live.execute('SELECT * FROM "%s" ORDER BY 1'%table))==list(back.execute('SELECT * FROM "%s" ORDER BY 1'%table)),table
+        assert journal()==('wal' if app.wal_safe_sqlite() else 'delete') and model.call_count==0
+        settle(started)
+
+print('PASS: WAL gate, existing rollback database kept, held snapshot reader vs real loopback save and exactly-once replay, sidecar-free backup restore')
