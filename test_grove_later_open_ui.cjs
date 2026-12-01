@@ -15,7 +15,7 @@ async function groveLoadDay(day,force){loads.push([child,day,force]);const key=c
 var next=()=>({error:'读取超时；记录未更改，可以重试。'});`;
 const ctx={};vm.createContext(ctx);
 vm.runInContext(prelude+cut('function groveRows(view){','\n')+'\n'+cut('function groveLaterCardHTML(r,kind){','function groveColumnHTML(')+cut('async function groveOpenOn(id,day){','// Build 318'),ctx);
-const run=s=>vm.runInContext(s,ctx);
+const run=s=>{const v=vm.runInContext(s,ctx);return v&&typeof v==='object'&&typeof v.then!=='function'?JSON.parse(JSON.stringify(v)):v};
 const same='数学：完成《星河练习》第26页';
 // Undated, not cancelled: each card opens its own original ID; the flag stays 日期未定 (never today or done).
 for(const id of ['AGENT-U1','AGENT-U2']){
