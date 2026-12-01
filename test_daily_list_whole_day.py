@@ -703,6 +703,8 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
     UNBOUND_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，做完签字，周五交给数学老师。'
     NO_PARENT_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，不用家长签字，周五交给数学老师。'
     TWO_SIGNERS_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，孩子自己签名，再请家长签字，周五交给数学老师。'
+    PAUSED_PARENT_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，暂不要求家长签字，周五交给数学老师。'
+    LATER_PARENT_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，家长签字这次先不用，周五交给数学老师。'
     TEACHER_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，周五交老师签字。'
 
     def _store(self, now):
@@ -803,6 +805,12 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                              ('new count', dict(text='再提醒今天那份数学《每日练习》：第26页1—5题，今晚做、签字，周五交。',
                                                 notice=dict(title='数学：完成《每日练习》第26页1—5题', change='update', due='2026-11-06'))),
                              ('new standard', dict(text='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，用红笔写出解题想法，周五交。')),
+                             ('unexplained negative modifier before the signature', dict(text=self.SAME_SIGNER_REMINDER, original=self.PAUSED_PARENT_SIGN_ORIGINAL,
+                                                                                         correction=self.RANGE_ONLY_CORRECTION)),
+                             ('generic signature over an unexplained modifier', dict(original=self.PAUSED_PARENT_SIGN_ORIGINAL, correction=self.RANGE_ONLY_CORRECTION)),
+                             ('unexplained negative modifier after the signature', dict(text=self.SAME_SIGNER_REMINDER, original=self.LATER_PARENT_SIGN_ORIGINAL,
+                                                                                        correction=self.RANGE_ONLY_CORRECTION)),
+                             ('unexplained modifier in the late notice', dict(text='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做，暂不要求家长签字，周五交。')),
                              ('negated parent signature in the originals', dict(text=self.SAME_SIGNER_REMINDER, original=self.NO_PARENT_SIGN_ORIGINAL,
                                                                                 correction=self.RANGE_ONLY_CORRECTION)),
                              ('generic signature over two adopted signers', dict(original=self.TWO_SIGNERS_ORIGINAL, correction=self.RANGE_ONLY_CORRECTION)),
@@ -848,7 +856,9 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         self.assertEqual(self._state(r['before']), self._state(task))
 
     def test_d_an_unproven_notice_stays_actionable(self):
-        for name, kwargs in (('unnamed independent action', dict(text='数学：另外写一句解题想法。', notice=dict(title='数学：写解题想法', change='append'))),
+        for name, kwargs in (('unexplained modifier before the signature', dict(text=self.SAME_SIGNER_REMINDER, original=self.PAUSED_PARENT_SIGN_ORIGINAL,
+                                                                                  correction=self.RANGE_ONLY_CORRECTION)),
+                             ('unnamed independent action', dict(text='数学：另外写一句解题想法。', notice=dict(title='数学：写解题想法', change='append'))),
                              ('child signs then parent checks', dict(text=self.PARENT_SIGN_NOTICE, original=self.CHILD_SIGNS_PARENT_CHECKS,
                                                                      correction=self.RANGE_ONLY_CORRECTION, current=self.CHILD_SIGNS_PARENT_CHECKS_CURRENT)),
                              ('new parent signer', dict(text=self.PARENT_SIGN_NOTICE, original=self.CHILD_SIGN_ORIGINAL,
@@ -871,6 +881,12 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         self.assertEqual(actors('不用家长签字'), {('parent', True)})
         self.assertEqual(actors('家长不用签字'), {('parent', True)})
         self.assertEqual(actors('无需签字'), {('', True)})
+        self.assertEqual(actors('暂不要求家长签字'), {('parent', None)})
+        self.assertEqual(actors('家长签字这次先不用'), {('parent', None)})
+        self.assertEqual(actors('写算式、验算和家长签字、周五交回都不变'), {('parent', False)})
+        self.assertFalse(covered(self.SAME_SIGNER_REMINDER, self.PAUSED_PARENT_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+        self.assertFalse(covered(self.REMINDER, self.PAUSED_PARENT_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+        self.assertFalse(covered(self.SAME_SIGNER_REMINDER, self.LATER_PARENT_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
         self.assertFalse(covered(self.SAME_SIGNER_REMINDER, self.NO_PARENT_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
         self.assertFalse(covered(self.REMINDER, self.NO_PARENT_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
         self.assertFalse(covered(self.REMINDER, self.TWO_SIGNERS_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
