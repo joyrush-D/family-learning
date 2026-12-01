@@ -87,33 +87,33 @@ function loginProxy(appPort,user,password){
    ...fits(item),...(math&&math.id!==item.id?[{name:'1440 math',click:'row-'+math.id},...fits(math)]:[]),
    {name:'1440 close detail',click:'detail-back'},{name:'1440 longest',click:'row-'+longest.id},...fits(longest),
    {name:'1440 reopen',click:'row-'+item.id},{name:'1440 detail again',until:'detail-title',contains:item.title.slice(0,4)},...fits(item),
-   {name:'feedback open',click:'feedback-new'},{name:'feedback sheet',until:'feedback-note'},
+   {name:'before feedback state',native:'state'},{name:'feedback open',click:'feedback-new'},{name:'feedback window',native:'wait_state',windows:2,login_window:false,timeout:10},{name:'feedback sheet',until:'feedback-note'},
    {name:'focus note',click:'feedback-note'},{name:'type note',type:NOTE1},
    {name:'esc stays',key:'\u001b',code:53},{name:'still dirty',native:'dirty'},
    {name:'lose reply',faults:['drop_reply']},{name:'save 1',click:'sheet-save'},
    {name:'unknown receipt',until:'sheet-status',contains:'不确定是否已保存'},
    {name:'draft-safe close/quit',native:'close_attempts'},
-   {name:'retry same request',click:'sheet-save'},{name:'saved 1',find_text:NOTE1,timeout:15},
-   {name:'feedback again',click:'feedback-new'},{name:'focus 2',click:'feedback-note'},{name:'type 2',type:NOTE2},
+   {name:'retry same request',click:'sheet-save'},{name:'saved 1 closed',native:'wait_state',windows:1,login_window:false,timeout:15},{name:'saved 1',find_text:NOTE1,timeout:15},{name:'saved 1 state',native:'state'},
+   {name:'feedback again',click:'feedback-new'},{name:'feedback 2 window',native:'wait_state',windows:2,login_window:false,timeout:10},{name:'feedback 2 sheet',until:'feedback-note'},{name:'focus 2',click:'feedback-note'},{name:'type 2',type:NOTE2,into:'feedback-note'},{name:'draft 2 ready',native:'dirty'},
    {name:'fail send',faults:['fail_before_send']},{name:'save 2',click:'sheet-save'},
-   {name:'not sent',until:'sheet-status',contains:'没有保存'},{name:'retry 2',click:'sheet-save'},{name:'saved 2',find_text:NOTE2,timeout:15},
+   {name:'not sent',until:'sheet-status',contains:'没有保存'},{name:'retry 2',click:'sheet-save'},{name:'saved 2 closed',native:'wait_state',windows:1,login_window:false,timeout:15},{name:'saved 2',find_text:NOTE2,timeout:15},{name:'saved 2 state',native:'state'},
    // The session expires on the server while a draft is open: the open sheet offers the login itself; the same draft and request are retried by hand.
-   {name:'feedback 3',click:'feedback-new'},{name:'focus 3',click:'feedback-note'},{name:'type 3',type:NOTE3,into:'feedback-note'},
+   {name:'feedback 3',click:'feedback-new'},{name:'feedback 3 window',native:'wait_state',windows:2,login_window:false,timeout:10},{name:'feedback 3 sheet',until:'feedback-note'},{name:'focus 3',click:'feedback-note'},{name:'type 3',type:NOTE3,into:'feedback-note'},
    {name:'expire',native:'fixture_get',path:'/__fixture/expire'},{name:'save 3',click:'sheet-save'},
    {name:'relogin asked',until:'sheet-login'},{name:'expired state',native:'state'},{name:'slow cookie read once',native:'login_cookie_delay',seconds:4},{name:'relogin',click:'sheet-login'},{name:'preparing window',native:'wait_state',windows:3,login_window:true,timeout:5},{name:'close preparing login',native:'close_login'},{name:'reopen while old read pending',click:'sheet-login'},{name:'old read ignored',native:'wait_state',windows:3,login_window:true,late_ignored:1,timeout:20},{name:'reopened state',native:'state'},{name:'web relogin',native:'web_login'},
    {name:'relogged',until:'sheet-status',contains:'已重新登录',timeout:15},{name:'relogged state',native:'state'},{name:'relogin closed',native:'wait_state',windows:2,login_window:false,timeout:20},
-   {name:'retry 3',click:'sheet-save'},{name:'saved 3',find_text:NOTE3,timeout:15},
-   {name:'wrong open',click_prefix:'wrong-new-'},{name:'wrong label',click:'wrong-label'},{name:'type wrong',type:WRONG},
-   {name:'save wrong',click:'sheet-save'},{name:'wrong saved',find_text:WRONG,timeout:15},
-   {name:'correct open',click_prefix:'wrong-correct-'},{name:'correct note',click:'correction-note'},{name:'type correction',type:'虚构：已订正。'},
-   {name:'save correction',click:'sheet-save'},{name:'corrected',find_text:'已订正',timeout:15},
+   {name:'retry 3',click:'sheet-save'},{name:'saved 3 closed',native:'wait_state',windows:1,login_window:false,timeout:15},{name:'saved 3',find_text:NOTE3,timeout:15},{name:'saved 3 state',native:'state'},
+   {name:'wrong open',click_prefix:'wrong-new-'},{name:'wrong window',native:'wait_state',windows:2,login_window:false,timeout:10},{name:'wrong sheet',until:'wrong-label'},{name:'wrong label',click:'wrong-label'},{name:'type wrong',type:WRONG},
+   {name:'save wrong',click:'sheet-save'},{name:'wrong saved closed',native:'wait_state',windows:1,login_window:false,timeout:15},{name:'wrong saved',find_text:WRONG,timeout:15},{name:'wrong saved state',native:'state'},
+   {name:'correct open',click_prefix:'wrong-correct-'},{name:'correct window',native:'wait_state',windows:2,login_window:false,timeout:10},{name:'correct sheet',until:'correction-note'},{name:'correct note',click:'correction-note'},{name:'type correction',type:'虚构：已订正。'},
+   {name:'save correction',click:'sheet-save'},{name:'corrected closed',native:'wait_state',windows:1,login_window:false,timeout:15},{name:'corrected',find_text:'已订正',timeout:15},{name:'corrected state',native:'state'},
    {name:'detail snapshot',native:'snapshot'},
    {name:'reopen',native:'reopen'},{name:'reopened feedback',find_text:NOTE1,timeout:15},{name:'reopened correction',find_text:'已订正',timeout:15},
-   {name:'oral open',key:'n',modifiers:['command']},{name:'oral sheet',until:'oral-subject'},
+   {name:'oral open',key:'n',modifiers:['command']},{name:'oral window',native:'wait_state',windows:2,login_window:false,timeout:10},{name:'oral sheet',until:'oral-subject'},
    // In the order a parent fills it: each string must land in its own field, exactly (the old focus binding pulled both into the subject).
    {name:'oral subject',click:'oral-subject'},{name:'type subject',type:'英语',into:'oral-subject'},
    {name:'oral what',click:'oral-what'},{name:'type what',type:ORAL,into:'oral-what'},{name:'oral snapshot',native:'snapshot'},
-   {name:'save oral',click:'sheet-save'},{name:'oral listed',find_text:ORAL,timeout:15},
+   {name:'save oral',click:'sheet-save'},{name:'oral listed closed',native:'wait_state',windows:1,login_window:false,timeout:15},{name:'oral listed',find_text:ORAL,timeout:15},{name:'oral listed state',native:'state'},
    {name:'other child',key:String(otherIndex+1),modifiers:['command']},{name:'other state',native:'state'},
    {name:'isolation',find_text:NOTE1,absent:true,timeout:8},
    {name:'back',key:String(childIndex+1),modifiers:['command']},
@@ -162,6 +162,25 @@ assert.ok(!/以后交|明早/.test(r['list'].text),'no invented handback or morn
   assert.equal(r['expired state'].login_required,true);assert.ok(r['expired state'].sheet.startsWith('feedback-'));assert.equal(r['expired state'].dirty,true);
   assert.equal(r['relogged state'].sheet,r['expired state'].sheet,'the same sheet stayed open through the login');assert.equal(r['relogged state'].dirty,true,'its draft stayed');
   assert.equal(r['relogged state'].login_window,false);assert.equal(r['relogged state'].login_required,false);
+  // Save completion gates (all six write paths): the store closes a sheet only on .saved, so each gate first waits for the sheet
+  // window to actually close (main only), then finds the saved text, which can no longer be any input, then reads the context
+  // before the next real click or fault. find_text alone also matched the still-open input (c916 saved 1: ['feedback-note']).
+  const INPUTS=['feedback-note','wrong-label','correction-note','oral-subject','oral-what'],base=r['before feedback state'];
+  const matched=g=>[...(r[g].shown_ids||[]),...(r[g].ax_ids||[])];
+  assert.equal(base.windows,1,'main window only before the first feedback sheet');assert.equal(base.sheet,'');
+  for(const [gate,record] of [['saved 1',true],['saved 2',true],['saved 3',true],['wrong saved',false],['corrected',false],['oral listed',false]]){
+   assert.equal(r[gate+' closed'].ok,true,gate+' sheet closed: '+JSON.stringify(r[gate+' closed']));assert.equal(r[gate+' closed'].windows,1);
+   assert.equal(r[gate].ok,true,gate+': '+JSON.stringify(r[gate]));assert.ok(!matched(gate).some(id=>INPUTS.includes(id)),gate+' matched an input: '+matched(gate));
+   if(record)assert.ok(matched(gate).some(id=>/^record-/.test(id)),gate+' is a saved record card: '+matched(gate));
+   assert.equal(r[gate+' state'].sheet,'',gate+': no sheet left open');assert.equal(r[gate+' state'].child,base.child);assert.equal(r[gate+' state'].day,base.day);
+   if(gate!=='oral listed')assert.equal(r[gate+' state'].selection,base.selection,gate+': same task');
+  }
+  // Each new sheet is its own fresh window (old one gone) before focus and typing; each note lands exactly, never appended.
+  for(const w of ['feedback window','feedback 2 window','feedback 3 window','wrong window','correct window','oral window'])assert.equal(r[w].ok,true,w+': '+JSON.stringify(r[w]));
+  assert.equal(r['type note'].field,NOTE1);assert.equal(r['type 2'].field,NOTE2,'NOTE2 in a fresh empty note, not appended to NOTE1');assert.equal(r['type 3'].field,NOTE3);
+  assert.equal(r['draft 2 ready'].dirty,true,'the failed-send fault comes only after the new NOTE2 draft is ready');
+  for(const g of ['reopened feedback','reopened correction'])assert.ok(!matched(g).some(id=>INPUTS.includes(id)),g+' matched an input: '+matched(g));
+  assert.ok(matched('reopened feedback').some(id=>/^record-/.test(id)),'reopened NOTE1 is a stored record: '+matched('reopened feedback'));
   assert.equal(r['type subject'].field,'英语');assert.equal(r['type what'].field,ORAL,'each oral string only in its own field');
   assert.ok(lines.filter(l=>l.state==='login_opened').length>=2&&lines.filter(l=>l.state==='login_returned').length>=2,'two logins, each back on the same workbench');
   const posts=auth.seen.filter(s=>s.method==='POST'&&s.path==='/api/task/feedback'),refused=posts.filter(s=>s.status===401);
