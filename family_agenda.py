@@ -2154,13 +2154,24 @@ _SIGNER_ROLE={'家长':'parent','爸爸':'parent','妈妈':'parent','父母':'pa
               '孩子':'child','学生':'child','本人':'child','自己':'child'}
 
 
+# A negating or pausing word left in the signature's own clause that the bound phrase does not consume (暂不要求家长签字、
+# 家长签字这次先不用) is not explained by it: that signature's polarity stays unknown, never a positive suffix match.
+_SIGN_LEFTOVER=re.compile(r'不|没|无|免|别|勿|未|非|毋|莫|暂|取消|停|作废|除')
+
+
 def _sign_actors(text):
-    """(signer, negated) of each signature predicate, read only where they bind to that predicate; signer '' when none is
-    bound there. A word elsewhere in the clause (…签名后交给家长核对) is neither its signer nor its polarity."""
-    text=text or '';out=set()
+    """(signer, negated) of each signature predicate, read from its own clause: negated True for a bound exemption
+    (不用家长签字), False for a plain requirement, None (unknown) when that clause holds a negating or pausing word the bound
+    phrase does not explain; signer '' when none is bound there. A word elsewhere (…签名后交给家长核对) is neither."""
+    text=text or '';out=set();cut=r'[，,。；;！!？?\n、]'
     for verb in re.finditer(_SIGN_VERB,text):
-        bound=_SIGNER_BOUND.search(re.split(r'[，,。；;！!？?\n、]',text[max(0,verb.start()-24):verb.end()])[-1])
-        out.add((_SIGNER_ROLE.get(bound.group('actor') or '',''),bool(bound.group('neg1') or bound.group('neg2'))) if bound else ('',False))
+        head=re.split(cut,text[max(0,verb.start()-24):verb.end()])[-1]
+        tail=re.split(cut,text[verb.end():verb.end()+24])[0]
+        bound=_SIGNER_BOUND.search(head)
+        actor=_SIGNER_ROLE.get(bound.group('actor') or '','') if bound else ''
+        negated=bool(bound and (bound.group('neg1') or bound.group('neg2')))
+        if _SIGN_LEFTOVER.search(head[:bound.start()] if bound else head) or _SIGN_LEFTOVER.search(tail):negated=None
+        out.add((actor,negated))
     return out
 
 
@@ -2169,14 +2180,18 @@ def _signers_covered(said_signs,basis_signs):
     never exempted there; a generic one (今晚做、签字) only carries the one positive named signer there when that is the sole
     signature responsibility (no unnamed, negated or second signer). A negated signature here needs that same exemption there
     and no positive one; a negated one there proves no positive one here."""
-    positive={actor for actor,negated in basis_signs if not negated}
-    exempt={actor for actor,negated in basis_signs if negated}
+    # An unknown polarity (None) is no requirement on either side: it proves nothing, is never a generic positive and never
+    # lets a generic signature inherit a signer.
+    positive={actor for actor,negated in basis_signs if negated is False}
+    exempt={actor for actor,negated in basis_signs if negated is True}
+    unknown={actor for actor,negated in basis_signs if negated is None}
     for actor,negated in said_signs:
+        if negated is None:return False
         if negated:
-            if (actor,True) not in basis_signs or (actor in positive if actor else bool(positive)):return False
+            if (actor,True) not in basis_signs or (actor in positive if actor else bool(positive)) or unknown:return False
         elif actor:
-            if actor not in positive or actor in exempt or '' in exempt:return False
-        elif len(positive)!=1 or '' in positive or exempt:return False
+            if actor not in positive or actor in exempt or '' in exempt or actor in unknown or '' in unknown:return False
+        elif len(positive)!=1 or '' in positive or exempt or unknown:return False
     return True
 
 
