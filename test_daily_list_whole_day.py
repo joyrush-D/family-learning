@@ -1210,6 +1210,25 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                     self.assertEqual(before, self._raw_rows(f))  # refused before any write
                     with f.app.connect() as c: self.assertEqual(task_before, tuple(c.execute('SELECT * FROM manual_tasks WHERE id=?', (task_id,)).fetchone()))
 
+    def test_t_legacy_same_original_opens_from_its_task(self):
+        import family_agent
+        for key in ('01', '02'):
+            with self.subTest(key):
+                r = self._fold_case(key, legacy=True); f = r['f']; store = self._app_store(f)
+                keys = dict(child_id='child-1', source_id=f.source['id'], message_id='h-m04')
+                before = self._raw_rows(f)
+                view = store.message(dict(keys, task_id=r['task_id']), f.app.upload_info)
+                self.assertEqual(view['task_id'], r['task_id'])
+                self.assertIn(self.FROZEN[key]['title_quote'], json.dumps(view, ensure_ascii=False))  # the real original words, whole
+                self.assertEqual(before, self._raw_rows(f))  # reading writes nothing
+                for wrong in (dict(keys, message_id='no-such-message', task_id=r['task_id']), dict(keys, task_id='AGENT-000000000000000000000000'),
+                              dict(keys, child_id='child-2', task_id=r['task_id'])):
+                    with self.assertRaises(family_agent.AgentError):  # unknown message, foreign task, other child: refused, no fallback
+                        store.message(wrong, f.app.upload_info)
+                day, task = self._day_row(r)  # still classified: true older reminder history, new receiver review
+                if key == '01': self.assertNotIn('version', task)
+                else: self.assertEqual(task['version']['state'], 'review')
+
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda
         meaning = lambda quote: family_agenda.date_meaning(quote, '2026-11-05', '2026-11-04')
