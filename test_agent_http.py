@@ -38,6 +38,47 @@ class AgentHTTPTests(unittest.TestCase):
         self.start_server()
         self.parent = {'X-Family-Token':app.TOKEN}
 
+    def test_legacy_same_original_opens_over_http(self):
+        import datetime as dt, json as _json
+        from types import SimpleNamespace
+        import family_agent
+        from test_daily_list_whole_day import Phase8WholeDayStoreTests as T
+        ns = SimpleNamespace(**vars(app))
+        store = family_agent.Store(app.connect, app.profiles, app.DATA, initialize=False, app=ns)
+        now = dt.datetime.fromisoformat('2026-11-04T18:30:00+08:00'); state = dict(cursor=self.source['cursor'], latest='')
+        def ingest(key, time, text, n):
+            state['latest'] = max(state['latest'], time)
+            store.ingest(dict(source_id=self.source['id'], expected_cursor=state['cursor'], cursor=key, checked_at=(now + dt.timedelta(seconds=n)).isoformat(),
+                              last_message_time=state['latest'], error='', messages=[dict(id=key, time=time, kind='text', sender='虚构周老师',
+                              sender_id='fiction-math', unread=False, message_order='1', text=text)]))
+            state['cursor'] = key
+            return 'message:' + self.source['id'] + ':' + key
+        def save(job, title, goal, due, cited, change='new', target='', state_='ready', quote=''):
+            plan = dict(school_task=dict(title=title, goal=goal, advice='', state=state_, reason='虚构。', purpose='learning', submission='',
+                                         change=change, target_id=target, policy=family_agent.SCHOOL_TASK_POLICY), school_date_quote=quote)
+            store._save(job, 'fixed-' + job, [dict(child_id='child-1', kind='school', title=title, body=goal, due=due,
+                                                   evidence=[dict(ref=r, text=t) for r, t in cited], plan=plan)], now)
+            with store._db() as c: return c.execute('SELECT id FROM agent_items WHERE job_id=?', (job,)).fetchone()[0]
+        first = ingest('h-m01', '2026-11-04T15:40:00+08:00', T.ORIGINAL, 1); fixed = ingest('h-m09', '2026-11-04T17:00:00+08:00', T.CORRECTION, 2)
+        task_id = store.act(dict(id=save('http-current', *T.CURRENT, '2026-11-06', [(first, T.ORIGINAL), (fixed, T.CORRECTION)], quote=T.ORIGINAL),
+                                 action='accept'))['task_id']
+        p = T.FROZEN['02']; late = ingest('h-m04', '2026-11-04T16:00:00+08:00', p['title_quote'], 3)
+        save('http-late', p.get('task_title') or p['title_quote'], p['task_goal'], p['due'], [(late, p['title_quote'])], change='same', target=task_id,
+             state_='review', quote=p['title_quote'])
+        with patch.object(family_agent, '_school_same_proof', return_value='same'):  # c916's unconditional fold, reproduced
+            self.assertEqual(family_agent._fold_school_follows(ns, store, now), 1)
+        def get(**keys):
+            conn = HTTPConnection('127.0.0.1', self.server.server_address[1], timeout=15)
+            conn.request('GET', '/api/agent/message?' + urlencode(keys), headers=self.parent)
+            res = conn.getresponse(); body = res.read(); conn.close()
+            return res.status, _json.loads(body)
+        status, body = get(child_id='child-1', source_id=self.source['id'], message_id='h-m04', task_id=task_id)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.get('task_id'), task_id)
+        self.assertIn(p['title_quote'], _json.dumps(body, ensure_ascii=False))  # the actual original, not an empty fallback
+        status, body = get(child_id='child-2', source_id=self.source['id'], message_id='h-m04', task_id=task_id)
+        self.assertTrue(400 <= status < 500, (status, body))  # wrong ownership: a known JSON refusal, not a dropped connection
+
     def start_server(self):
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True); self.thread.start()
