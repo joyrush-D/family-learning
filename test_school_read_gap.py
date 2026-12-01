@@ -502,6 +502,7 @@ class RegisteredTeacherInstructionTests(unittest.TestCase):
             items = [dict(r) for r in c.execute("SELECT id,state FROM agent_items WHERE evidence LIKE ?", ('%uniform-1%',))]
             self.assertEqual(family_cleanup_pending._teacher_names(c), {'虚构林教练'}, 'teachers are read from their data JSON')
         self.assertEqual(skipped, 0)
+        with f.store._db() as c:
             self.assertEqual(family_teachers.registered_teacher_names(c, source_id=f.source['id'], child_id='child-1'), {'虚构林教练'})
             self.assertEqual(family_teachers.registered_teacher_names(c, source_id='another-source'), set(), 'source scoped')
             self.assertEqual(family_teachers.registered_teacher_names(c, child_id='child-2'), set(), 'child scoped')
