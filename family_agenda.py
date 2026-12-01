@@ -1492,9 +1492,10 @@ def _school_tier(row, plan):
         return 'confirm'
     return 'confirm'
 
-def snapshot(app,start,end):
-    with app.connect() as c:
-        c.execute('BEGIN')
+def snapshot(app,start,end,connection=None):
+    # A caller's own open write transaction (Store.act accept) is read as it stands: that same connection, no new one, no BEGIN.
+    with (__import__('contextlib').nullcontext(connection) if connection is not None else app.connect()) as c:
+        if connection is None:c.execute('BEGIN')
         profiles=app.profiles(c);owners={p['name']:p['id'] for p in profiles};ids=set(owners.values())
         tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         updates={r['id']:dict(r) for r in c.execute('SELECT * FROM task_updates')};unread_holds=[];proved={}
@@ -2096,11 +2097,21 @@ _RESTATE_STRIP=re.compile('|'.join((r'《[^》]{1,40}》',_RESTATE_COUNT,
     r'并且|并|和|再|都|也|请|要|需要|按时|好|了|的')))
 
 
+# The signer bound to a signature predicate itself: the actor word directly before it, after 请/由/让 and before an optional
+# 在…上 place (请家长签字、孩子自己签名、由家长在练习纸上签名). A word elsewhere in the clause (…签名后交给家长核对) never names it.
+_SIGN_VERB=r'签字|签名|签上|签好'
+_SIGNER_BOUND=re.compile(r'(家长|爸爸|妈妈|父母|监护人|班主任|老师|孩子|学生|本人|自己)(?:自己|本人|亲自)?(?:在[^，,。；;、！!？?\n]{0,12}?上)?(?:'+_SIGN_VERB+r')$')
+_SIGNER_ROLE={'家长':'parent','爸爸':'parent','妈妈':'parent','父母':'parent','监护人':'parent','班主任':'teacher','老师':'teacher',
+              '孩子':'child','学生':'child','本人':'child','自己':'child'}
+
+
 def _sign_actors(text):
-    """The signer of each clause naming a signature: parent, teacher or child by its own words, '' when it names none."""
-    return {('parent' if re.search(r'家长|爸爸|妈妈|父母|监护人',clause) else 'teacher' if re.search(r'老师|班主任',clause)
-             else 'child' if re.search(r'自己|本人|孩子|学生',clause) else '')
-            for clause in re.split(r'[，,。；;！!？?\n]',text or '') if re.search(r'签字|签名|签上|签好',clause)}
+    """The signer of each signature predicate, read only where it binds to that predicate; '' when none is bound there."""
+    text=text or '';out=set()
+    for verb in re.finditer(_SIGN_VERB,text):
+        bound=_SIGNER_BOUND.search(re.split(r'[，,。；;！!？?\n、]',text[max(0,verb.start()-24):verb.end()])[-1])
+        out.add(_SIGNER_ROLE[bound.group(1)] if bound else '')
+    return out
 
 
 def _restatement_covered(said,basis):
@@ -2113,8 +2124,9 @@ def _restatement_covered(said,basis):
     if re.search(F._SCHOOL_SIGN,said) and not re.search(F._SCHOOL_SIGN,basis):return False
     # Who signs is part of the requirement: a named signer (家长、老师、孩子自己) must sign in the adopted originals too; a
     # child's own signature never covers a parent's, and an unnamed signer there proves no named one here.
-    said_signs,basis_signs=_sign_actors(said),_sign_actors(basis)
-    if said_signs and not basis_signs or any(actor and actor not in basis_signs for actor in said_signs):return False
+    # An unbound signer here (请签字、今晚做、签字) proves nothing of whose signature it asks; an unbound one there proves no named one.
+    said_signs,basis_signs=_sign_actors(said),_sign_actors(basis)-{''}
+    if '' in said_signs or not said_signs<=basis_signs:return False
     kept=_RESTATE_STRIP.sub('',flat)
     return all(not (rest:=_RESTATE_STRIP.sub('',clause)) or rest in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
@@ -2156,11 +2168,11 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset()):
     return len(holders)==1 and holders[0] is task
 
 
-def historical_notices(app):
+def historical_notices(app,connection=None):
     """Read only: {pending notice id: proof} for the notices this shared projection proves to be late historical reminders
     (_one_affair_versions after _older_restatement). Every other view, count and accept reuses exactly this result."""
     day=family_agent._now().date().isoformat()
-    return dict(snapshot(app,day,day).get('historical') or {})
+    return dict(snapshot(app,day,day,connection).get('historical') or {})
 
 
 def _one_affair_versions(c,items,store,proved=None):

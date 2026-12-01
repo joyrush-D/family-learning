@@ -2393,10 +2393,6 @@ class Store:
                                                      'review_on', 'estimated_minutes', 'expected_updated','advice','school_new'}:
             raise AgentError('处理结构不正确')
         action = _text(obj, 'action', 20, True)
-        # The shared projection's proof that this pending notice is a late historical reminder: accepting it would restore
-        # stale requirements over an adopted later correction, so it is refused before any write; its card stays pending.
-        if action == 'accept' and isinstance(obj.get('id'), str) and obj['id'] in _historical_notices(self.app):
-            raise AgentError('这是较早发出的同一事项提醒，原事项已按更晚的更正保留，原文已并入原事项出处，无需确认。', 409, 'school_older_restatement')
         # All acceptance entry points share the same goal/version validation.
         if action in ('accept', 'dismiss') and isinstance(obj.get('id'), str):
             with self._db() as check:
@@ -2427,6 +2423,12 @@ class Store:
             row = c.execute('SELECT * FROM agent_items WHERE id=?', (ident,)).fetchone()
             if row is None: raise AgentError('建议不存在，请刷新', 404)
             if action not in {'accept', 'dismiss', 'defer', 'restore'}: raise AgentError('操作不正确')
+            # Inside this same write transaction and on its own connection, the shared projection's proof (historical_notices ->
+            # _one_affair_versions/_older_restatement) that this pending notice is a late historical reminder: accepting it would
+            # restore stale requirements over an adopted later correction, so it is refused here, before any write.
+            if (action == 'accept' and row['kind'] == 'school' and row['state'] == 'pending'
+                    and ident in _historical_notices(self.app, c)):
+                raise AgentError('这是较早发出的同一事项提醒，原事项已按更晚的更正保留，原文已并入原事项出处，无需确认。', 409, 'school_older_restatement')
             if action == 'restore':
                 if row['kind'] == 'school' and row['state'] == 'pending' and json.loads(row['plan'] or '{}').get('school_keep'):
                     # A lost reply's replay of the very same restore confirms it without a new write; any later decision on
@@ -2814,13 +2816,13 @@ def _school_origin(store, c, task, child_id):
     return row
 
 
-def _historical_notices(app):
+def _historical_notices(app, connection=None):
     """The shared day projection's own proof (family_agenda.historical_notices) of late historical reminders, read only;
     without an app or a readable projection nothing is proven, so every card stays as actionable as it was."""
     if app is None: return {}
     try:
         import family_agenda
-        return family_agenda.historical_notices(app)
+        return family_agenda.historical_notices(app, connection)
     except Exception: return {}
 
 

@@ -1130,13 +1130,23 @@ extension AppDelegate {
         return base(a) != nil && base(a) == base(b)
     }
 
+    /// 测试开关（TestTargets.enabled）下把打开登录的各阶段时间写进既有事件日志，供定位首次点击未出现 login_opened 的原因；
+    /// 只记录，不改变产品行为、不重试、不另开窗口。
+    func loginTrace(_ stage: String, _ extra: [String: Any] = [:]) {
+        guard TestTargets.enabled else { return }
+        emit(["state": "login_trace", "stage": stage, "t": Date().timeIntervalSince1970].merging(extra) { current, _ in current })
+    }
+
     /// 登录用原服务自己的登录页（同一 origin、同一网页数据存储），开在单独的登录窗口：工作台视图不被替换，打开着的填写框、
     /// 草稿、已选附件和提交标识都原样保留。新的家长登录 cookie 出现后关掉登录窗口、重读清单；保存仍由家长自己再点一次。
     func openLogin() {
+        loginTrace("open_login_entry", ["policy": config.policy != nil, "window_open": loginWindow != nil])
         guard let policy = config.policy else { return }
         if let open = loginWindow { open.makeKeyAndOrderFront(nil); return }
         Task { @MainActor in
+            loginTrace("cookies_await_start")
             loginBaseline = WorkspaceClient.session(await configuration.websiteDataStore.httpCookieStore.allCookies(), for: policy.origin)?.value ?? ""
+            loginTrace("cookies_await_end")
             loginPending = true
             let login = WKWebView(frame: .zero, configuration: configuration)
             login.navigationDelegate = self
@@ -1149,6 +1159,7 @@ extension AppDelegate {
             w.delegate = self
             w.center()
             w.makeKeyAndOrderFront(nil)
+            loginTrace("login_window_shown", ["visible": w.isVisible, "key": w.isKeyWindow])
             popups.append(w)
             loginWindow = w; loginWeb = login
             login.load(URLRequest(url: policy.origin.url.appendingPathComponent("login")))
