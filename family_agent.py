@@ -2822,7 +2822,7 @@ def _historical_notices(app, connection=None):
     if app is None: return {}
     try:
         import family_agenda
-        return family_agenda.historical_notices(app, connection)
+        return {k: v for k, v in family_agenda.historical_notices(app, connection).items() if v.get('kind', 'history') == 'history'}
     except Exception: return {}
 
 
@@ -8560,7 +8560,7 @@ def _school_native_saved(items,evidence):
         raise AgentError('学校独立要求保存时仍有遗漏，整批未写入',409,'school_action_coverage')
 
 
-SCHOOL_OLDER_RESTATEMENT='\n本次有消息的发送时间早于school_tasks中某项已采用的更晚原消息（见其sent时间）。按发送时间而非到达顺序判断：同一孩子、同一科目、同一发布者对同一唯一事项较早发出的提醒或重述，晚于该项已采用的更正才到达时，不是对该项的新更新，task_change填same、task_state填ready、task_target_id填该项，task_goal只归纳本条原文，不把旧提醒的范围、数量或日期当作新要求。发送时间未知、发布者不同或未核实、对象不唯一，或本条确实晚于该项全部原消息的扩充、更正或取消，仍按原规则处理。'
+SCHOOL_OLDER_RESTATEMENT='\n本次有消息的发送时间早于school_tasks中某项已采用的更晚原消息（见其sent时间）。按发送时间而非到达顺序判断：同一孩子、同一科目、同一发布者对同一唯一事项较早发出的提醒或重述，晚于该项已采用的更正才到达时，且本条每项要求（动作、范围、数量、标准、签字人、交给对象）都已在该项已采用原文中时，不是对该项的新更新，task_change填same、task_state填ready、task_target_id填该项，task_goal只归纳本条原文，不把旧提醒的范围、数量或日期当作新要求。发送时间未知、发布者不同或未核实、对象不唯一，或本条确实晚于该项全部原消息的扩充、更正或取消，仍按原规则处理；含任何已采用原文没有的新要求（如新的交给对象或签字人），即使发送更早也不是same，按原规则返回review。'
 
 
 def _school_older_than_adopted(evidence,school_tasks):
@@ -10288,6 +10288,16 @@ def _accept_school_reading(app,store,row,evidence,now,*,original=False):
             failed+=changed
     return created,failed
 
+def _school_same_proof(app, c, item_id):
+    """The shared day projection's verdict on one notice a reply related to a saved task as the same affair, read on the caller's
+    own connection inside its transaction: 'history', 'same' or '' (unproven: it stays for the parent's visible review)."""
+    if app is None: return ''
+    try:
+        import family_agenda
+        return str((family_agenda.historical_notices(app, c).get(item_id) or {}).get('kind') or '')
+    except Exception: return ''
+
+
 def _fold_school_follows(app, store, now):
     """A later notice the program already proved one saved task's affair joins that task: one card per affair, no orphan.
 
@@ -10323,13 +10333,22 @@ def _fold_school_follows(app, store, now):
                 # The model related this row to the saved task; the program joins only the card's own concrete object.
                 if not _school_same_object(str(row['title'] or '')+'\n'+str(row['body'] or ''),
                                            str(target['title'] or '')+'\n'+str(target['body'] or '')): continue
-            task=tasks.get(target['task_id'])
+            # The task as it stands inside this write transaction, never the copy read before it.
+            live_task=c.execute('SELECT * FROM manual_tasks WHERE id=?',(target['task_id'],)).fetchone()
+            task=dict(live_task) if live_task is not None else None
             if task is None: continue
+            # A reply's same/target is no authority: the shared projection proves it here, on this connection — a late older
+            # reminder ('history': provenance only), every requirement already adopted ('same'), else it stays pending for review.
+            verdict='same'
+            if not (isinstance(link,dict) and link.get('item_id')):
+                verdict=_school_same_proof(app,c,row['id'])
+                if verdict not in ('history','same'): continue
             evidence,_=_school_material(store,c,row)
             change=str((link or {}).get('change') or brief.get('change') or 'same')
             target_plan=json.loads(target['plan'] or '{}')
             stored_change=_school_earlier_change(change,[_school_original_time(e) for e in evidence],
                                                  _school_adopted_times(c,target_plan))
+            if verdict=='history': stored_change='earlier'  # a readable source note, never a cited message line
             lines=[line for line in str(task['action'] or '').split('\n') if line.strip()]
             if stored_change not in ('same','earlier'):
                 for line in str(row['body'] or '').split('\n'):
@@ -10343,7 +10362,7 @@ def _fold_school_follows(app, store, now):
             # keeps today's requirement, and the reminder reads as its own later notice.
             folded_plan={'school_folded':[dict(change=stored_change,originals=[
                 dict(ref=e.get('ref'),text=e.get('text'),time=e.get('time')) for e in evidence])]}
-            for line in _school_folded_lines(folded_plan):
+            for line in (_school_folded_lines(folded_plan) if verdict!='history' else []):  # history is provenance, never a new line
                 if line not in lines: lines.append(line)
             source=str(task['source'] or '')
             cited=[e for e in evidence if e.get('ref') and str(e.get('text') or '').strip()]
@@ -10366,7 +10385,7 @@ def _fold_school_follows(app, store, now):
             elif due!=task['due']: c.execute('UPDATE agent_items SET due=? WHERE id=?',(due,target['id']))
             plan.update(school_duplicate_of=target['id'],
                         school_same_receipt=dict(link=link or {},task_id=task['id'],
-                                                 input_basis=_school_message_basis(evidence),folded_at=now.isoformat()))
+                                                 input_basis=_school_message_basis(evidence),folded_at=now.isoformat(),proof=verdict))
             c.execute("UPDATE agent_items SET state='accepted',task_id=?,plan=?,updated=? WHERE id=?",
                       (task['id'],_json(plan),now.isoformat(),row['id']))
             target_plan=json.loads(target['plan'] or '{}')
