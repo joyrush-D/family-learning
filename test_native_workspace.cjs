@@ -100,8 +100,8 @@ function loginProxy(appPort,user,password){
    // The session expires on the server while a draft is open: the open sheet offers the login itself; the same draft and request are retried by hand.
    {name:'feedback 3',click:'feedback-new'},{name:'focus 3',click:'feedback-note'},{name:'type 3',type:NOTE3,into:'feedback-note'},
    {name:'expire',native:'fixture_get',path:'/__fixture/expire'},{name:'save 3',click:'sheet-save'},
-   {name:'relogin asked',until:'sheet-login'},{name:'expired state',native:'state'},{name:'slow cookie read once',native:'login_cookie_delay',seconds:4},{name:'relogin',click:'sheet-login'},{name:'preparing window',native:'wait_state',windows:2,login_window:true,timeout:5},{name:'close preparing login',native:'close_login'},{name:'reopen while old read pending',click:'sheet-login'},{name:'old read ignored',native:'wait_state',windows:2,login_window:true,late_ignored:1,timeout:20},{name:'web relogin',native:'web_login'},
-   {name:'relogged',until:'sheet-status',contains:'已重新登录',timeout:15},{name:'relogged state',native:'state'},{name:'relogin closed',native:'wait_state',windows:1,login_window:false,timeout:20},
+   {name:'relogin asked',until:'sheet-login'},{name:'expired state',native:'state'},{name:'slow cookie read once',native:'login_cookie_delay',seconds:4},{name:'relogin',click:'sheet-login'},{name:'preparing window',native:'wait_state',windows:3,login_window:true,timeout:5},{name:'close preparing login',native:'close_login'},{name:'reopen while old read pending',click:'sheet-login'},{name:'old read ignored',native:'wait_state',windows:3,login_window:true,late_ignored:1,timeout:20},{name:'reopened state',native:'state'},{name:'web relogin',native:'web_login'},
+   {name:'relogged',until:'sheet-status',contains:'已重新登录',timeout:15},{name:'relogged state',native:'state'},{name:'relogin closed',native:'wait_state',windows:2,login_window:false,timeout:20},
    {name:'retry 3',click:'sheet-save'},{name:'saved 3',find_text:NOTE3,timeout:15},
    {name:'wrong open',click_prefix:'wrong-new-'},{name:'wrong label',click:'wrong-label'},{name:'type wrong',type:WRONG},
    {name:'save wrong',click:'sheet-save'},{name:'wrong saved',find_text:WRONG,timeout:15},
@@ -193,13 +193,20 @@ assert.ok(!/以后交|明早/.test(r['list'].text),'no invented handback or morn
   // [1] one real double click on the login button: one login window while it is open (main + login), main only after the one real submit.
   assert.equal(r['login open'].click_count,2);assert.equal(r['login one window'].ok,true,JSON.stringify(r['login one window']));assert.equal(r['login one window'].windows,2);
   assert.equal(r['login closed'].ok,true,JSON.stringify(r['login closed']));assert.equal(r['login closed'].windows,1);
+  // The expired login runs with the feedback sheet open (expired state: sheet feedback-…, dirty): that SwiftUI sheet is its own
+  // visible window, so the expired state already counts main + sheet (2 in the batch constants above). Every count below is that
+  // value, +1 only while a login window is open; the initial login (no sheet) keeps its own 2 while open / 1 after.
+  const expiredWindows=r['expired state'].windows;assert.ok(expiredWindows>=2,'main window plus the open feedback sheet: '+expiredWindows);
   // [2] the preparing login window closed by its own close path, reopened by the real button while its slow read is pending:
   // the old read really arrives and is ignored, the closed window never comes back, one new window; then one real submit.
   assert.equal(r['slow cookie read once'].ok,true);assert.equal(r['preparing window'].ok,true,JSON.stringify(r['preparing window']));
   assert.equal(r['close preparing login'].ok,true,JSON.stringify(r['close preparing login']));
-  assert.equal(r['old read ignored'].ok,true,JSON.stringify(r['old read ignored']));assert.equal(r['old read ignored'].windows,2);
+  assert.equal(r['preparing window'].windows,expiredWindows+1);assert.equal(r['close preparing login'].windows,expiredWindows);
+  assert.equal(r['old read ignored'].ok,true,JSON.stringify(r['old read ignored']));assert.equal(r['old read ignored'].windows,expiredWindows+1);
   assert.ok(r['old read ignored'].late_ignored>=1);assert.ok(r['old read ignored'].login_generation>r['close preparing login'].closed_generation);
-  assert.equal(r['relogin closed'].ok,true,JSON.stringify(r['relogin closed']));assert.equal(r['relogin closed'].windows,1);
+  assert.equal(r['reopened state'].sheet,r['expired state'].sheet,'the same feedback sheet stays open through close and reopen');assert.equal(r['reopened state'].dirty,true,'its draft stays');
+  assert.equal(r['reopened state'].login_window,true);assert.equal(r['reopened state'].windows,expiredWindows+1);
+  assert.equal(r['relogin closed'].ok,true,JSON.stringify(r['relogin closed']));assert.equal(r['relogin closed'].windows,expiredWindows,'the login closes; the same feedback sheet continues');
   // [4] after the web state above was captured, the real web-back button returns to the same child, day and task, frame unchanged.
   assert.equal(r['native back'].ok,true,JSON.stringify(r['native back']));assert.equal(r['web back state'].surface,'native');
   assert.equal(r['web back state'].child,r['web state'].child);assert.equal(r['web back state'].day,r['web state'].day);
