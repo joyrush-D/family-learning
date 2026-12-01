@@ -590,7 +590,8 @@ def snapshot():
         try: today_calendar.update(family_agenda.snapshot(SimpleNamespace(**globals()),today,today))
         except (OSError,sqlite3.Error,ValueError,TypeError,RecursionError): pass
     try:
-        agent=agent_store().snapshot()
+        # The shared projection this same read just ran for the day list (its 'inbox' present): its verdicts, not a second run.
+        agent=agent_store().snapshot(proofs=dict(today_calendar.get('historical') or {}) if 'inbox' in today_calendar else None)
     except (OSError,sqlite3.Error,ValueError,TypeError):
         agent=dict(enabled=False,state='error',last_error='成长助手状态暂时无法读取，已有记录仍可使用。',items=[],sources=[])
     printing=printer_config();printing['jobs']=print_store().list_jobs()

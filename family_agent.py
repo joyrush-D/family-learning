@@ -2192,7 +2192,7 @@ class Store:
             if saved is None: raise AgentError('网页内容未能保存，请重试', 500, 'page_not_saved')
             return dict(cached=saved != stored, page=saved, **self._message_view(c, source, message, upload_info))
 
-    def snapshot(self):
+    def snapshot(self, proofs=None):
         try: config = self._config()
         except AgentError as error:
             return dict(enabled=False, state='error', last_run='', last_error=str(error), pending_count=0, hidden_count=0, items=[], sources=[], linked_upload_ids=[])
@@ -2202,7 +2202,9 @@ class Store:
             inbox = inbox_status(self.data)
         except (OSError, ValueError, TypeError, CollectError): inbox = None
         # Read before this store's own connection opens: the same shared proof the day list used, no write, no extra lock.
-        proofs = _shared_notice_proofs(self.app)
+        # proofs: only a read-only request's own shared projection verdicts, just read by that same request (app.snapshot's day
+        # list); never a write path's: accept, keep and every CAS re-prove inside their own write transaction.
+        proofs = _shared_notice_proofs(self.app) if proofs is None else json.loads(json.dumps(proofs))
         historical = {k: v for k, v in proofs.items() if v.get('kind', 'history') == 'history'}
         legacy = {k: v for k, v in proofs.items() if v.get('kind') == 'legacy_review'}
         with self._db() as c:
