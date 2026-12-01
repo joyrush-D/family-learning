@@ -8540,6 +8540,19 @@ def _school_native_saved(items,evidence):
         raise AgentError('学校独立要求保存时仍有遗漏，整批未写入',409,'school_action_coverage')
 
 
+SCHOOL_OLDER_RESTATEMENT='\n本次有消息的发送时间早于school_tasks中某项已采用的更晚原消息（见其sent时间）。按发送时间而非到达顺序判断：同一孩子、同一科目、同一发布者对同一唯一事项较早发出的提醒或重述，晚于该项已采用的更正才到达时，不是对该项的新更新，task_change填same、task_state填ready、task_target_id填该项，task_goal只归纳本条原文，不把旧提醒的范围、数量或日期当作新要求。发送时间未知、发布者不同或未核实、对象不唯一，或本条确实晚于该项全部原消息的扩充、更正或取消，仍按原规则处理。'
+
+
+def _school_older_than_adopted(evidence,school_tasks):
+    """Whether a message here was sent before a listed item's own later adopted original (its 17:00 correction)."""
+    from family_agenda import sent_at
+    for task in school_tasks or ():
+        sent=[sent_at(str(s.get('time') or '')) for s in task.get('sent') or () if isinstance(s,dict)]
+        if len(sent)<2 or not all(sent):continue
+        if any((own:=sent_at(str(e.get('time') or ''))) and own<max(sent) for e in evidence):return True
+    return False
+
+
 def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_goals=None, school_tasks=(),school_existing=None,school_rewrite=(),school_revisable=None,school_later=None,school_pending=(),school_saved_same=False):
     original_pointers=[]
     if mode == 'school':
@@ -8574,6 +8587,9 @@ def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_
     if any(a['changes'] for a in native_actions):prompt+='\nchanges是同一发布者随后明确针对本项的变更原文，必须一起引用对应ref。变更只改动原要求中实际被替换、改写或取消的部分，前述“未明确保留的旧要求不补造”仅指这部分，变更未涉及的原要求照常写入task_goal；明确取消整项时仍按前述整项取消规则。带waived的change是部分免除：只免去waived写明的那一步，写明角色时只免该角色的这一步；原要求其余的对象、角色、步骤、范围、数量、日期和条件都不变，同一步骤的其他角色仍须完成，task_goal全部保留并写明已免去的这一步，不按整项更正或取消处理。除整项取消外，task_goal只写变更后最终有效的完整要求：被替换、改写、取消或免去的旧内容不能仍作为要做的要求出现，已免去的步骤只简要写明不用做；不能先照抄原要求再接“后续更正……”拼成变更经过。原话和变更由ref保留为依据，变更经过可写在task_reason。'
     if routing and not historical and (school_tasks or school_pending) and not any(a['changes'] for a in native_actions):prompt+=SCHOOL_UPDATE_SNAPSHOT
     if routing and not historical and school_pending:prompt+=SCHOOL_PENDING_PROMPT
+    # Only a request holding a message sent before a listed item's own later adopted original explains it; every other request
+    # keeps its exact prompt. The program still proves the relation itself (family_agenda._older_restatement).
+    if routing and not historical and _school_older_than_adopted(evidence,school_tasks):prompt+=SCHOOL_OLDER_RESTATEMENT
     if historical: prompt+='\n这是已处理消息的独立行动补漏。逐项对照existing_actions，保留家长当前修改与accepted/dismissed/pending决定，不恢复原任务。action_quote逐字引用包含本项动作和对象的完整原句，不将多个独立事项合并；existing_item_id只有同一具体行动才填旧编号，新漏项填空。已归纳/已忽略事项也返回以覆盖输入，但不会另建。不能按标题相似合并；同消息另项仍单独返回。due只从本项action_quote按原发送日换算，不能借用同通知另一项或旧任务日期。适用性/原件仍未读保留具体缺口。'
     result = family_llm._chat_json([{'role': 'system', 'content': prompt},
         {'role': 'user', 'content': _json(content)}], schema, 'family_agent_selection', timeout=45, data_path=data_path)

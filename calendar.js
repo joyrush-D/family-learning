@@ -27,7 +27,7 @@ if(typeof document!=='undefined'&&document.addEventListener)document.addEventLis
 document.addEventListener('click',e=>{const b=e.target?.closest?.('[data-review-task]');if(b&&typeof openTaskFocus==='function')openTaskFocus(b.dataset.reviewTask);
  const o=e.target?.closest?.('[data-review-open]');if(o){recordTopicPending={id:Number(o.dataset.reviewOpen),child:o.dataset.reviewChild};revealRecordTopic()}});
 function calendarTimetableHTML(t,options={}){return `<details ${options.open?'open':''} tabindex="-1" data-query-target="timetable:${esc(t.id)}:${esc(t.day)}" class="calendar-timetable"><summary><span>课表 · ${esc(calendarNames([t.child_id]))}</span><small>${t.sessions.length} 个节次</small></summary><p class="small">${esc(t.title)}</p><ol>${t.sessions.map(s=>`<li><span>${esc(s.slot)}</span><strong>${esc(s.title)}</strong></li>`).join('')}</ol>${t.note?`<p class="source small">${esc(t.note)}</p>`:''}${t.source?`<p class="source small">出处：${esc(t.source)}</p>`:''}${(t.uploads||[]).map(id=>`<a href="${endpoint('/upload/')}${encodeURIComponent(id)}" target="_blank" rel="noopener">查看课表原件</a>`).join(' ')}${t.import_id?`<button data-timetable-edit="${esc(t.import_id)}">更正课表</button>`:''}${t.attachment?`<a href="${endpoint('/attachment/')}${encodeURIComponent(t.attachment)}" target="_blank" rel="noopener">查看课表原件 ↗</a>`:''}<p class="small muted">按已提供节次展示，未填写的钟点和单双周仍待核对。</p></details>`}
-function agendaDueLabel(m){return m?.due_kind==='event'?'活动日期':m?.due_kind==='handback'?'交回':m?.due_kind==='inspection'?'检查':m?.due_kind==='arranged'?'安排日':'截止'}
+function agendaDueLabel(m){return m?.due_kind==='event'?'活动日期':m?.due_kind==='handback'?'交回':m?.due_kind==='inspection'?'检查':m?.due_kind==='arranged'?'安排日':m?.due_kind==='bring'?'带来':'截止'}
 // A family entry has no school publication to check, so only a known date is shown; school items keep "待核对".
 // noDeadline: the item's saved date words are the stored contract for "none given" (无明确截止), shown on its own line, so there is
 // no teacher day left to check. Any other missing day (unread, ambiguous, an old cache without those words) keeps 截止待核对.
@@ -440,7 +440,7 @@ function groveBadges(r){
  const text=[...(r?.lines||[]),r?.complete_words||'',...(r?.facts||[]).map(f=>[f.label,f.value].filter(Boolean).join(' '))].join('\n');
  const out=[],add=(kind,label)=>{if(label&&!out.some(b=>b.kind===kind&&b.label===label))out.push({kind,label})};
  if(/家长签字|需签名|请签名/.test(text))add('sign','需签字');
- const hand=/周五交给|周五交回|周五前交|周五交/.test(text)?'周五交':/明天(?:带去|带到|带来|带)/.test(text)?'明天带':/明早(?:交|带去|带到|带来|带)/.test(text)?'明天交':/后天(?:交|带)/.test(text)?'后天交':'';
+ const hand=/周五交给|周五交回|周五前交|周五交/.test(text)?'周五交':/明天(?:带去|带到|带来|带)/.test(text)?'明天带':/明早(?:带去|带到|带来|带)/.test(text)?'明天带':/明早交/.test(text)?'明天交':/后天(?:交|带)/.test(text)?'后天交':'';
  if(hand)add('bring',hand);
  if(groveWork(r)?.kind==='dictation')add('due','课堂听写');  // 带《单词听写本》 is carrying a notebook, not a dictation
  else if(/明早交/.test(text))add('due','明天交');  // 明早我抽听/明早抽听 is the teacher's own check, never the child's 交回
@@ -454,7 +454,7 @@ function groveBadges(r){
 }
 // 行内日期事实：相对词、≤6 字；今天到期的截止不当灰色 chip 挂（状态点已说“今天做”），绝对日期只在详情页。
 function groveRowFactWords(f,today){
- if(f.state==='next_morning')return '明天交';
+ if(f.state==='next_morning')return f.kind==='bring'?'明天'+f.label:'明天交';  // 带来 keeps its own role word
  if(f.state==='overdue'){const n=groveDayDiff(f.value,today);return n!==null&&n<0?`已过期 ${-n} 天`:'已过期'}
  if(!f.known)return `${f.label} 日期未写明`;
  const rel=groveRelativeDay(f.value,today);
@@ -468,7 +468,10 @@ function groveRowFactWords(f,today){
 }
 function groveStatusHTML(r){
  const when=r?.when||'today';
- if((r?.facts||[]).some(f=>f.state==='next_morning'))return '<span class="grove-status is-due"><i></i>明天交</span>';
+ // Open work whose own completion day is over reads overdue first, even with a later handback; 带来 keeps its own role word.
+ if(when==='overdue')return '<span class="grove-status is-overdue"><i></i>已逾期</span>';
+ const nm=(r?.facts||[]).find(f=>f.state==='next_morning');
+ if(nm)return `<span class="grove-status is-due"><i></i>${esc(nm.kind==='bring'?'明天'+nm.label:'明天交')}</span>`;
  if(when==='today')return '<span class="grove-status is-today"><i></i>今天做</span>';
  if(when==='unknown')return '<span class="grove-status is-undated"><i></i>未定</span>';
  if(when==='overdue')return '<span class="grove-status is-overdue"><i></i>已逾期</span>';

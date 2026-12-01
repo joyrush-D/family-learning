@@ -773,9 +773,11 @@ class PendingTierTests(unittest.TestCase):
         return snapshot, family_agenda.day_view(snapshot['inbox'], [], [], {'id': 'child-id', 'name': '小禾'},
                                                 '2026-11-04', '2026-11-04', 'wrong')
 
-    def test_only_confirm_pending_rows_reach_the_day_list(self):
+    def test_only_confirm_pending_rows_reach_the_day_list_and_holds_stay_material(self):
         snapshot, view = self._view()
-        self.assertEqual([row['id'] for row in snapshot['inbox']], ['confirm'])
+        # a53 serializes the unread hold for transport as day material only: never an action row or an open/today count.
+        self.assertEqual([row['id'] for row in snapshot['inbox']], ['confirm', 'hold'])
+        self.assertNotIn('hold', [row['id'] for group in view['groups'] for row in group['items']])
         self.assertEqual([[row['id'] for row in group['items']] for group in view['groups']], [['confirm']])
         self.assertEqual(view['counts']['open'], 1)
         self.assertEqual(view['counts']['today'], 1)
