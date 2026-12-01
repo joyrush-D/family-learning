@@ -4025,6 +4025,11 @@ def apply_school_same(app, store, ident, expected):
         if brief.get('change')!='same' or brief.get('state')!='ready' or brief.get('policy')!=SCHOOL_TASK_POLICY or not brief.get('target_basis'):
             raise AgentError('同一事项关系尚不能核对，提醒原文保留待整理',409)
         if not _school_active(store,c,row): raise AgentError('Agent或原消息来源已停用，提醒未自动关联',409,'school_source_paused')
+        # A cached ready same brief is no authority: the shared projection's full proof (receiver, signer, actor, action, range,
+        # standard, polarity, older history), on this same transaction's connection, decides before anything is written.
+        verdict=_school_same_proof(app,c,ident)
+        if verdict not in ('history','same'):
+            raise AgentError('这条提醒含原事项没有的要求或无法证明相同，保留待核对；原事项和提醒原文都保留。',409,'school_same_unproven')
         _check_school_page(store,c,row,accepting=True)
         original,_=_school_material(store,c,row);checked=copy.deepcopy(brief)
         targets=school_targets(app,store,row['child_id'],connection=c,evidence=[e.get('text','') for e in original])
@@ -4042,10 +4047,13 @@ def apply_school_same(app, store, ident, expected):
         if problem: raise AgentError(problem,409)
         task=c.execute('SELECT * FROM manual_tasks WHERE id=?',(current['id'],)).fetchone()
         added=[e for e in json.loads(row['evidence']) if e['ref']+'\n' not in task['source']+'\n']
-        if added: c.execute('UPDATE manual_tasks SET source=? WHERE id=?',(task['source']+'\n\n'+'\n\n'.join(e['ref']+'\n'+e['text'] for e in added),task['id']))
+        if added and verdict=='history':  # an older reminder: a readable source note, never a cited message line of the task
+            notes=[n for n in (_school_fold_note((e['ref'],e['text'],'earlier',str(e.get('time') or ''))) for e in added) if n not in task['source']]
+            if notes: c.execute('UPDATE manual_tasks SET source=? WHERE id=?',(task['source']+'\n\n'+'\n'.join(notes),task['id']))
+        elif added: c.execute('UPDATE manual_tasks SET source=? WHERE id=?',(task['source']+'\n\n'+'\n\n'.join(e['ref']+'\n'+e['text'] for e in added),task['id']))
         # The reminder row keeps its own channel, publisher, time and original; the canonical item and its scope are untouched.
         plan.update(school_duplicate_of=brief['target_basis']['canonical_id'],
-                    school_same_receipt=dict(task_id=task['id'],target_basis=brief['target_basis'],input_basis=brief['input_basis']))
+                    school_same_receipt=dict(task_id=task['id'],target_basis=brief['target_basis'],input_basis=brief['input_basis'],proof=verdict))
         for key in ('school_learning','school_goal_id'): plan.pop(key,None)
         c.execute("UPDATE agent_items SET state='accepted',task_id=?,plan=?,updated=? WHERE id=?",(task['id'],_json(plan),_now().isoformat(),row['id']))
         return dict(ok=True,state='accepted',task_id=task['id'],deduplicated=True,replayed=False)
