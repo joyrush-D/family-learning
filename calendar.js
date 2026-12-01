@@ -22,7 +22,7 @@ function calendarEventHTML(e){
 if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('keydown',e=>{
  if(e.key!=='Escape')return;
  const root=document.querySelector('.grove3');if(!root||!root.classList.contains('is-detail'))return;
- e.preventDefault();groveCloseDetail();if(history.state?.grove)history.back();
+ e.preventDefault();groveOpenCancel();groveCloseDetail();if(history.state?.grove)history.back();
 });
 document.addEventListener('click',e=>{const b=e.target?.closest?.('[data-review-task]');if(b&&typeof openTaskFocus==='function')openTaskFocus(b.dataset.reviewTask);
  const o=e.target?.closest?.('[data-review-open]');if(o){recordTopicPending={id:Number(o.dataset.reviewOpen),child:o.dataset.reviewChild};revealRecordTopic()}});
@@ -881,6 +881,7 @@ function groveDetailHTML(r){
 }
 
 function groveSelect(id,user){
+ if(user)groveOpenCancel();  // the parent's own newer selection: a pending upcoming open (groveOpenOn) is no longer theirs
  const changed=id!==groveSelected;
  groveSelected=id;groveScope=groveScopeOf(groveView(),id);groveDetailOpen=true;
  if(user&&changed&&!history.state?.grove)history.pushState({grove:id},'',location.pathname+location.search);
@@ -893,7 +894,7 @@ async function groveOpenOn(id,day){
  const child=currentChild()?.id,from=groveDay,want={child,id,day};groveOpenWant=want;groveOpenNote=null;
  const key=child+'/'+day,has=()=>{const v=day===data.today?groveToday():groveDays.get(key);return Array.isArray(v?.groups)&&groveRows(v).some(r=>r.id===id)};
  if(!has()&&day!==data.today)await groveLoadDay(day,true);  // a cached day without this ID is read again: 再点 is a real retry
- if(groveOpenWant!==want||currentChild()?.id!==child||groveDay!==from)return;
+ if(groveOpenWant!==want||page!=='home'||currentChild()?.id!==child||groveDay!==from)return;
  groveOpenWant=null;
  if(!has()){
   groveOpenNote={child,from,id,day,text:(day===data.today?'':groveDays.get(key)?.error)||'那天的清单里没有读到这件事；当前清单未更改，可以再点一次。'};
@@ -901,6 +902,9 @@ async function groveOpenOn(id,day){
  }
  groveDay=day===data.today?'':day;groveSelected='';groveScope='open';groveDetailOpen=false;groveLearningFocus=null;render();groveSelect(id,true);
 }
+// 待打开的明后天原事项只属于发起它的那一下：家长之后的任何点击（选别的事项、关闭详情、换集合/列表/日历/错题本、离开首页）、Esc、
+// 浏览器后退或另一次真正的选择都让它作废，迟到的回执不换天也不打开；再点那张卡才是新的一次。重绘和读取完成从不调用它。
+function groveOpenCancel(){groveOpenWant=null}
 // Build 318：点卡片只打开浮层，列表 DOM/尺寸/滚动位置一律不动（用户抱怨“形变”的根因）。
 function groveShowDetail(){
  const root=document.querySelector('.grove3');if(!root)return;
@@ -925,6 +929,7 @@ function groveSyncSelection(){
  for(const row of document.querySelectorAll('.grove3 .grove-row')){const on=row.dataset.subjectItem===groveSelected;row.classList.toggle('is-selected',on);const b=row.querySelector('[data-grove-open]');if(b)b.setAttribute('aria-pressed',String(on))}
 }
 document.addEventListener('click',e=>{
+ groveOpenCancel();  // every newer click supersedes a pending upcoming open; clicking such a card below starts its own again
  const closeDetail=e.target.closest('[data-grove-detail-close]');if(closeDetail){groveCloseDetail();if(history.state?.grove)history.back();return}
  const open=e.target.closest('[data-grove-open]');if(open){const on=open.dataset.groveOpenDay||'';if(on&&on!==(groveDay||data.today)){groveOpenOn(open.dataset.groveOpen,on);return}groveSelect(open.dataset.groveOpen,true);return}
  // Switching the part only shows another list: no re-render, so the selected row's detail and any unsaved input there stay.
@@ -939,7 +944,7 @@ document.addEventListener('click',e=>{
  if(e.target.closest('[data-grove-back]')){groveCloseDetail();if(history.state?.grove)history.back();return}
  const retry=e.target.closest('[data-grove-materials-retry]');if(retry)groveLoadMaterials(retry.dataset.groveMaterialsRetry,true);
 });
-window.addEventListener('popstate',()=>{if(groveDetailOpen&&!history.state?.grove)groveCloseDetail()});
+window.addEventListener('popstate',()=>{groveOpenCancel();if(groveDetailOpen&&!history.state?.grove)groveCloseDetail()});
 function todayTasksHTML(){
  const r=data.today_calendar;if(!Array.isArray(r?.inbox))return taskInboxHTML();
  if(!groveToday())return todayTasksLegacyHTML();  // 旧后台或投影失败：保持原回退
