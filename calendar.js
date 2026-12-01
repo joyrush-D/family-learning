@@ -441,7 +441,7 @@ function groveBadges(r){
  const hand=/周五交给|周五交回|周五前交|周五交/.test(text)?'周五交':/明天(?:带去|带到|带来|带)/.test(text)?'明天带':/明早(?:交|带去|带到|带来|带)/.test(text)?'明天交':/后天(?:交|带)/.test(text)?'后天交':'';
  if(hand)add('bring',hand);
  if(groveWork(r)?.kind==='dictation')add('due','课堂听写');  // 带《单词听写本》 is carrying a notebook, not a dictation
- else if(/明早交|明早我抽听|明早抽听/.test(text))add('due','明天交');
+ else if(/明早交/.test(text))add('due','明天交');  // 明早我抽听/明早抽听 is the teacher's own check, never the child's 交回
  if(/不(?:用|需要|需)录音|无需录音/.test(text))add('quiet','不用录音');
  if(/不用抄写/.test(text))add('quiet','不用抄写');
  if(/不(?:用|需要)上传/.test(text))add('quiet','不用上传');
