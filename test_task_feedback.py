@@ -268,8 +268,16 @@ for version,expected in [((3,54,0),True),((3,52,0),True),((3,51,3),True),((3,51,
     assert app.family_llm.wal_safe_sqlite(version) is expected,(version,expected)
 
 def settle(before):
-    for thread in set(threading.enumerate())-before:
-        if thread is not threading.current_thread() and thread.name!='synthetic-server': thread.join(10)
+    # Cleanup only, bounded: threading lists a thread while it is still being started (no ident yet) and join() then raises,
+    # so such a thread is waited for, never joined early nor counted as finished.
+    deadline=time.monotonic()+20
+    while True:
+        pending=[t for t in set(threading.enumerate())-before if t is not threading.current_thread() and t.name!='synthetic-server']
+        if not pending: return
+        assert time.monotonic()<deadline,('background threads still running',[t.name for t in pending])
+        for thread in pending:
+            try: thread.join(max(0.01,deadline-time.monotonic()))
+            except RuntimeError: time.sleep(0.01)
 
 with tempfile.TemporaryDirectory(prefix='synthetic-task-feedback-wal-') as folder:
     root=Path(folder).resolve(); data=root/'private'; data.mkdir(); started=set(threading.enumerate())
@@ -336,12 +344,15 @@ with tempfile.TemporaryDirectory(prefix='synthetic-task-feedback-wal-') as folde
                 handle=app.family_llm._ledger_start(data,'synthetic-task','synthetic-model','synthetic-protocol')
                 app.family_llm._ledger_finish(handle,'synthetic-done',1,(0,0,0))
             assert handle and seen==[(False,'wal',2),(False,'wal',2)],seen
-            # The same path given another database file (a restored copy, new inode) still enters WAL and keeps its rows.
+            # The same path given another database file (a restored copy, new inode) still enters WAL and keeps its rows. As in a
+            # stopped-writer swap, SQLite itself first returns the live file to DELETE: it removes its own -wal (this build keeps
+            # an emptied persistent -wal while in WAL), so no WAL frame can meet the new file; no sidecar is deleted by hand.
             replacement=data/'synthetic-replacement.sqlite3'
             with closing(sqlite3.connect(app.DB)) as source, closing(sqlite3.connect(replacement)) as target:
                 source.backup(target); target.execute('PRAGMA journal_mode=DELETE')
+            with closing(sqlite3.connect(app.DB)) as alone: assert alone.execute('PRAGMA journal_mode=DELETE').fetchone()[0]=='delete'
             before=raw_dump(); inode=os.stat(app.DB).st_ino
-            assert not os.path.exists(str(app.DB)+'-wal'),'the file is swapped only with every connection closed'
+            assert not os.path.exists(str(app.DB)+'-wal'),'SQLite removes its own WAL when it leaves WAL alone'
             os.replace(replacement,app.DB); assert os.stat(app.DB).st_ino!=inode and journal()=='delete'
             app.connect().close(); assert journal()=='wal' and raw_dump()==before
             held=threading.Event(); release=threading.Event(); outcome=[]; real_tasks=app.tasks
