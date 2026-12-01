@@ -311,7 +311,7 @@ def _journal(c):
 def connect():
     c = sqlite3.connect(DB, factory=_CachedConnection)
     c.row_factory = sqlite3.Row
-    try: _journal(c)
+    try: _journal(c); c.execute('PRAGMA synchronous=FULL')  # a build's WAL default (NORMAL here) must not lower durability
     except BaseException: c.close(); raise
     c.execute("CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY, child TEXT, day TEXT, category TEXT, subject TEXT, title TEXT, note TEXT, source TEXT, score REAL, total REAL, created TEXT, attachments TEXT NOT NULL DEFAULT '[]', related_record_id INTEGER, followup_kind TEXT NOT NULL DEFAULT '')")
     for name, declaration in [('attachments', "TEXT NOT NULL DEFAULT '[]'"), ('related_record_id', 'INTEGER'), ('followup_kind', "TEXT NOT NULL DEFAULT ''"), ('assistance', "TEXT NOT NULL DEFAULT ''"), ('practice_relation', "TEXT NOT NULL DEFAULT ''"), ('comparison_note', "TEXT NOT NULL DEFAULT ''"), ('care_choice', "TEXT NOT NULL DEFAULT ''"), ('care_review_on', "TEXT NOT NULL DEFAULT ''"), ('request_key', "TEXT NOT NULL DEFAULT ''"), ('request_hash', "TEXT NOT NULL DEFAULT ''"), ('transcript', "TEXT NOT NULL DEFAULT ''"), ('transcript_state', "TEXT NOT NULL DEFAULT ''"), ('linked_task_id', "TEXT NOT NULL DEFAULT ''"), ('linked_task_at', "TEXT NOT NULL DEFAULT ''")]:
