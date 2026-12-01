@@ -187,6 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var loginWeb: WKWebView?
     var loginBaseline = ""        // 打开登录窗口时已有的登录 cookie；换成新的才算登录完成
     var loginGeneration = 0       // 每个登录窗口自己的一次打开；关掉或换新后，迟到的 cookie 读取不再动它
+    var testCookieDelay = 0.0     // 仅 smoke（TestTargets.enabled）：下一次打开登录前一次性的慢读秒数（上限 8），用完即清零
+    var testLateIgnored = 0       // 仅 smoke：已被忽略的迟到 cookie 读取次数，供验收确认旧回包真的到达且被拒
     var observingCookies = false
     // 主界面是原生工作台；网页只在家长打开“网页版工具”、原件或照片检查时载入。测试默认沿用原网页验收，声明 native 才验原生工作台。
     var surface = smoke ? (environment["FAMILY_DESKTOP_TEST_SURFACE"] == "native" ? "native" : "web") : "native" { didSet { updateBackBar(); updateMinWidth() } }
@@ -1170,10 +1172,12 @@ extension AppDelegate {
         loginWindow = w; loginWeb = login
         Task { @MainActor in
             loginTrace("cookies_await_start", ["generation": generation])
+            if TestTargets.enabled, testCookieDelay > 0 { let pause = testCookieDelay; testCookieDelay = 0; await sleep(pause) }  // 仅 smoke：一次、有上限、让出主线程的慢读
             let baseline = WorkspaceClient.session(await configuration.websiteDataStore.httpCookieStore.allCookies(), for: policy.origin)?.value ?? ""
             loginTrace("cookies_await_end", ["generation": generation])
             // 迟到的读取只属于它自己那一次：窗口已关、已换新或已被接管，就不设基线、不载入、不动新窗口。
             guard generation == loginGeneration, loginWindow === w, loginWeb === login else {
+                if TestTargets.enabled { testLateIgnored += 1 }
                 loginTrace("cookies_late_ignored", ["generation": generation, "current": loginGeneration]); return
             }
             loginBaseline = baseline
@@ -1788,10 +1792,36 @@ extension AppDelegate {
                 guard surface == want else { return false }
                 guard want == "web" else { return true }
                 guard let web = webView, !web.isHidden, !web.isLoading else { return false }
-                return task.isEmpty || (web.url?.fragment ?? "").contains("task=" + task)
+                guard !task.isEmpty else { return true }
+                // 同一事项：解析 #task=… 的完整参数并解码后逐字相等，不按前缀包含（AGENT-1 不能匹配 AGENT-12）。
+                let fragment = web.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedFragment } ?? ""
+                let own = fragment.split(separator: "&").compactMap { pair -> String? in
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    return kv.count == 2 && kv[0] == "task" ? String(kv[1]).removingPercentEncoding : nil
+                }.first
+                return own == task
             }
             while !ready(), Date().timeIntervalSince(begin) < limit { await sleep(0.1) }
             return ["ok": ready(), "surface": surface, "web_visible": webView?.isHidden == false, "web_url": webView?.url?.absoluteString ?? "", "waited": Date().timeIntervalSince(begin)]
+        case "login_cookie_delay":
+            // 仅 --smoke-test：下一次打开登录时，读原有登录 cookie 之前一次性、有上限（≤8 秒）地让出等待，真实走“关闭准备中的窗口、重开、旧读取迟到”。
+            testCookieDelay = min(max((step["seconds"] as? NSNumber)?.doubleValue ?? 0, 0), 8)
+            return ["ok": testCookieDelay > 0, "seconds": testCookieDelay]
+        case "close_login":
+            // 与登录窗口自己的关闭按钮同一路径（performClose → windowWillClose），不直接清空字段。
+            guard let w = loginWindow else { return ["ok": false, "error": "no login window"] }
+            let closing = loginGeneration
+            w.performClose(nil); await sleep(0.6)
+            return ["ok": !w.isVisible && loginWindow == nil, "closed_generation": closing, "login_generation": loginGeneration, "windows": NSApp.windows.filter(\.isVisible).count]
+        case "wait_state":
+            // 仅 --smoke-test：有上限地让出等待，直到可见窗口数、是否有登录窗口、已忽略的迟到读取次数达到声明值；超时如实失败。
+            let wantWindows = (step["windows"] as? NSNumber)?.intValue, wantLogin = (step["login_window"] as? NSNumber)?.boolValue
+            let wantLate = (step["late_ignored"] as? NSNumber)?.intValue ?? 0, limit = (step["timeout"] as? NSNumber)?.doubleValue ?? 10
+            let begin = Date()
+            func visible() -> Int { NSApp.windows.filter(\.isVisible).count }
+            func met() -> Bool { (wantWindows.map { visible() == $0 } ?? true) && (wantLogin.map { (loginWindow != nil) == $0 } ?? true) && testLateIgnored >= wantLate }
+            while !met(), Date().timeIntervalSince(begin) < limit { await sleep(0.1) }
+            return ["ok": met(), "windows": visible(), "login_window": loginWindow != nil, "login_generation": loginGeneration, "late_ignored": testLateIgnored, "waited": Date().timeIntervalSince(begin)]
         case "fixture_get":
             // 只给虚构后台的测试控制地址（/__fixture/…），不带任何 cookie。
             guard let path = step["path"] as? String, path.hasPrefix("/__fixture/"), let origin = config.policy?.origin else { return ["ok": false] }

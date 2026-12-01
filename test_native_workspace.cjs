@@ -75,7 +75,7 @@ function loginProxy(appPort,user,password){
   const fits=row=>row.lines.map((l,i)=>[l,i]).filter(([l])=>String(l||'').trim()).map(([l,i])=>({name:'standard fits #'+(i+1),until:'detail-fit-'+row.id+'-'+i,contains:'fits',timeout:8}));
   const steps=[
    // Initial login from the workbench: the service's own login page in a login window; the window closes and the list reloads.
-   {name:'login needed',until:'login-needed',timeout:20},{name:'login open',click:'login-open'},{name:'web login',native:'web_login'},
+   {name:'login needed',until:'login-needed',timeout:20},{name:'login open',click:'login-open',click_count:2},{name:'login one window',native:'wait_state',windows:2,login_window:true,timeout:10},{name:'web login',native:'web_login'},{name:'login closed',native:'wait_state',windows:1,login_window:false,timeout:20},
    {name:'list',until:'list-summary',contains:'共',timeout:20},{name:'upcoming',until:'upcoming',contains:'即将/待补：'},{name:'login state',native:'state'},
    {name:'pick child',key:String(childIndex+1),modifiers:['command']},
    // Full width, nothing chosen: the list is one-glance cards; the chosen item's whole standard is laid out in the detail.
@@ -100,8 +100,8 @@ function loginProxy(appPort,user,password){
    // The session expires on the server while a draft is open: the open sheet offers the login itself; the same draft and request are retried by hand.
    {name:'feedback 3',click:'feedback-new'},{name:'focus 3',click:'feedback-note'},{name:'type 3',type:NOTE3,into:'feedback-note'},
    {name:'expire',native:'fixture_get',path:'/__fixture/expire'},{name:'save 3',click:'sheet-save'},
-   {name:'relogin asked',until:'sheet-login'},{name:'expired state',native:'state'},{name:'relogin',click:'sheet-login'},{name:'web relogin',native:'web_login'},
-   {name:'relogged',until:'sheet-status',contains:'已重新登录',timeout:15},{name:'relogged state',native:'state'},
+   {name:'relogin asked',until:'sheet-login'},{name:'expired state',native:'state'},{name:'slow cookie read once',native:'login_cookie_delay',seconds:4},{name:'relogin',click:'sheet-login'},{name:'preparing window',native:'wait_state',windows:2,login_window:true,timeout:5},{name:'close preparing login',native:'close_login'},{name:'reopen while old read pending',click:'sheet-login'},{name:'old read ignored',native:'wait_state',windows:2,login_window:true,late_ignored:1,timeout:20},{name:'web relogin',native:'web_login'},
+   {name:'relogged',until:'sheet-status',contains:'已重新登录',timeout:15},{name:'relogged state',native:'state'},{name:'relogin closed',native:'wait_state',windows:1,login_window:false,timeout:20},
    {name:'retry 3',click:'sheet-save'},{name:'saved 3',find_text:NOTE3,timeout:15},
    {name:'wrong open',click_prefix:'wrong-new-'},{name:'wrong label',click:'wrong-label'},{name:'type wrong',type:WRONG},
    {name:'save wrong',click:'sheet-save'},{name:'wrong saved',find_text:WRONG,timeout:15},
@@ -124,7 +124,8 @@ function loginProxy(appPort,user,password){
    {name:'narrow',width:900,native:'snapshot'},
    // At 900 the chosen item is a detail page over the kept list: 返回清单 brings back the same list before choosing again.
    {name:'back to list',click:'detail-back'},{name:'list kept',until:'row-'+item.id},{name:'900 pick',click:'row-'+item.id},...fits(item),{name:'back state',native:'state'},
-   {name:'web tools for the same task',click:'row-'+item.id},{name:'check entry',click:'check-web'},{name:'web surface ready',native:'wait_surface',surface:'web',task:item.id,timeout:15},{name:'web state',native:'state'}];
+   {name:'web tools for the same task',click:'row-'+item.id},{name:'check entry',click:'check-web'},{name:'web surface ready',native:'wait_surface',surface:'web',task:item.id,timeout:15},{name:'web state',native:'state'},
+   {name:'web back',click:'web-back'},{name:'native back',native:'wait_surface',surface:'native',timeout:10},{name:'web back state',native:'state'}];
   const stepsFile=path.join(out,'native-steps.json');fs.writeFileSync(stepsFile,JSON.stringify(steps));
   const shots=path.join(out,'shots');fs.mkdirSync(shots,{recursive:true});
   const support=fs.mkdtempSync(path.join(os.tmpdir(),'grove-native-support-'));
@@ -189,6 +190,21 @@ assert.ok(!/以后交|明早/.test(r['list'].text),'no invented handback or morn
   assert.equal(r['other state'].child,other.child_id);assert.notEqual(r['next state'].day,r['today state'].day);assert.equal(r['today state'].day,first.today);
   assert.equal(r['web surface ready'].ok,true,"the same task's web page actually shows within the bound: "+JSON.stringify(r['web surface ready']));
   assert.equal(r['web state'].web_visible,true,'the existing check entry opens the same task in the web tools');
+  // [1] one real double click on the login button: one login window while it is open (main + login), main only after the one real submit.
+  assert.equal(r['login open'].click_count,2);assert.equal(r['login one window'].ok,true,JSON.stringify(r['login one window']));assert.equal(r['login one window'].windows,2);
+  assert.equal(r['login closed'].ok,true,JSON.stringify(r['login closed']));assert.equal(r['login closed'].windows,1);
+  // [2] the preparing login window closed by its own close path, reopened by the real button while its slow read is pending:
+  // the old read really arrives and is ignored, the closed window never comes back, one new window; then one real submit.
+  assert.equal(r['slow cookie read once'].ok,true);assert.equal(r['preparing window'].ok,true,JSON.stringify(r['preparing window']));
+  assert.equal(r['close preparing login'].ok,true,JSON.stringify(r['close preparing login']));
+  assert.equal(r['old read ignored'].ok,true,JSON.stringify(r['old read ignored']));assert.equal(r['old read ignored'].windows,2);
+  assert.ok(r['old read ignored'].late_ignored>=1);assert.ok(r['old read ignored'].login_generation>r['close preparing login'].closed_generation);
+  assert.equal(r['relogin closed'].ok,true,JSON.stringify(r['relogin closed']));assert.equal(r['relogin closed'].windows,1);
+  // [4] after the web state above was captured, the real web-back button returns to the same child, day and task, frame unchanged.
+  assert.equal(r['native back'].ok,true,JSON.stringify(r['native back']));assert.equal(r['web back state'].surface,'native');
+  assert.equal(r['web back state'].child,r['web state'].child);assert.equal(r['web back state'].day,r['web state'].day);
+  assert.equal(r['web back state'].selection,r['web state'].selection);assert.equal(r['web back state'].selection,item.id);
+  assert.deepEqual(r['web back state'].window_frame,r['web state'].window_frame);
   assert.equal(final.isolation.support_is_default,false);
   // The server's own rows: one record per request, wrong note and correction on the same task, oral addition signed, other child untouched.
   const after=await day(mine.child_id),row=after.groups.flatMap(g=>g.items).concat(after.closed.flatMap(g=>g.items)).find(i=>i.id===item.id);
