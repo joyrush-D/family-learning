@@ -1054,6 +1054,16 @@ def _school_reference_title(quote):
     return '参考资料：'+(line[:60]+'…' if len(line)>60 else line) if line else '参考资料'
 
 
+def own_message_refs(config, child_id, refs):
+    """The message refs read from this child's own configured sources only. A source id is read whole with the
+    message-ref convention ref[8:].rsplit(':',1)[0] (qq:10002 stays qq:10002); a ref of an unknown or another
+    child's source is never named."""
+    own = {str(s['id']) for s in ((config or {}).get('sources') or []) if isinstance(s, dict) and s.get('id')
+           and str(s.get('child_id') or '') == str(child_id or '')}
+    return [ref for ref in refs if isinstance(ref, str) and ref.startswith('message:') and ref.count(':') >= 2
+            and ref[8:].rsplit(':', 1)[0] in own]
+
+
 def school_tier(row, plan):
     """Plan §4: the one bucket a pending school card belongs to, first match wins. A `todo` is auto-added, a
     `confirm` must be checked against its original, a `hold` waits for an unread original, a `ref` is material.
@@ -2200,11 +2210,11 @@ class Store:
             material_gaps = {}
             for r in items:
                 if shown(r) or r['state'] != 'pending' or r['kind'] != 'school' or school_tier(r, r['plan']) != 'hold': continue
-                refs = [str(e.get('ref') or '') for e in r['evidence'] if isinstance(e, dict) and str(e.get('ref') or '').startswith('message:')]
+                refs = own_message_refs(config, r['child_id'], [str(e.get('ref') or '') for e in r['evidence'] if isinstance(e, dict)])
                 brief = r['plan'].get('school_task') or {}
                 material_gaps.setdefault(r['child_id'], []).append(dict(
                     id=r['id'], title=r['title'], due=r['due'], created=r['created'], refs=refs[:6], ref_count=len(refs),
-                    source_ids=sorted({ref.split(':')[1] for ref in refs if ref.count(':') >= 2}),
+                    source_ids=sorted({ref[8:].rsplit(':', 1)[0] for ref in refs}),
                     known=str(brief.get('goal') or '')[:400], reason=str(brief.get('reason') or '')[:200]))
             items = [r for r in items if shown(r)]
             expired = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='expired' ORDER BY updated DESC,id LIMIT 50")]

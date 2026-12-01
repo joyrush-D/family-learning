@@ -1499,14 +1499,16 @@ def snapshot(app,start,end):
                 touched=bool(u.get('status') or (task.get('focus') or {}).get('version'))))
         if 'agent_items' in tables:
             store=family_agent.Store(app.connect,app.profiles,app.DATA,initialize=False);cited_by=_cited_by(c)
+            try: agent_config=store._config()  # configured sources: an unread hold names only its own child's source refs
+            except Exception: agent_config={}
             for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND state='pending' ORDER BY created DESC,id DESC"):
                 plan=json.loads(row['plan']);brief=plan.get('school_task',{})
                 keep=bool((plan or {}).get('school_keep'));tier=_school_tier(row,plan) if row['child_id'] in ids else ''
                 # A real unread placeholder (hold) still waits for its original: whatever partial title, goal or purpose its
                 # brief already holds, it is this child's school material to read, never work. It joins the school inbox list
                 # only after affair grouping and the agenda (never merged, versioned or dated as work); day_view names it (same child, refs, originals; no task,
-                # version or day count). A kept row, a reference and every pending action keep their existing path.
-                unread=tier=='hold' and not keep
+                # version or day count), kept or not. A reference and every other pending action keep their existing path.
+                unread=tier=='hold'  # a parent's keep only stops expiry; it never makes an unread hold read or an action
                 if row['child_id'] not in ids or (tier not in ('todo','confirm') and not keep and not unread):continue
                 refs=[e['ref'] for e in json.loads(row['evidence'])]
                 purpose=brief.get('purpose')
@@ -1533,7 +1535,7 @@ def snapshot(app,start,end):
                 if unread:relation=link=None
                 (unread_holds if unread else items).append(dict(id=row['id'],task_id='',kind='school',child_ids=[row['child_id']],title=row['title'],
                     agenda=m,status='待核对',closed=False,closed_on='',body=row['body'],**({'relation':relation} if relation else {}),
-                    **({'school_material':True} if material else {}),**({'school_unread':True,'refs':refs[:6]} if unread else {}),
+                    **({'school_material':True} if material else {}),**({'school_unread':True,'refs':family_agent.own_message_refs(agent_config,row['child_id'],refs)[:6],'reason':str(brief.get('reason') or '')[:200],'known':str(brief.get('goal') or '')[:400]} if unread else {}),
                     **({'pending_link':link} if link else {})))
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store)
@@ -2462,7 +2464,7 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
     # School material with no read action (unknown purpose or no read goal) is not this day's work and no item count: it
     # keeps its original message, attachments and organize state in the school inbox, and the day names it once per subject.
     material = [r for r in rows if r.get('material')]
-    unread_refs = {x['id']: x.get('refs') or [] for x in mine if x.get('school_unread')}
+    unread_info = {x['id']: dict(unread=True, refs=x.get('refs') or [], reason=x.get('reason') or '', known=x.get('known') or '') for x in mine if x.get('school_unread')}
     rows = [r for r in rows if not r.get('material')]
     # A later lesson-day item (bring, in-class check, event) or a later item still waiting for its scope (待核对) the family
     # has not touched is not this day's work: it is listed in full on its own day and only named in one short 即将/待补 line
@@ -2489,7 +2491,7 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
                 wrong=[dict(subject=key, items=list(items)) for key, items in subject_filed([wrong_row(r) for r in wrong], lambda r: SUBJECT_GENERAL if str(r.get('subject') or '').strip() == '综合' else str(r.get('subject') or '').strip())],
                 upcoming=sorted(later, key=lambda u: (u['day'], u['subject'])),
                 undated=[dict(subject=key, items=list(items)) for key, items in subject_filed(undated, lambda r: r['subject'])],
-                materials=[dict(subject=key, items=[dict(id=r['id'], title=r['title'], published_at=r['published_at'], **({'unread': True, 'refs': unread_refs[r['id']]} if r['id'] in unread_refs else {})) for r in items])
+                materials=[dict(subject=key, items=[dict(id=r['id'], title=r['title'], published_at=r['published_at'], **unread_info.get(r['id'], {})) for r in items])
                            for key, items in subject_filed(material, lambda r: r['subject'])],
                 counts=dict(open=len(rows), closed=len(closed_rows), upcoming=len(later), material=len(material), undated=len(undated),
                             **{role: sum(r['when'] == role for r in rows) for role in DAY_ROLES}))
