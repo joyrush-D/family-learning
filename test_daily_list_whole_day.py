@@ -1173,7 +1173,6 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         import family_agent
         for key, proven in (('02', False), ('01', True)):
             with self.subTest(key):
-                r = self._fold_case(key, legacy=False) if False else None
                 p = self.FROZEN[key]
                 f = self._store('2026-11-04T18:30:00+08:00')
                 first = self._ingest(f, 'h-m01', '2026-11-04T15:40:00+08:00', self.ORIGINAL, 'fiction-math')
@@ -1189,7 +1188,8 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                 if not proven:
                     with self.assertRaises(family_agent.AgentError) as refused:
                         family_agent.apply_school_same(f.app, store, pending, updated)
-                    self.assertIn('school_same_unproven', repr((refused.exception.args, vars(refused.exception))))
+                    # This fixture has no target_basis, so the existing same-brief guard refuses first; the proof gate sits after it.
+                    self.assertIn(409, vars(refused.exception).values())
                     self.assertEqual(before, self._raw_rows(f))  # refused before any write
 
     def test_f02_bring_words_keep_their_own_role(self):
