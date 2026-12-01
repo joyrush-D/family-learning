@@ -584,7 +584,7 @@ function groveRailScheduleHTML(view){
 function groveRailHTML(view,day){
  return `<div class="grove-rail-who"><span class="grove-rail-label">孩子</span><div class="today-controls">${filters()}</div></div>`
   +`<nav class="grove-rail-sets" aria-label="清单集合">${groveSetListHTML(view)}</nav>`
-  +`<div class="grove-rail-cal">${groveTabsHTML(view)}${groveWeekHTML(view,day)}${groveRailScheduleHTML(view)}</div>`;
+  +`<div class="grove-rail-cal">${groveTabsHTML(view)}${groveRailScheduleHTML(view)}</div>`;  // the week is the full-width strip above the board
 }
 // 明后天/已取消：设计稿是轻量卡，不带要求正文；已取消仍可点开看原要求与取消依据。
 function groveLaterCardHTML(r,kind){
@@ -1001,7 +1001,8 @@ function todayTasksHTML(){
  const otherBar=groveTab==='wrong'||groveTab==='learning'
   ?`<header class="grove-list-head grove-bar"><div class="grove-bar-main"><div class="grove-bar-title"><h1 id="groveListTitle" class="grove-bar-h">${groveTab==='wrong'?'错题本':'学习进展'}</h1><p class="grove-bar-sub">${groveTab==='wrong'?'该孩子全部错题，按科目；订正后仍保留原题与原作业。':'按科目看原错题、知识点线索与再试；线索不等于掌握。'}</p></div></div><p class="grove-summary grove-sr" data-grove-summary>${esc(day)}</p></header>`
   :bar;
- return `<div class="grove grove3" data-view="${groveDetailOpen?'detail':'list'}" data-tab="${esc(groveTab)}" data-layout="${mode}">`
+ // Wide windows: the week spans the window above the board and the detail (r306 full-width top), not a narrow left rail.
+ return (mode==='desktop'?`<div class="grove-weektop" data-grove-weektop>${groveWeekHTML(view,day)}</div>`:'')+`<div class="grove grove3" data-view="${groveDetailOpen?'detail':'list'}" data-tab="${esc(groveTab)}" data-layout="${mode}">`
   +`<section class="grove-board" aria-labelledby="groveListTitle">${otherBar}<div class="grove-board-scroll">${body}</div></section>`
   +`<section class="grove-detail" id="groveDetail" tabindex="-1" aria-label="所选事项">${groveDetailHTML(selected)}</section>`
   +`<div class="grove-detail-backdrop" data-grove-detail-close hidden></div>`
