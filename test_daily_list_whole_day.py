@@ -1169,6 +1169,29 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                 else:
                     self.assertNotIn('version', row)
 
+    def test_s_manual_same_apply_needs_the_shared_proof(self):
+        import family_agent
+        for key, proven in (('02', False), ('01', True)):
+            with self.subTest(key):
+                r = self._fold_case(key, legacy=False) if False else None
+                p = self.FROZEN[key]
+                f = self._store('2026-11-04T18:30:00+08:00')
+                first = self._ingest(f, 'h-m01', '2026-11-04T15:40:00+08:00', self.ORIGINAL, 'fiction-math')
+                fixed = self._ingest(f, 'h-m09', '2026-11-04T17:00:00+08:00', self.CORRECTION, 'fiction-math')
+                item = self._save(f, 'p19b-current', *self.CURRENT, '2026-11-06', [(first, self.ORIGINAL), (fixed, self.CORRECTION)], quote=self.ORIGINAL)
+                task_id = f.store.act(dict(id=item, action='accept'))['task_id']
+                late = self._ingest(f, 'h-m04', '2026-11-04T16:00:00+08:00', p['title_quote'], 'fiction-math')
+                pending = self._save(f, 'p19b-late', p.get('task_title') or p['title_quote'], p['task_goal'], p['due'], [(late, p['title_quote'])],
+                                     change='same', target=task_id, state='ready', submission=p.get('task_submission', ''), quote=p['title_quote'])
+                store = self._app_store(f); before = self._raw_rows(f)
+                with f.store._db() as c: updated = c.execute('SELECT updated FROM agent_items WHERE id=?', (pending,)).fetchone()[0]
+                self.assertEqual(family_agent._school_same_proof(f.app, f.app.connect(), pending), 'history' if proven else '')
+                if not proven:
+                    with self.assertRaises(family_agent.AgentError) as refused:
+                        family_agent.apply_school_same(f.app, store, pending, updated)
+                    self.assertIn('school_same_unproven', repr((refused.exception.args, vars(refused.exception))))
+                    self.assertEqual(before, self._raw_rows(f))  # refused before any write
+
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda
         meaning = lambda quote: family_agenda.date_meaning(quote, '2026-11-05', '2026-11-04')
