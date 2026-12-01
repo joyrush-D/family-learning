@@ -859,15 +859,9 @@ struct WorkspaceView: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            Group {
-                if store.mode == .calendar {
-                    // 日清单改版：日历模式走新的三档工作台（左栏/看板/详情、胶囊/两列/抽屉、单列/sheet）。
-                    DayWorkbench(store: store, width: width, height: geo.size.height)
-                } else {
-                    // 错题本与学习进展沿用原布局：全窗固定层级顶栏 + 模式周导航 + 周条 + 主体。
-                    legacyStack(width)
-                }
-            }
+            // 三种模式同一全窗结构（r306）：孩子与日期顶栏 → 模式与周导航 → 全宽本周七天 → 主体；日历不再缩进左侧窄栏。
+            // 清单与详情并排/详情页、所选项、孩子、日期与窗口位置仍由 main(width) 原样保持。
+            legacyStack(width)
         }
         .background(Palette.paper)
         .environment(\.colorScheme, .light)

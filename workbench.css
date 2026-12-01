@@ -1403,3 +1403,7 @@ body.grove-wide[data-page="home"] aside nav.grove-rail-sets button{min-height:0!
 .grove3 .grove-archived-restore{flex:0 0 auto;min-height:36px;white-space:nowrap}
 .grove3 .grove-archived-error{margin:6px 0 0;font-size:12px;color:#96591c}
 @media (max-width:899px){.grove3 .grove-archived-panel{top:auto;left:0;right:0;bottom:0;width:auto;max-width:none;height:64%;border-radius:16px 16px 0 0}}
+/* Full-width week above the whole day board on wide windows (r306 top layout); the rail keeps child, sets and schedule. */
+.grove-weektop{margin:0 0 12px;padding:10px 14px;border:1px solid var(--g-line);border-radius:14px;background:var(--g-card,#fffaf0)}
+.grove-weektop .grove-week-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+.grove-weektop .grove-day{min-width:0}
