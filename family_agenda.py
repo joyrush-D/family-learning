@@ -1561,7 +1561,7 @@ def snapshot(app,start,end,connection=None):
             # read again, read only, through the same shared proof, never trusted for being accepted.
             for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND (state='pending' OR (state='accepted' AND json_extract(plan,'$.school_same_receipt') IS NOT NULL "
                                  "AND json_extract(plan,'$.school_duplicate_of') IS NOT NULL AND json_extract(plan,'$.school_task.change')='same' "
-                                 "AND json_extract(plan,'$.school_task.target_id') LIKE 'AGENT-%')) ORDER BY created DESC,id DESC"):
+                                 "AND json_extract(plan,'$.school_task.target_id') LIKE 'AGENT-%' AND json_extract(plan,'$.school_legacy_decision') IS NULL)) ORDER BY created DESC,id DESC"):
                 plan=json.loads(row['plan']);brief=plan.get('school_task',{})
                 keep=bool((plan or {}).get('school_keep'));tier=_school_tier(row,plan) if row['child_id'] in ids else ''
                 # A real unread placeholder (hold) still waits for its original: whatever partial title, goal or purpose its
@@ -2435,6 +2435,8 @@ def _one_affair_versions(c,items,store,proved=None):
                                  **({'composed':'original_with_stated_change'} if composed else {}),
                                  change=_short_change(previous['title']+'\n'+'\n'.join(previous['lines']),rel['title']+'\n'+said,shifts) or '要求有更新')
         else:
+            if proved is not None and x.get('legacy_fold'):  # an unproven legacy auto-fold: the parent's explicit decision is due
+                proved[x['id']]=dict(task_id=task_id,refs=[str(r) for r in rel.get('refs') or []],kind='legacy_review',note='既往自动并入的后到通知含未经证明的要求，请决定。')
             task['version']=dict(state='review',pending_id=x['id'],previous=previous,notices=listed,reasons=why,
                                  note='有新通知待核对（'+'、'.join(why)+'）；原要求、日期和家庭状态保留，确认后才改。')
     return [x for x in items if x['id'] not in attached]

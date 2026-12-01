@@ -2190,7 +2190,9 @@ class Store:
             inbox = inbox_status(self.data)
         except (OSError, ValueError, TypeError, CollectError): inbox = None
         # Read before this store's own connection opens: the same shared proof the day list used, no write, no extra lock.
-        historical = _historical_notices(self.app)
+        proofs = _shared_notice_proofs(self.app)
+        historical = {k: v for k, v in proofs.items() if v.get('kind', 'history') == 'history'}
+        legacy = {k: v for k, v in proofs.items() if v.get('kind') == 'legacy_review'}
         with self._db() as c:
             runtime = c.execute('SELECT * FROM agent_runtime WHERE id=1').fetchone()
             items = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='pending' ORDER BY updated DESC,id")]
@@ -2201,6 +2203,8 @@ class Store:
                 row['goal_id'] = row['plan'].get('parent_goal_id') or row['plan'].get('school_goal_id') or (row['id'] if row['kind']=='care' and row['state']=='accepted' else '')
                 # A proven late historical reminder stays pending as recorded, but is reachable history: nothing to accept.
                 if row['state'] == 'pending' and row['id'] in historical: row['historical'] = historical[row['id']]
+                # An unproven legacy auto-fold (accepted by a fold that trusted the reply): actionable again until the parent decides.
+                if row['state'] == 'accepted' and row['id'] in legacy: row['legacy_review'] = legacy[row['id']]
             items = [r for r in items if not (r['state']=='accepted' and r['plan'].get('parent_goal_id'))]
             # Plan §4: the pending list shows what a parent can act on. hold/ref stay out of it; the archive below keeps
             # the recently expired ones so a parent can restore what was parked.
@@ -2267,7 +2271,7 @@ class Store:
                                 child_id=source['child_id'], source=source['name'], name=row['name'], mime=row['mime'],
                                 time=json.loads(row['payload'])['time']))
             failed = c.execute('SELECT COUNT(*) FROM agent_jobs WHERE done=0 AND attempts>=?', (MAX_ATTEMPTS,)).fetchone()[0]
-            pending = sum(1 for r in items if r['state'] == 'pending' and not r.get('historical'))
+            pending = sum(1 for r in items if r['state'] == 'pending' and not r.get('historical')) + sum(1 for r in items if r.get('legacy_review'))
             expired_count = c.execute("SELECT COUNT(*) FROM agent_items WHERE state='expired'").fetchone()[0]
             # The archive a parent sees is always one child's: each child's own count and newest page.
             expired_by_child = {cid: self._expired_rows(c, cid) for (cid,) in
@@ -2443,6 +2447,21 @@ class Store:
                 c.execute("UPDATE agent_items SET state='pending',plan=?,updated=? WHERE id=?", (_json(plan), _now().isoformat(), ident))
                 self._event(c, ident, 'restore', 'parent', 'expired', 'pending', '')
                 return {'ok': True, 'state': 'pending'}
+            # An unproven legacy same auto-fold: re-proven here, inside this write transaction on its own connection. Keeping the
+            # current requirement is the parent's explicit, idempotent decision (recorded once on the original row; raw receipt kept);
+            # applying the new requirement is not done silently: it is refused for a deliberate change on the task itself.
+            legacy_plan = json.loads(row['plan'] or '{}') if row['kind'] == 'school' and row['state'] == 'accepted' else {}
+            if action in ('accept', 'dismiss') and legacy_plan.get('school_same_receipt') and legacy_plan.get('school_duplicate_of'):
+                decided = legacy_plan.get('school_legacy_decision')
+                if decided:
+                    return {'ok': True, 'state': 'accepted', 'task_id': row['task_id'], 'legacy_decision': decided.get('decision'), 'replayed': True}
+                if (_shared_notice_proofs(self.app, c).get(ident) or {}).get('kind') == 'legacy_review':
+                    if action == 'accept':
+                        raise AgentError('这条后到通知含原事项没有的要求（如新的交给对象）：请在原事项里按新要求修改；原通知和记录都保留。', 409, 'school_legacy_apply_manual')
+                    legacy_plan['school_legacy_decision'] = dict(decision='keep_current', at=_now().isoformat(), task_id=row['task_id'])
+                    c.execute('UPDATE agent_items SET plan=?,updated=? WHERE id=?', (_json(legacy_plan), _now().isoformat(), ident))
+                    self._event(c, ident, 'legacy_keep', 'parent', 'accepted', 'accepted', '')
+                    return {'ok': True, 'state': 'accepted', 'task_id': row['task_id'], 'legacy_decision': 'keep_current'}
             if action == 'accept' and row['state'] in ('accepted', 'dismissed') and json.loads(row['plan']).get('school_duplicate_of'):
                 return dict(ok=True, state=row['state'], task_id=row['task_id'], deduplicated=True)
             if row['state'] == 'accepted' and action == 'accept': return {'ok': True, 'state': 'accepted', 'task_id': row['task_id']}
@@ -2814,6 +2833,15 @@ def _school_origin(store, c, task, child_id):
             store._message_context(c,dict(child_id=child_id,source_id=source,message_id=message))
     except (ValueError,KeyError,TypeError): raise AgentError('原事项来源不完整，请先核对') from None
     return row
+
+
+def _shared_notice_proofs(app, connection=None):
+    """Every verdict of the shared day projection (history / same / legacy_review), read only; {} without an app or on error."""
+    if app is None: return {}
+    try:
+        import family_agenda
+        return family_agenda.historical_notices(app, connection)
+    except Exception: return {}
 
 
 def _historical_notices(app, connection=None):
@@ -10339,10 +10367,8 @@ def _fold_school_follows(app, store, now):
             if task is None: continue
             # A reply's same/target is no authority: the shared projection proves it here, on this connection — a late older
             # reminder ('history': provenance only), every requirement already adopted ('same'), else it stays pending for review.
-            verdict='same'
-            if not (isinstance(link,dict) and link.get('item_id')):
-                verdict=_school_same_proof(app,c,row['id'])
-                if verdict not in ('history','same'): continue
+            verdict=_school_same_proof(app,c,row['id'])  # the program's own pending link too: no route skips the full proof
+            if verdict not in ('history','same'): continue
             evidence,_=_school_material(store,c,row)
             change=str((link or {}).get('change') or brief.get('change') or 'same')
             target_plan=json.loads(target['plan'] or '{}')

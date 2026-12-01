@@ -1107,6 +1107,26 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         day, task = self._day_row(good)
         self.assertNotIn('version', task)  # the true older reminder stays history
 
+    def test_s_legacy_review_is_counted_and_decided_explicitly(self):
+        import family_agent
+        bad = self._fold_case('02', legacy=True); f = bad['f']; store = self._app_store(f)
+        snap = store.snapshot()
+        item = next(x for x in snap['items'] if x['id'] == bad['pending'])
+        self.assertEqual((item['state'], item['legacy_review']['kind'], snap['pending_count']), ('accepted', 'legacy_review', 1))
+        before = self._raw_rows(f)
+        with self.assertRaises(family_agent.AgentError) as refused:
+            store.act(dict(id=bad['pending'], action='accept'))
+        self.assertIn('school_legacy_apply_manual', repr((refused.exception.args, vars(refused.exception))))
+        self.assertEqual(before, self._raw_rows(f))
+        self.assertEqual(store.act(dict(id=bad['pending'], action='dismiss'))['legacy_decision'], 'keep_current')
+        self.assertTrue(store.act(dict(id=bad['pending'], action='dismiss'))['replayed'])
+        self.assertEqual(store.snapshot()['pending_count'], 0)
+        day, task = self._day_row(bad)
+        self.assertNotIn('version', task)
+        with f.store._db() as c: self.assertEqual(c.execute('SELECT state FROM agent_items WHERE id=?', (bad['pending'],)).fetchone()[0], 'accepted')
+        good = self._fold_case('01', legacy=True)
+        self.assertNotIn('legacy_review', next(x for x in self._app_store(good['f']).snapshot()['items'] if x['id'] == good['pending']))
+
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda
         meaning = lambda quote: family_agenda.date_meaning(quote, '2026-11-05', '2026-11-04')
