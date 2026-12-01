@@ -781,7 +781,9 @@ class PendingTierTests(unittest.TestCase):
         self.assertEqual([[row['id'] for row in group['items']] for group in view['groups']], [['confirm']])
         self.assertEqual(view['counts']['open'], 1)
         self.assertEqual(view['counts']['today'], 1)
-        self.assertEqual(view['counts']['material'], 0)
+        # The hold is the day's one material entry (its own original kept), never an action: material is exactly [hold].
+        self.assertEqual([row['id'] for row in snapshot['inbox'] if row.get('school_material')], ['hold'])
+        self.assertEqual(view['counts']['material'], 1)
         self.assertEqual(view['counts']['undated'], 0)
         self.assertNotIn('expired', [row['id'] for row in view['groups'][0]['items']])
 
