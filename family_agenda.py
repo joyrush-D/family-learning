@@ -1324,6 +1324,9 @@ def _specific_repeats(lines,heading,complete_on=''):
     带跳绳，穿运动鞋); of two equal ones the first stays. A bare completion of the title's own object (完成今天英语
     《每日练习》) goes only when the item's completion day is a known date fact; otherwise its date words stay."""
     drops=set();keys=[{_step_key(c) for c in _DISPLAY_CLAUSE.split(line)}-{''} for line in lines]
+    # Whether every step of line j is stated by some other line (k != j, dropped or not): read once for the card. A step two or
+    # more lines hold is held by another line, so this is exactly the per-pair union of the other lines, never rebuilt per pair.
+    held=collections.Counter(k for own in keys for k in own);told=[all(held[k]>=2 for k in own) for own in keys]
     for i,line in enumerate(lines):
         done=_GENERIC_DONE.fullmatch(line.strip())
         if (done and done.group(3) in heading and re.search(r'完成|做完',heading) and (not done.group(2) or done.group(2) in heading)
@@ -1331,7 +1334,7 @@ def _specific_repeats(lines,heading,complete_on=''):
             drops.add(i);continue
         for j,other in enumerate(lines):
             if (j!=i and j not in drops and _restated_in(line,other) and (not _restated_in(other,line) or j<i)
-                    and keys[j]<=set().union(*(keys[k] for k in range(len(lines)) if k!=j))):
+                    and told[j]):
                 drops.add(i);break
     return [line for i,line in enumerate(lines) if i not in drops]
 
@@ -1557,6 +1560,7 @@ def snapshot(app,start,end,connection=None):
             store=family_agent.Store(app.connect,app.profiles,app.DATA,initialize=False);cited_by=_cited_by(c)
             try: agent_config=store._config()  # configured sources: an unread hold names only its own child's source refs
             except Exception: agent_config={}
+            legacy_targets={}  # this call's own: each legacy fold's target plan read once (_legacy_folded_lines), dropped with the call
             # Pending notices, and legacy same auto-folds (accepted onto a task by a fold that trusted the reply's same): those are
             # read again, read only, through the same shared proof, never trusted for being accepted.
             for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND (state='pending' OR (state='accepted' AND json_extract(plan,'$.school_same_receipt') IS NOT NULL "
@@ -1596,7 +1600,7 @@ def snapshot(app,start,end,connection=None):
                 (unread_holds if unread else items).append(dict(id=row['id'],task_id='',kind='school',child_ids=[row['child_id']],title=row['title'],
                     agenda=m,status='待核对',closed=False,closed_on='',body=row['body'],**({'relation':relation} if relation else {}),
                     **({'school_material':True} if material else {}),**({'school_unread':True,'refs':family_agent.own_message_refs(agent_config,row['child_id'],refs)[:6],'reason':str(brief.get('reason') or '')[:200],'known':str(brief.get('goal') or '')[:400]} if unread else {}),
-                    **({'pending_link':link} if link else {}),**({'legacy_fold':True,'folded_lines':_legacy_folded_lines(c,row['id'],plan)} if row['state']=='accepted' else {})))
+                    **({'pending_link':link} if link else {}),**({'legacy_fold':True,'folded_lines':_legacy_folded_lines(c,row['id'],plan,legacy_targets)} if row['state']=='accepted' else {})))
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store,proved)
             items=[x for x in items if not x.get('legacy_fold')]  # a legacy fold is only ever read onto its own task's card
@@ -2257,7 +2261,47 @@ def _restatement_covered(said,basis):
     return all(not (rest:=_RESTATE_STRIP.sub('',clause)) or rest in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
 
-def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),folded=frozenset(),older=True):
+class _Holders:
+    """One projection call's own reading of its tasks for _older_restatement, built on first use and dropped with that call
+    (never kept across calls, requests or children): each task's child, subject and named objects are read once instead of
+    every notice re-reading every task. The holders are exactly the scan's: the same predicate, read live (closed included),
+    in the saved task order; only the first two are returned, since only 'exactly this one task' is ever asked."""
+    def __init__(self,tasks):
+        self.tasks=tasks;self.index=None;self.named={}
+    def _named(self,t):
+        title,body=t.get('title'),t.get('body');seen=self.named.get(id(t))
+        if seen is None or seen[0] is not t or seen[1] is not title or seen[2] is not body:
+            seen=self.named[id(t)]=(t,title,body,family_agent._school_named_objects(str(title or '')+'\n'+str(body or '')))
+        return seen[3]
+    @staticmethod
+    def _key(t):
+        ids=t.get('child_ids')
+        return (tuple(ids),subject_key(t.get('agenda'))) if type(ids) is list else None
+    def of(self,task,named,a):
+        def holds(t):
+            return (t.get('child_ids')==task['child_ids'] and (t is task or not t.get('closed')) and subject_key(t.get('agenda'))==subject_key(a)
+                    and named<=self._named(t))
+        key=self._key(task);found=[]
+        if key is None:pool=list(self.tasks.values())
+        else:
+            if self.index is None:
+                self.index={}
+                for t in self.tasks.values():
+                    k=self._key(t)
+                    if k is None:continue
+                    every,by=self.index.setdefault(k,([],{}));every.append(t)
+                    for word in self._named(t):by.setdefault(word,[]).append(t)
+            every,by=self.index.get(key,([],{}))
+            # Every holder names each object of the notice, so any one object's list holds them all, in the saved order.
+            pool=min((by.get(word,[]) for word in named),key=len) if named else every
+        for t in pool:
+            if holds(t):
+                found.append(t)
+                if len(found)==2:break
+        return found
+
+
+def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),folded=frozenset(),older=True,holders=None):
     """One notice sent before this item's own already adopted later original (a 17:00 correction), by that same verified
     publisher, on the one open item of this child and subject holding every object it names, is that item's historical
     reminder arriving late, never a new version. Each message's own sending time decides; arrival order proves nothing, and
@@ -2293,17 +2337,26 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),fo
     named=family_agent._school_named_objects(said)
     # The explicitly bound target that passes this whole proof stays the one candidate after the parent completed it: a
     # parent's 已完成 never turns a proven old reminder into a new card. Other closed items are no competitors, as before.
-    holders=[t for t in tasks.values() if t.get('child_ids')==task['child_ids'] and (t is task or not t.get('closed')) and subject_key(t.get('agenda'))==subject_key(a)
-             and named<=family_agent._school_named_objects(str(t.get('title') or '')+'\n'+str(t.get('body') or ''))]
-    return len(holders)==1 and holders[0] is task
+    found=(holders if holders is not None else _Holders(tasks)).of(task,named,a)
+    return len(found)==1 and found[0] is task
 
 
-def _legacy_folded_lines(c,item_id,plan):
+def _legacy_folded_lines(c,item_id,plan,targets=None):
     """The exact lines a legacy fold appended to its task's action, rebuilt from the target's structured school_folded entry
     for this row (its own originals and change), never matched by a label: they leave the current lines and the previous
     standard on read; the stored action, source and receipt stay as written."""
-    target=c.execute('SELECT plan FROM agent_items WHERE id=?',(str(plan.get('school_duplicate_of') or ''),)).fetchone()
-    entries=[e for e in (json.loads(target['plan'] or '{}').get('school_folded') or []) if isinstance(e,dict) and e.get('item_id')==item_id] if target else []
+    target_id=str(plan.get('school_duplicate_of') or '')
+    # targets: one projection call's own, dropped with it. Each target's plan is read once there and its school_folded entries
+    # filed by their own item_id in saved order: the very entries the per-row scan found, never another call's reading.
+    by_item=targets.get(target_id) if targets is not None else None
+    if by_item is None:
+        target=c.execute('SELECT plan FROM agent_items WHERE id=?',(target_id,)).fetchone();by_item={}
+        for e in (json.loads(target['plan'] or '{}').get('school_folded') or []) if target else []:
+            if isinstance(e,dict):
+                try:by_item.setdefault(e.get('item_id'),[]).append(e)
+                except TypeError:pass  # an unhashable item_id equals no saved row id
+        if targets is not None:targets[target_id]=by_item
+    entries=list(by_item.get(item_id) or [])
     return [l.strip() for l in family_agent._school_folded_lines({'school_folded':[dict(change=e.get('change'),originals=[
         dict(ref=o.get('ref'),text=o.get('text'),time=o.get('time')) for o in e.get('originals') or [] if isinstance(o,dict)]) for e in entries]}) if l.strip()]
 
@@ -2316,7 +2369,7 @@ def historical_notices(app,connection=None):
 
 
 def _one_affair_versions(c,items,store,proved=None):
-    tasks={x['task_id']:x for x in items if x['kind']=='task'};notices={}
+    tasks={x['task_id']:x for x in items if x['kind']=='task'};notices={};holder_index=_Holders(tasks)  # this call's own
     # Originals still only on an unadopted notice prove nothing about the item's adopted requirement.
     pending_refs={str(r) for y in items if y.get('kind')!='task' for r in list(y.get('refs') or [])+list((y.get('relation') or {}).get('refs') or [])}
     folded_refs={str(r) for y in items if y.get('legacy_fold') for r in (y.get('relation') or {}).get('refs') or []}
@@ -2413,8 +2466,8 @@ def _one_affair_versions(c,items,store,proved=None):
         # already hold (same), else a visible review version. The reply's own change/state/reason is never the authority.
         kind=''
         if why and set(why)<=_RESTATEMENT_ANSWERED:
-            kind=('history' if _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs)
-                  else 'same' if rel['change']=='same' and _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs,older=False)
+            kind=('history' if _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs,holders=holder_index)
+                  else 'same' if rel['change']=='same' and _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs,older=False,holders=holder_index)
                   else '')
         if kind:
             pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if p not in pubs]

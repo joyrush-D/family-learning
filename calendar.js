@@ -227,7 +227,7 @@ function revealTaskLink(){
 // The day list shows one of its three parts at a time (待办 / 日期未定 / 已办), switched directly like the Mac app's.
 let groveScope='open';
 function groveScopeOf(view,id){return (view?.undated||[]).some(g=>g.items.some(r=>r.id===id))?'undated':(view?.closed||[]).some(g=>(g.items||[]).some(r=>r.id===id))?'closed':'open'}
-let groveSelected='',groveDetailOpen=false,groveStamp=null,groveDay='',groveTab='calendar',groveCancelledOpen=false,groveArchivedOpen=false,groveLearningFocus=null,groveFocusChild='';const groveMaterials=new Map(),groveDays=new Map();
+let groveSelected='',groveDetailOpen=false,groveStamp=null,groveDay='',groveTab='calendar',groveCancelledOpen=false,groveArchivedOpen=false,groveLearningFocus=null,groveFocusChild='',groveOpenWant=null,groveOpenNote=null;const groveMaterials=new Map(),groveDays=new Map();
 const groveWhen={later:'以后安排',overdue:'已过期限',earlier:'之前安排',unknown:'日期未写明',passed:'已过'};
 // Today is data.today_view; another day of the week strip is the same server projection read once by GET /api/day (one
 // request gives that day's list, lessons/plans and the week's counts). A new data load clears the cache, so a save is re-read.
@@ -591,16 +591,20 @@ function groveRailHTML(view,day){
   +`<nav class="grove-rail-sets" aria-label="清单集合">${groveSetListHTML(view)}</nav>`
   +`<div class="grove-rail-cal">${groveTabsHTML(view)}${groveRailScheduleHTML(view)}</div>`;  // the week is the full-width strip above the board
 }
-// 明后天/已取消：设计稿是轻量卡，不带要求正文；已取消仍可点开看原要求与取消依据。
+// 明后天/日期未定/已取消：设计稿是轻量卡，不带要求正文；每张卡按它自己的原事项ID点开同一孩子那件事的完整原要求与原件
+// （已取消另带取消依据），从不按标题找。日期未定仍是日期未定，不算今天、不算完成。
 function groveLaterCardHTML(r,kind){
  const sub=String(r?.subject||'综合事务').trim()||'综合事务',cancelled=kind==='cancelled';
  const head=`<span class="grove-card-k">${groveSubjectDot(sub)}<span class="grove-card-who">${esc(sub)}</span><span class="grove-k-flag ${cancelled?'is-cancel':'is-later'}">${cancelled?'已取消':'日期未定'}</span></span>`;
  const body=`<span class="grove-later-title">${esc(groveTitleText(r))}</span><span class="grove-later-meta">${esc(groveCardSource(r))}</span>`;
- return cancelled?`<article class="grove-later is-cancelled is-state-cancelled" data-grove-later="${esc(r?.id||'')}"><span class="grove-state" data-state="cancelled" aria-hidden="true"><i></i></span><button type="button" class="grove-later-open" data-grove-open="${esc(r?.id||'')}" aria-controls="groveDetail">${head}${body}</button></article>`:`<article class="grove-later" data-grove-later="${esc(r?.id||'')}">${head}${body}</article>`;
+ return cancelled?`<article class="grove-later is-cancelled is-state-cancelled" data-grove-later="${esc(r?.id||'')}"><span class="grove-state" data-state="cancelled" aria-hidden="true"><i></i></span><button type="button" class="grove-later-open" data-grove-open="${esc(r?.id||'')}" aria-controls="groveDetail">${head}${body}</button></article>`:`<article class="grove-later" data-grove-later="${esc(r?.id||'')}">${r?.id?`<button type="button" class="grove-later-open" data-grove-open="${esc(r.id)}" aria-controls="groveDetail">${head}${body}</button>`:head+body}</article>`;
 }
 function groveUpcomingCardHTML(x){
- const sub=String(x?.subject||'科目待定').trim()||'科目待定';
- return `<article class="grove-later" data-grove-upcoming-card><span class="grove-card-k">${groveSubjectDot(sub)}<span class="grove-card-who">${esc(sub)}</span><span class="grove-k-flag is-later">${esc(groveRelativeDay(x.day,groveDay||data.today)||String(x.day||'').slice(5))}</span></span><span class="grove-later-title">${esc(x.title)}</span></article>`;
+ const sub=String(x?.subject||'科目待定').trim()||'科目待定',id=String(x?.id||''),day=String(x?.day||'');
+ const inner=`<span class="grove-card-k">${groveSubjectDot(sub)}<span class="grove-card-who">${esc(sub)}</span><span class="grove-k-flag is-later">${esc(groveRelativeDay(x.day,groveDay||data.today)||String(x.day||'').slice(5))}</span></span><span class="grove-later-title">${esc(x.title)}</span>`;
+ const note=groveOpenNote&&groveOpenNote.id===id&&groveOpenNote.day===day&&groveOpenNote.child===currentChild()?.id&&groveOpenNote.from===groveDay?`<p class="error" role="alert" data-grove-open-error="${esc(id)}">${esc(groveOpenNote.text)}</p>`:'';
+ // 按原事项准确ID与它已存的准确日期点开（groveOpenOn）；旧后台没有ID或准确日期时保持原轻量卡。
+ return `<article class="grove-later" data-grove-upcoming-card="${esc(id)}">${id&&/^\d{4}-\d{2}-\d{2}$/.test(day)?`<button type="button" class="grove-later-open" data-grove-open="${esc(id)}" data-grove-open-day="${esc(day)}" aria-controls="groveDetail">${inner}</button>`:inner}${note}</article>`;
 }
 function groveColumnHTML(kind,label,count,body,empty){
  return `<section class="grove-col is-${kind}" data-grove-col="${kind}" aria-label="${esc(label)}"><h2 class="grove-col-head">${esc(label)}<em>${count}</em></h2><div class="grove-col-body">${body||`<div class="grove-empty">${esc(empty)}</div>`}</div></section>`;
@@ -882,6 +886,21 @@ function groveSelect(id,user){
  if(user&&changed&&!history.state?.grove)history.pushState({grove:id},'',location.pathname+location.search);
  groveShowDetail();
 }
+// 明后天卡片：沿原事项准确ID与它已存的准确日期读那天现有的 GET /api/day（groveLoadDay 核同一孩子、同一天的回执），同一原ID
+// 在那天清单里才换到那天并打开它的完整原详情。读失败、超时或那天没有这条原ID：当前孩子、当前这天的列表和已选事项都不动，
+// 只在这张卡下说明，可再点；迟到的回执（已点了别的、换了孩子或换了天）什么也不打开。从不按标题找另一件事。
+async function groveOpenOn(id,day){
+ const child=currentChild()?.id,from=groveDay,want={child,id,day};groveOpenWant=want;groveOpenNote=null;
+ const key=child+'/'+day,loaded=()=>{const v=day===data.today?groveToday():groveDays.get(key);return Array.isArray(v?.groups)?v:null};
+ if(!loaded()&&day!==data.today)await groveLoadDay(day,true);
+ if(groveOpenWant!==want||currentChild()?.id!==child||groveDay!==from)return;
+ groveOpenWant=null;const v=loaded();
+ if(!v||!groveRows(v).some(r=>r.id===id)){
+  groveOpenNote={child,from,id,day,text:(day===data.today?'':groveDays.get(key)?.error)||'那天的清单里没有读到这件事；当前清单未更改，可以再点一次。'};
+  if(page==='home')render();return;
+ }
+ groveDay=day===data.today?'':day;groveSelected='';groveScope='open';groveDetailOpen=false;groveLearningFocus=null;render();groveSelect(id,true);
+}
 // Build 318：点卡片只打开浮层，列表 DOM/尺寸/滚动位置一律不动（用户抱怨“形变”的根因）。
 function groveShowDetail(){
  const root=document.querySelector('.grove3');if(!root)return;
@@ -907,7 +926,7 @@ function groveSyncSelection(){
 }
 document.addEventListener('click',e=>{
  const closeDetail=e.target.closest('[data-grove-detail-close]');if(closeDetail){groveCloseDetail();if(history.state?.grove)history.back();return}
- const open=e.target.closest('[data-grove-open]');if(open){groveSelect(open.dataset.groveOpen,true);return}
+ const open=e.target.closest('[data-grove-open]');if(open){const on=open.dataset.groveOpenDay||'';if(on&&on!==(groveDay||data.today)){groveOpenOn(open.dataset.groveOpen,on);return}groveSelect(open.dataset.groveOpen,true);return}
  // Switching the part only shows another list: no re-render, so the selected row's detail and any unsaved input there stay.
  const part=e.target.closest('[data-grove-scope]');if(part){const next=part.dataset.groveScope;if(next!==groveScope){groveScope=next;render()}return}
  const goto=e.target.closest('[data-progress-goto]');
