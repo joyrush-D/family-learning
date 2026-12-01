@@ -11033,7 +11033,7 @@ def _round_connect(connect):
     def open_round():
         nonlocal path
         if path:
-            c = sqlite3.connect(path); c.row_factory = sqlite3.Row
+            c = family_llm.durable_sqlite(sqlite3.connect(path)); c.row_factory = sqlite3.Row  # FULL and the WAL version gate on each
             return c
         c = connect()
         path = next((row[2] for row in c.execute('PRAGMA database_list') if row[1] == 'main'), '') or ''
