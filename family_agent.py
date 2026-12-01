@@ -2197,6 +2197,8 @@ class Store:
             runtime = c.execute('SELECT * FROM agent_runtime WHERE id=1').fetchone()
             items = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='pending' ORDER BY updated DESC,id")]
             items += [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='accepted' ORDER BY updated DESC,id LIMIT 100")]
+            seen_ids = {r['id'] for r in items}  # a legacy review stays reachable beyond the newest 100 accepted rows
+            items += [dict(row) for row in c.execute('SELECT * FROM agent_items WHERE id IN (%s)' % ','.join('?' * len(legacy)), list(legacy)) if row['id'] not in seen_ids] if legacy else []
             for row in items:
                 row['evidence'] = json.loads(row['evidence']); row['plan'] = json.loads(row['plan']); row.pop('job_id')
                 row['needs_task_details'] = row['kind'] == 'school' and _needs_task_details(row['title'])
@@ -2456,8 +2458,8 @@ class Store:
                 if decided:
                     return {'ok': True, 'state': 'accepted', 'task_id': row['task_id'], 'legacy_decision': decided.get('decision'), 'replayed': True}
                 if (_shared_notice_proofs(self.app, c).get(ident) or {}).get('kind') == 'legacy_review':
-                    if action == 'accept':
-                        raise AgentError('这条后到通知含原事项没有的要求（如新的交给对象）：请在原事项里按新要求修改；原通知和记录都保留。', 409, 'school_legacy_apply_manual')
+                    if action == 'accept':  # applying goes through the existing explicit change review (apply_school_change)
+                        raise AgentError('请核对要更新或取消的原事项', 409)
                     legacy_plan['school_legacy_decision'] = dict(decision='keep_current', at=_now().isoformat(), task_id=row['task_id'])
                     c.execute('UPDATE agent_items SET plan=?,updated=? WHERE id=?', (_json(legacy_plan), _now().isoformat(), ident))
                     self._event(c, ident, 'legacy_keep', 'parent', 'accepted', 'accepted', '')
@@ -4076,7 +4078,11 @@ def apply_school_change(app, store, obj, *, school_auto=False):
             result=dict(ok=True,state='accepted',task_id=receipt['task_id'],school_changed=True,replayed=True,completion_needs_review=receipt.get('completion_needs_review',False))
             if receipt.get('change')=='append': result['deduplicated']=receipt.get('deduplicated',False)
             return result
-        if row['state']!='pending' or row['updated']!=expected: raise AgentError('通知已在别处处理，请读取最新记录',409)
+        # An unproven legacy same auto-fold is still the parent's decision: proven again here, inside this transaction on its own
+        # connection, it takes the same explicit change (CAS on its row, target version/update, receipt replay) as a pending one.
+        legacy=(row['state']=='accepted' and plan.get('school_same_receipt') and plan.get('school_duplicate_of') and not plan.get('school_legacy_decision')
+                and (_shared_notice_proofs(app,c).get(ident) or {}).get('kind')=='legacy_review')
+        if (row['state']!='pending' and not legacy) or row['updated']!=expected: raise AgentError('通知已在别处处理，请读取最新记录',409)
         _check_school_page(store,c,row,accepting=True)
         owner=next((p['name'] for p in app.profiles(c) if p['id']==row['child_id']),None)
         task=next((t for t in app.tasks(c) if t['id']==target_id and t['child']==owner),None)

@@ -1561,7 +1561,7 @@ def snapshot(app,start,end,connection=None):
             # read again, read only, through the same shared proof, never trusted for being accepted.
             for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND (state='pending' OR (state='accepted' AND json_extract(plan,'$.school_same_receipt') IS NOT NULL "
                                  "AND json_extract(plan,'$.school_duplicate_of') IS NOT NULL AND json_extract(plan,'$.school_task.change')='same' "
-                                 "AND json_extract(plan,'$.school_task.target_id') LIKE 'AGENT-%' AND json_extract(plan,'$.school_legacy_decision') IS NULL)) ORDER BY created DESC,id DESC"):
+                                 "AND json_extract(plan,'$.school_task.target_id') LIKE 'AGENT-%' AND json_extract(plan,'$.school_legacy_decision') IS NULL AND json_extract(plan,'$.school_change_receipt') IS NULL)) ORDER BY created DESC,id DESC"):
                 plan=json.loads(row['plan']);brief=plan.get('school_task',{})
                 keep=bool((plan or {}).get('school_keep'));tier=_school_tier(row,plan) if row['child_id'] in ids else ''
                 # A real unread placeholder (hold) still waits for its original: whatever partial title, goal or purpose its
@@ -1596,7 +1596,7 @@ def snapshot(app,start,end,connection=None):
                 (unread_holds if unread else items).append(dict(id=row['id'],task_id='',kind='school',child_ids=[row['child_id']],title=row['title'],
                     agenda=m,status='待核对',closed=False,closed_on='',body=row['body'],**({'relation':relation} if relation else {}),
                     **({'school_material':True} if material else {}),**({'school_unread':True,'refs':family_agent.own_message_refs(agent_config,row['child_id'],refs)[:6],'reason':str(brief.get('reason') or '')[:200],'known':str(brief.get('goal') or '')[:400]} if unread else {}),
-                    **({'pending_link':link} if link else {}),**({'legacy_fold':True} if row['state']=='accepted' else {})))
+                    **({'pending_link':link} if link else {}),**({'legacy_fold':True,'folded_lines':_legacy_folded_lines(c,row['id'],plan)} if row['state']=='accepted' else {})))
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store,proved)
             items=[x for x in items if not x.get('legacy_fold')]  # a legacy fold is only ever read onto its own task's card
@@ -2298,6 +2298,16 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),fo
     return len(holders)==1 and holders[0] is task
 
 
+def _legacy_folded_lines(c,item_id,plan):
+    """The exact lines a legacy fold appended to its task's action, rebuilt from the target's structured school_folded entry
+    for this row (its own originals and change), never matched by a label: they leave the current lines and the previous
+    standard on read; the stored action, source and receipt stay as written."""
+    target=c.execute('SELECT plan FROM agent_items WHERE id=?',(str(plan.get('school_duplicate_of') or ''),)).fetchone()
+    entries=[e for e in (json.loads(target['plan'] or '{}').get('school_folded') or []) if isinstance(e,dict) and e.get('item_id')==item_id] if target else []
+    return [l.strip() for l in family_agent._school_folded_lines({'school_folded':[dict(change=e.get('change'),originals=[
+        dict(ref=o.get('ref'),text=o.get('text'),time=o.get('time')) for o in e.get('originals') or [] if isinstance(o,dict)]) for e in entries]}) if l.strip()]
+
+
 def historical_notices(app,connection=None):
     """Read only: {pending notice id: proof} for the notices this shared projection proves to be late historical reminders
     (_one_affair_versions after _older_restatement). Every other view, count and accept reuses exactly this result."""
@@ -2316,6 +2326,7 @@ def _one_affair_versions(c,items,store,proved=None):
     attached=set()
     for task_id,group in notices.items():
         task=tasks[task_id];a=task['agenda'];why=[]
+        task['folded_out']=list(task.get('folded_out') or [])+[l for n in group if n.get('legacy_fold') for l in n.get('folded_lines') or []]
         attached.update(x['id'] for x in group)
         x=group[0];rel=x['relation'];m=x['agenda']
         own=[p.get('ref','') for p in a.get('publications') or [] if str(p.get('ref','')).startswith('message:')][:1]
@@ -2392,7 +2403,7 @@ def _one_affair_versions(c,items,store,proved=None):
             fixed=_put_counts(old_lines,stated)
             if fixed is None:why.append('新要求仍写着通知已改掉的数量，与更正原文对不上')
             else:lines,composed=fixed,True
-        previous=dict(title=task['title'],lines=[l.strip() for l in str(task.get('body') or '').splitlines() if l.strip()][:12],
+        previous=dict(title=task['title'],lines=[l.strip() for l in str(task.get('body') or '').splitlines() if l.strip() and l.strip() not in (task.get('folded_out') or ())][:12],
                       due_on=a.get('due_on',''),due_kind=a.get('due_kind',''),complete_on=a.get('complete_on',''))
         listed=[dict(id=n['id'],change=n['relation']['change'],title=n['relation']['title'],lines=n['relation']['lines'],
                      publications=publications(n['agenda']),published_at=str(n['agenda'].get('published_at') or '')) for n in group]
@@ -2629,6 +2640,8 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
         notes = [dict(wrong_row(r), task_id=x['task_id']) for r in wrong if x.get('task_id') and r.get('linked_task_id') == x['task_id']]
         pubs = publications(a)
         if version and version['state'] == 'latest': lines = list(version['lines'])
+        if x.get('folded_out'):  # a legacy fold's own appended lines are history or under review, never the current requirement
+            lines = [l for l in lines if not any(l.strip() == f or (len(l.strip()) >= 8 and l.strip() in f) for f in x['folded_out'])]
         # A pending notice of this same item is listed after the adopted originals, marked, so its whole original opens through
         # the same original-message buttons; it never enters the task, its saved sources or the print basis.
         if version and version.get('state') != 'latest':

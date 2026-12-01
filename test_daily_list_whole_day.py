@@ -1114,9 +1114,9 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         item = next(x for x in snap['items'] if x['id'] == bad['pending'])
         self.assertEqual((item['state'], item['legacy_review']['kind'], snap['pending_count']), ('accepted', 'legacy_review', 1))
         before = self._raw_rows(f)
-        with self.assertRaises(family_agent.AgentError) as refused:
+        with self.assertRaises(family_agent.AgentError) as refused:  # apply goes through the existing explicit change review
             store.act(dict(id=bad['pending'], action='accept'))
-        self.assertIn('school_legacy_apply_manual', repr((refused.exception.args, vars(refused.exception))))
+        self.assertIn('请核对要更新或取消的原事项', repr(refused.exception.args))
         self.assertEqual(before, self._raw_rows(f))
         self.assertEqual(store.act(dict(id=bad['pending'], action='dismiss'))['legacy_decision'], 'keep_current')
         self.assertTrue(store.act(dict(id=bad['pending'], action='dismiss'))['replayed'])
@@ -1126,6 +1126,48 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         with f.store._db() as c: self.assertEqual(c.execute('SELECT state FROM agent_items WHERE id=?', (bad['pending'],)).fetchone()[0], 'accepted')
         good = self._fold_case('01', legacy=True)
         self.assertNotIn('legacy_review', next(x for x in self._app_store(good['f']).snapshot()['items'] if x['id'] == good['pending']))
+
+    def test_s_legacy_review_applies_through_the_existing_change_contract(self):
+        import family_agent
+        bad = self._fold_case('02', legacy=True); f = bad['f']; store = self._app_store(f)
+        with f.store._db() as c:
+            row = c.execute('SELECT updated,plan FROM agent_items WHERE id=?', (bad['pending'],)).fetchone()
+            upd = c.execute('SELECT updated FROM task_updates WHERE id=?', (bad['task_id'],)).fetchone()
+        with f.app.connect() as c: task = [t for t in f.app.tasks(c) if t['id'] == bad['task_id']][0]
+        body = '完成数学《每日练习》第26页第1—3题；第4题不做。\n每题写出算式并验算。\n请家长签字。\n周五交给组长。'
+        obj = dict(action='school_change', id=bad['pending'], target_id=bad['task_id'], change='update', title=task['title'], body=body,
+                   due=task['agenda']['due_on'], expected_updated=row['updated'], target_version=task['focus']['version'], target_updated=upd['updated'] if upd else '')
+        stale = dict(obj, target_version=task['focus']['version'] + 1)
+        with self.assertRaises(family_agent.AgentError):
+            family_agent.apply_school_change(f.app, store, stale)  # competing version: refused, nothing written
+        done = family_agent.apply_school_change(f.app, store, obj)
+        self.assertTrue(done['ok'])
+        self.assertTrue(family_agent.apply_school_change(f.app, store, obj)['replayed'])  # same key: the original outcome
+        with f.app.connect() as c: after = [t for t in f.app.tasks(c) if t['id'] == bad['task_id']][0]
+        self.assertIn('交给组长', after['action'])
+        snap = store.snapshot()
+        self.assertNotIn('legacy_review', next(x for x in snap['items'] if x['id'] == bad['pending']))
+        self.assertEqual(snap['pending_count'], 0)
+
+    def test_s_legacy_folded_lines_leave_current_and_previous_lines(self):
+        import family_agenda
+        for key, review in (('01', False), ('02', True)):
+            with self.subTest(key):
+                r = self._fold_case(key, legacy=True); f = r['f']
+                with f.app.connect() as c: raw = [t for t in f.app.tasks(c) if t['id'] == r['task_id']][0]['action']
+                folded = [l for l in raw.splitlines() if l.strip() and l.strip() not in r['before']['action']]
+                self.assertTrue(folded)  # the c916 fold appended lines to the raw action (kept as written)
+                day = family_agenda.snapshot(f.app, '2026-11-04', '2026-11-06')
+                with f.app.connect() as c: tasks = f.app.tasks(c); profile = f.app.profiles(c)[0]
+                view = family_agenda.day_view(day['inbox'], tasks, [], profile, '2026-11-04', '2026-11-04', 'wrong')
+                row = next(x for g in view['groups'] for x in g['items'] if x.get('task_id') == r['task_id'])
+                self.assertFalse(any(l.strip() in '\n'.join(row['lines']) for l in folded), row['lines'])
+                self.assertIn('第4题不做', '\n'.join(row['lines']))
+                if review:
+                    self.assertEqual(row['version']['state'], 'review')
+                    self.assertFalse(any(l.strip() in '\n'.join(row['version']['previous']['lines']) for l in folded))
+                else:
+                    self.assertNotIn('version', row)
 
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda
