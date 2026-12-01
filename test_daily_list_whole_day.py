@@ -1182,15 +1182,33 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                 late = self._ingest(f, 'h-m04', '2026-11-04T16:00:00+08:00', p['title_quote'], 'fiction-math')
                 pending = self._save(f, 'p19b-late', p.get('task_title') or p['title_quote'], p['task_goal'], p['due'], [(late, p['title_quote'])],
                                      change='same', target=task_id, state='ready', submission=p.get('task_submission', ''), quote=p['title_quote'])
-                store = self._app_store(f); before = self._raw_rows(f)
+                store = self._app_store(f)
+                # An old cached ready brief, as earlier code saved it: the fresh same_basis this real store's school_targets reads
+                # for the current task and the original message's real basis, coherent row/expected_updated; so apply_school_same
+                # passes its existing CAS/brief/source checks and reaches the shared proof gate itself (nothing mocked).
+                with f.store._db() as c:
+                    row = dict(c.execute('SELECT * FROM agent_items WHERE id=?', (pending,)).fetchone())
+                    evidence, _ = family_agent._school_material(store, c, row)
+                    targets = family_agent.school_targets(f.app, store, 'child-1', connection=c, evidence=[e.get('text', '') for e in evidence])
+                    current = next(t for t in targets if t['id'] == task_id)
+                    self.assertTrue(current.get('same_basis'), 'school_targets gave no same_basis for the current task')
+                    plan = json.loads(row['plan']); brief = plan['school_task']
+                    brief.update(state='ready', policy=family_agent.SCHOOL_TASK_POLICY, target_id=task_id, target_basis=current['same_basis'],
+                                 input_basis=family_agent._school_message_basis(evidence))
+                    c.execute('UPDATE agent_items SET plan=? WHERE id=?', (json.dumps(plan, ensure_ascii=False), pending))
                 with f.store._db() as c: updated = c.execute('SELECT updated FROM agent_items WHERE id=?', (pending,)).fetchone()[0]
-                self.assertEqual(family_agent._school_same_proof(f.app, f.app.connect(), pending), 'history' if proven else '')
-                if not proven:
+                before = self._raw_rows(f)
+                with f.app.connect() as c: task_before = tuple(c.execute('SELECT * FROM manual_tasks WHERE id=?', (task_id,)).fetchone())
+                with f.app.connect() as c: self.assertEqual(family_agent._school_same_proof(f.app, c, pending), 'history' if proven else '')
+                if proven:  # the gate lets a proven older reminder through; later existing guards may still decide
+                    try: family_agent.apply_school_same(f.app, store, pending, updated)
+                    except family_agent.AgentError as error: self.assertNotEqual(getattr(error, 'code', ''), 'school_same_unproven')
+                else:
                     with self.assertRaises(family_agent.AgentError) as refused:
                         family_agent.apply_school_same(f.app, store, pending, updated)
-                    # This fixture has no target_basis, so the existing same-brief guard refuses first; the proof gate sits after it.
-                    self.assertIn(409, vars(refused.exception).values())
+                    self.assertEqual(refused.exception.code, 'school_same_unproven', repr(refused.exception.args))  # the new gate itself
                     self.assertEqual(before, self._raw_rows(f))  # refused before any write
+                    with f.app.connect() as c: self.assertEqual(task_before, tuple(c.execute('SELECT * FROM manual_tasks WHERE id=?', (task_id,)).fetchone()))
 
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda
