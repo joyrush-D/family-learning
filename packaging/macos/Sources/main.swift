@@ -186,6 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var loginWindow: NSWindow?    // 单独的登录窗口：工作台和打开着的填写框都不动
     var loginWeb: WKWebView?
     var loginBaseline = ""        // 打开登录窗口时已有的登录 cookie；换成新的才算登录完成
+    var loginGeneration = 0       // 每个登录窗口自己的一次打开；关掉或换新后，迟到的 cookie 读取不再动它
     var observingCookies = false
     // 主界面是原生工作台；网页只在家长打开“网页版工具”、原件或照片检查时载入。测试默认沿用原网页验收，声明 native 才验原生工作台。
     var surface = smoke ? (environment["FAMILY_DESKTOP_TEST_SURFACE"] == "native" ? "native" : "web") : "native" { didSet { updateBackBar(); updateMinWidth() } }
@@ -295,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         guard let closing = notification.object as? NSWindow else { return }
         if closing === window { window = nil; webView = nil; closeApproved = false }
         popups.removeAll { $0 === closing }
-        if closing === loginWindow { loginWindow = nil; loginWeb = nil; loginPending = false }
+        if closing === loginWindow { loginGeneration += 1; loginWeb?.stopLoading(); loginWindow = nil; loginWeb = nil; loginPending = false }
     }
 
     /// 原生弹出层有未保存输入，或网页版页面自己的 beforeunload 判断有草稿，都算未保存。
@@ -1142,26 +1143,42 @@ extension AppDelegate {
     func openLogin() {
         loginTrace("open_login_entry", ["policy": config.policy != nil, "window_open": loginWindow != nil])
         guard let policy = config.policy else { return }
-        if let open = loginWindow { open.makeKeyAndOrderFront(nil); return }
+        if let open = loginWindow { open.makeKeyAndOrderFront(nil); return }  // 已有（含正在准备的）登录窗口：只把它带到前面
+        // 第一次 await 之前就同步登记这一次登录：唯一的登录窗口和 loginWeb 立即存在，连点只会聚焦它，不会再开一个。
+        loginGeneration += 1
+        let generation = loginGeneration
+        let login = WKWebView(frame: .zero, configuration: configuration)
+        login.navigationDelegate = self
+        login.uiDelegate = self
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 640), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        w.title = "登录家庭账号"
+        w.isReleasedWhenClosed = false
+        w.minSize = NSSize(width: 360, height: 420)
+        // 读到原有登录 cookie 基线之前先显示等待说明，不载入登录页：登录页只能在基线确定之后提交。
+        let waiting = NSTextField(labelWithString: "正在准备登录…")
+        waiting.textColor = .secondaryLabelColor
+        waiting.translatesAutoresizingMaskIntoConstraints = false
+        let holder = NSView()
+        holder.addSubview(waiting)
+        NSLayoutConstraint.activate([waiting.centerXAnchor.constraint(equalTo: holder.centerXAnchor), waiting.centerYAnchor.constraint(equalTo: holder.centerYAnchor)])
+        w.contentView = holder
+        w.delegate = self
+        w.center()
+        w.makeKeyAndOrderFront(nil)
+        loginTrace("login_window_shown", ["visible": w.isVisible, "key": w.isKeyWindow, "generation": generation])
+        popups.append(w)
+        loginWindow = w; loginWeb = login
         Task { @MainActor in
-            loginTrace("cookies_await_start")
-            loginBaseline = WorkspaceClient.session(await configuration.websiteDataStore.httpCookieStore.allCookies(), for: policy.origin)?.value ?? ""
-            loginTrace("cookies_await_end")
+            loginTrace("cookies_await_start", ["generation": generation])
+            let baseline = WorkspaceClient.session(await configuration.websiteDataStore.httpCookieStore.allCookies(), for: policy.origin)?.value ?? ""
+            loginTrace("cookies_await_end", ["generation": generation])
+            // 迟到的读取只属于它自己那一次：窗口已关、已换新或已被接管，就不设基线、不载入、不动新窗口。
+            guard generation == loginGeneration, loginWindow === w, loginWeb === login else {
+                loginTrace("cookies_late_ignored", ["generation": generation, "current": loginGeneration]); return
+            }
+            loginBaseline = baseline
             loginPending = true
-            let login = WKWebView(frame: .zero, configuration: configuration)
-            login.navigationDelegate = self
-            login.uiDelegate = self
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 640), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            w.title = "登录家庭账号"
-            w.isReleasedWhenClosed = false
-            w.minSize = NSSize(width: 360, height: 420)
             w.contentView = login
-            w.delegate = self
-            w.center()
-            w.makeKeyAndOrderFront(nil)
-            loginTrace("login_window_shown", ["visible": w.isVisible, "key": w.isKeyWindow])
-            popups.append(w)
-            loginWindow = w; loginWeb = login
             login.load(URLRequest(url: policy.origin.url.appendingPathComponent("login")))
             emit(["state": "login_opened", "window": true])
         }
@@ -1762,6 +1779,19 @@ extension AppDelegate {
             let value = try? await web.callAsyncJavaScript(script.hasPrefix("fetch") ? "return await " + script : "return (()=>{" + script.replacingOccurrences(of: ";'submitted'", with: ";return 'submitted'") + "})()", contentWorld: .page)
             await sleep(1.5)
             return ["ok": value != nil, "result": value.map { "\($0)" } ?? "", "url_path": web.url?.path ?? ""]
+        case "wait_surface":
+            // 测试：真实点击之后有上限地让出等待，直到已有网页真正显示、载入完并停在同一事项（#task=），再读原有状态断言；超时如实失败。
+            let want = step["surface"] as? String ?? "web", task = step["task"] as? String ?? ""
+            let limit = step["timeout"] as? Double ?? 15
+            let begin = Date()
+            func ready() -> Bool {
+                guard surface == want else { return false }
+                guard want == "web" else { return true }
+                guard let web = webView, !web.isHidden, !web.isLoading else { return false }
+                return task.isEmpty || (web.url?.fragment ?? "").contains("task=" + task)
+            }
+            while !ready(), Date().timeIntervalSince(begin) < limit { await sleep(0.1) }
+            return ["ok": ready(), "surface": surface, "web_visible": webView?.isHidden == false, "web_url": webView?.url?.absoluteString ?? "", "waited": Date().timeIntervalSince(begin)]
         case "fixture_get":
             // 只给虚构后台的测试控制地址（/__fixture/…），不带任何 cookie。
             guard let path = step["path"] as? String, path.hasPrefix("/__fixture/"), let origin = config.policy?.origin else { return ["ok": false] }
