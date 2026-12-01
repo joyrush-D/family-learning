@@ -9,6 +9,7 @@
 !/index.html
 !/test_app.py
 !/test_archive_child_ui.cjs
+!/test_grove_role_badges_ui.cjs
 !/family_access.py
 !/test_access.py
 !/login.html
