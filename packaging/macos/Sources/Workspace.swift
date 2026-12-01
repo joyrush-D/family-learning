@@ -542,7 +542,7 @@ extension DayItem {
     /// 清单行最多两条步骤；第 3 条起折成一行「还有 N 条 · 查看详情」，完整要求在详情页。
     var rowPoints: (shown: [String], rest: Int) {
         let all = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        return (Array(all.prefix(2)), max(0, all.count - 2))
+        return (all, 0)
     }
     /// 单列卡片的摘要行：优先挑「会让人跑一趟」的要求（签字 / 交回 / 带什么 / 上传 / 回复家长…），
     /// 其余按原文顺序补位；只挑行，不改写、不拼接。Build 318：卡面只放一条，完整要求仍在详情。
@@ -676,7 +676,7 @@ extension DayItem {
         if has("不用发照片") { add("不用发照片") }
         if has("读给家长") { add("读给家长") }
         if has("在校完成") { add("在校完成") }
-        if has("课堂听写") || has("听写") { add("课堂听写") }
+        if has("课堂听写") || (has("听写") && !has("听写本")) { add("课堂听写") }  // 带《单词听写本》是带本子，不是课堂听写
         return (Array(all.prefix(4)), max(0, all.count - 4))
     }
     var sourceWords: String { sourceRefs.count > 1 ? "来源消息\(sourceRefs.count)条" : "" }
@@ -1511,9 +1511,9 @@ struct ItemRow: View {
                     .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                 if let first = item.lines.first {
                     // 完整写出，不截断；不加 .help（它把文字包进平台视图，清单行高只按一行算，会截成省略号）。
-                    let marks = ["①", "②"]
+                    let marks = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"]
                     ForEach(Array(item.rowPoints.shown.enumerated()), id: \.offset) { index, line in
-                        Text((item.rowPoints.shown.count > 1 ? marks[index] + " " : "") + line).font(Palette.body).foregroundStyle(Palette.ink2)
+                        Text((item.rowPoints.shown.count > 1 ? (index < marks.count ? marks[index] : "(\(index + 1))") + " " : "") + line).font(Palette.body).foregroundStyle(Palette.ink2)
                             .lineSpacing(2).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                             .accessibilityHint(index == 0 ? first : "") .modifier(FitProbe(id: index == 0 ? "row-fit-" + item.id : "row-fit-\(item.id)-\(index)"))
                     }

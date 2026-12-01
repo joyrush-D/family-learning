@@ -434,6 +434,8 @@ function grovePoints(r){
  return {points:shown,rest:0,all:lines};
 }
 // 徽章只从原文已有的字面约束里提取，每条 ≤6 字；一屏最多 4 条，多的收成 +N。长句留在详情页。
+// 要求序号：每条完整要求都有自己的号（①…⑳，之后 (21)…），不回到只有两个号的固定数组。
+function groveMark(i){return '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'[i]||`(${i+1})`}
 function groveBadges(r){
  const text=[...(r?.lines||[]),r?.complete_words||'',...(r?.facts||[]).map(f=>[f.label,f.value].filter(Boolean).join(' '))].join('\n');
  const out=[],add=(kind,label)=>{if(label&&!out.some(b=>b.kind===kind&&b.label===label))out.push({kind,label})};
@@ -748,7 +750,7 @@ function groveRowHTML(r){
   +`<button type="button" class="grove-open" data-grove-open="${esc(r.id)}" aria-controls="groveDetail" aria-pressed="${on}">`
   +groveCardHeadHTML(r)
   +`<span class="grove-title">${esc(groveTitleText(r))}</span>`
-  +(pts.points.length?`<span class="grove-points">${pts.points.map((p,i)=>`<span class="grove-point">${pts.points.length>1?['①','②'][i]+' ':''}${esc(p)}</span>`).join('')}${more}</span>`:'')
+  +(pts.points.length?`<span class="grove-points">${pts.points.map((p,i)=>`<span class="grove-point">${pts.points.length>1?groveMark(i)+' ':''}${esc(p)}</span>`).join('')}${more}</span>`:'')
   +((capped.length||workProgress)?`<span class="grove-badges">${capped.map(b=>b.html).join('')}${workProgress}${hiddenBadges?`<span class="grove-badge is-more">+${hiddenBadges}</span>`:''}</span>`:'')
   +(factChips?`<span class="grove-chips is-facts grove-sr">${factChips}</span>`:'')
   +(workGap?`<span class="grove-badges is-work-gap"><span class="grove-badge is-gap" data-work-gap="${esc(workGap.kind||'photo')}">待补照片</span></span>`:'')
