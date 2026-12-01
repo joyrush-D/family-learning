@@ -75,6 +75,7 @@
 !/test_native_workspace.cjs
 !/test_native_feedback_files.cjs
 !/test_native_host_reentry.cjs
+!/test_native_surface_ready.cjs
 !/test_native_context.py
 !/test_native_context.swift
 !/test_native_topic_journey.py

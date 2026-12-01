@@ -1787,25 +1787,44 @@ extension AppDelegate {
             await sleep(1.5)
             return ["ok": value != nil, "result": value.map { "\($0)" } ?? "", "url_path": web.url?.path ?? ""]
         case "wait_surface":
-            // 测试：真实点击之后有上限地让出等待，直到已有网页真正显示、载入完并停在同一事项（#task=），再读原有状态断言；超时如实失败。
+            // 测试：真实点击之后有上限地让出等待，直到已有网页真正显示、载入完，并确实打开同一事项的作业反馈框，再读原有状态断言；超时如实失败。
+            // 网页 revealTaskLink 打开事项后即用 history.replaceState 清掉 #task=，所以不看地址里的 #，地址也从不单独算就绪：只读核对
+            // 实际 #taskDialog 已打开、可见、无错误，且 #taskForm 的 id 字段与声明事项逐字完整相等（AGENT-1 不能匹配 AGENT-12）。
+            // 只读 DOM（隔离脚本世界），不调用网页函数、不点击、不改地址；每次核对有原生时限，总等待仍是声明上限（默认 15 秒）。
             let want = step["surface"] as? String ?? "web", task = step["task"] as? String ?? ""
             let limit = step["timeout"] as? Double ?? 15
             let begin = Date()
-            func ready() -> Bool {
+            // test_native_surface_ready.cjs 按原文执行这段核对；task 是声明的事项编号。
+            let taskDialogCheck = #"""
+            try {
+              if (typeof task !== 'string' || !task) return 'no-task';
+              const dialog = document.getElementById('taskDialog');
+              if (!dialog || dialog.tagName !== 'DIALOG') return 'no-dialog';
+              if (!dialog.open) return 'closed';
+              const style = getComputedStyle(dialog), box = dialog.getBoundingClientRect();
+              if (style.display === 'none' || style.visibility === 'hidden' || !(box.width > 0 && box.height > 0)) return 'hidden';
+              const form = dialog.querySelector('form#taskForm'), field = form && form.elements.namedItem('id');
+              if (!field || typeof field.value !== 'string') return 'no-field';
+              if (field.value !== task) return 'other-task';
+              const error = dialog.querySelector('#taskError');
+              if (error && error.textContent.trim()) return 'error';
+              return 'ready';
+            } catch (e) { return 'error: ' + e; }
+            """#
+            let declared = String(data: try! JSONSerialization.data(withJSONObject: [task]), encoding: .utf8)!
+            var dialog = ""
+            func ready() async -> Bool {
                 guard surface == want else { return false }
                 guard want == "web" else { return true }
                 guard let web = webView, !web.isHidden, !web.isLoading else { return false }
                 guard !task.isEmpty else { return true }
-                // 同一事项：解析 #task=… 的完整参数并解码后逐字相等，不按前缀包含（AGENT-1 不能匹配 AGENT-12）。
-                let fragment = web.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedFragment } ?? ""
-                let own = fragment.split(separator: "&").compactMap { pair -> String? in
-                    let kv = pair.split(separator: "=", maxSplits: 1)
-                    return kv.count == 2 && kv[0] == "task" ? String(kv[1]).removingPercentEncoding : nil
-                }.first
-                return own == task
+                let seen = await page(web, "const task = " + declared + "[0];\n" + taskDialogCheck, timeout: max(1, limit - Date().timeIntervalSince(begin)))
+                dialog = seen as? String ?? seen.map { String(describing: $0) } ?? "nil"
+                return dialog == "ready"
             }
-            while !ready(), Date().timeIntervalSince(begin) < limit { await sleep(0.1) }
-            return ["ok": ready(), "surface": surface, "web_visible": webView?.isHidden == false, "web_url": webView?.url?.absoluteString ?? "", "waited": Date().timeIntervalSince(begin)]
+            var ok = await ready()
+            while !ok, Date().timeIntervalSince(begin) < limit { await sleep(0.1); ok = await ready() }
+            return ["ok": ok, "surface": surface, "web_visible": webView?.isHidden == false, "web_url": webView?.url?.absoluteString ?? "", "task_dialog": dialog, "waited": Date().timeIntervalSince(begin)]
         case "login_cookie_delay":
             // 仅 --smoke-test：下一次打开登录时，读原有登录 cookie 之前一次性、有上限（≤8 秒）地让出等待，真实走“关闭准备中的窗口、重开、旧读取迟到”。
             testCookieDelay = min(max((step["seconds"] as? NSNumber)?.doubleValue ?? 0, 0), 8)
