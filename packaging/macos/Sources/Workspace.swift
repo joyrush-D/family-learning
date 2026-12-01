@@ -2180,6 +2180,7 @@ struct Inspector: View {
                             Image(systemName: "leaf.fill").font(.system(size: 11)).foregroundStyle(Palette.leaf400).accessibilityHidden(true)
                             Text(line).font(Palette.body).foregroundStyle(Palette.ink).lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                                 .probe("detail-line-\(item.id)-\(index)", text: line)
+                                .modifier(FitProbe(id: "detail-fit-\(item.id)-\(index)"))  // 测试开关下量当前详情正文是否截断（同旧详情 detail-fit 探针）；FitProbe 只在 TestTargets.enabled 时测量，产品显示不变
                         }
                     }
                     if !item.complete_words.isEmpty {
