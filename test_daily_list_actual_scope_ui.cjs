@@ -72,7 +72,7 @@ const BORROWED=['Unit','第3至10','第3–10','10个','今晚','范围'],NOTE='
   await p.locator(`[data-grove-open="${task('练习册第12页').id}"]`).first().click();
   await until(async()=>await p.locator('#groveDetail').isVisible(),'tomorrow own detail');
   assert(!/明早交|以后交/.test(await p.locator('#groveDetail').innerText()),width+' detail does not invent a morning or handback');
-  if(width===360){await p.locator('[data-grove-back]').first().click();await until(async()=>await p.locator('.grove[data-view=list]').isVisible(),'back from tomorrow detail')}
+  if(width===360){await p.locator('[data-grove-back]').first().click();await until(async()=>await p.locator('.grove3').first().evaluate(r=>r.dataset.view==='list'||!r.classList.contains('is-detail')),'back from tomorrow detail')}
   // The list+detail home: a row opens its own detail (phone: full screen with Back); the feedback entry lives in that detail.
   const entry=()=>p.locator(`#groveDetail [data-task="${read.id}"]`).first();
   const open=async()=>{if(!(await entry().isVisible()))await p.locator(`[data-grove-open="${read.id}"]`).first().click();await until(async()=>await entry().isVisible(),'its own detail')};
@@ -103,7 +103,7 @@ const BORROWED=['Unit','第3至10','第3–10','10个','今晚','范围'],NOTE='
    await p.keyboard.press('Escape');await until(async()=>!(await p.locator('#taskDialog').evaluate(d=>d.open)),'dialog closed');
   }
   assert.equal((await records(read.id)).length,1,'reopening adds nothing');await proof(p,`actual-scope-feedback-${tag}-${width}`);
-  if(await p.locator('[data-grove-back]').first().isVisible()){await p.locator('[data-grove-back]').first().click();await until(async()=>await p.locator('.grove[data-view=list]').count()>0,'back to the list')}
+  if(await p.locator('[data-grove-back]').first().isVisible()){await p.locator('[data-grove-back]').first().click();await until(async()=>await p.locator('.grove3').first().evaluate(r=>r.dataset.view==='list'||!r.classList.contains('is-detail')),'back to the list')}
   await p.locator(`[data-child-filter="${b.id}"]`).first().click();
   await until(async()=>{for(const id of ids)if(await p.locator(`[data-query-target="task:${id}"]`).count())return false;return true},'the other child sees none');
   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),width+' other child: no horizontal overflow');

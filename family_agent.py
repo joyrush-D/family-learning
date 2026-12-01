@@ -2195,6 +2195,17 @@ class Store:
             shown = lambda r: (r['state'] != 'pending' or r['kind'] != 'school' or r['plan'].get('school_keep')
                                or school_tier(r, r['plan']) in ('todo', 'confirm'))
             hidden = sum(1 for r in items if not shown(r))
+            # An unread placeholder that stays pending is not a task, but it must stay reachable: each child's own list
+            # of source gaps (its originals, any known words and the reason), shown as material review, never as homework.
+            material_gaps = {}
+            for r in items:
+                if shown(r) or r['state'] != 'pending' or r['kind'] != 'school' or school_tier(r, r['plan']) != 'hold': continue
+                refs = [str(e.get('ref') or '') for e in r['evidence'] if isinstance(e, dict) and str(e.get('ref') or '').startswith('message:')]
+                brief = r['plan'].get('school_task') or {}
+                material_gaps.setdefault(r['child_id'], []).append(dict(
+                    id=r['id'], title=r['title'], due=r['due'], created=r['created'], refs=refs[:6], ref_count=len(refs),
+                    source_ids=sorted({ref.split(':')[1] for ref in refs if ref.count(':') >= 2}),
+                    known=str(brief.get('goal') or '')[:400], reason=str(brief.get('reason') or '')[:200]))
             items = [r for r in items if shown(r)]
             expired = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='expired' ORDER BY updated DESC,id LIMIT 50")]
             for row in expired:
@@ -2252,7 +2263,7 @@ class Store:
         return dict(enabled=config['enabled'], state=state if config['enabled'] else 'disabled',
                     last_run=runtime['last_run'] if runtime else '', last_error=runtime['last_error'] if runtime else '',
                     failed_jobs=failed, pending_count=pending, hidden_count=hidden, items=items, sources=sources,
-                    expired_count=expired_count, expired=expired, expired_by_child=expired_by_child,
+                    expired_count=expired_count, expired=expired, expired_by_child=expired_by_child, material_gaps_by_child=material_gaps,
                     file_messages=file_messages,
                     collection_interval_minutes=collection_interval_minutes(),
                     linked_upload_ids=sorted(linked_upload_ids))
