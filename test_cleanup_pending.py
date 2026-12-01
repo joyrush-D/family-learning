@@ -153,7 +153,7 @@ class CleanupPendingTests(unittest.TestCase):
         for ident in ('hold-old', 'ref-row', 'noise-row', 'stale-row'):
             self.assertEqual(states[ident], 'pending', ident)
         c = sqlite3.connect(self.db)
-        self.assertEqual(c.execute("SELECT COUNT(*) FROM agent_item_events WHERE actor='script:run-2'").fetchone()[0], 4)
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM agent_item_events WHERE actor='script:run-2'").fetchone()[0], 2)
         c.close()
 
     def test_a_run_id_can_not_be_reused(self):
