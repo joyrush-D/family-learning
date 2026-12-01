@@ -1497,7 +1497,7 @@ def snapshot(app,start,end):
         c.execute('BEGIN')
         profiles=app.profiles(c);owners={p['name']:p['id'] for p in profiles};ids=set(owners.values())
         tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        updates={r['id']:dict(r) for r in c.execute('SELECT * FROM task_updates')};unread_holds=[]
+        updates={r['id']:dict(r) for r in c.execute('SELECT * FROM task_updates')};unread_holds=[];proved={}
         items=[]
         for task in app.tasks(c):
             if task['child'] not in owners:continue
@@ -1547,7 +1547,7 @@ def snapshot(app,start,end):
                     **({'school_material':True} if material else {}),**({'school_unread':True,'refs':family_agent.own_message_refs(agent_config,row['child_id'],refs)[:6],'reason':str(brief.get('reason') or '')[:200],'known':str(brief.get('goal') or '')[:400]} if unread else {}),
                     **({'pending_link':link} if link else {})))
             items=_one_pending_affair(c,items,store)
-            items=_one_affair_versions(c,items,store)
+            items=_one_affair_versions(c,items,store,proved)
         study=[]
         if 'study_items' in tables:
             for row in c.execute('SELECT * FROM study_items ORDER BY day,rowid'):
@@ -1585,7 +1585,7 @@ def snapshot(app,start,end):
             inbox.photo_basis=family_photo_batch.basis_map(c,app)
     except (__import__('sqlite3').Error,ValueError,KeyError,TypeError):
         inbox.photo_basis={}
-    return dict(agenda=agenda,study=study,inbox=inbox,**({'plan_error':plan_error} if plan_error else {}))
+    return dict(agenda=agenda,study=study,inbox=inbox,**({'historical':proved} if proved else {}),**({'plan_error':plan_error} if plan_error else {}))
 
 
 # B4: a teacher's later notice about one saved affair (change update/append, its target a listed task of the same child) is
@@ -2089,11 +2089,18 @@ _RESTATEMENT_ANSWERED={'发布者不同或未核实','不是原发布者之后�
 # roles, a signer, a restating or subject word. Whatever is left of each clause must stand in the adopted originals.
 _RESTATE_COUNT=r'第?[\d一二三四五六七八九十两]+(?:[—\-－~～至到]第?[\d一二三四五六七八九十两]+)?[页题遍次个张篇课单元道行句]'
 _RESTATE_STRIP=re.compile('|'.join((r'《[^》]{1,40}》',_RESTATE_COUNT,
-    r'再次提醒|再提醒|提醒一下|提醒|再说一下|重申|别忘了|记得|今天那份|今天的那份|今天这份|那份|这份|今天的|大家|同学们|各位家长|家长们',
+    r'再次提醒|再提醒|提醒一下|提醒|再说一下|重申|别忘了|记得|今天那份|今天的那份|今天这份|那份|这份|今天的',
     r'语文|数学|英语|科学|道德与法治|道法|体育|美术|音乐|信息|劳动',
     r'今晚|今天|明天|明早|明晚|后天|下?周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]|晚上|早上|上午|下午|中午',
     r'请家长签字|家长签字|签字|签名|完成|做完|写完|交回|交给(?:[^，,。；;：:、]{0,6}?(?:老师|课代表|组长))?|上交|提交|交|做',
     r'并且|并|和|再|都|也|请|要|需要|按时|好|了|的')))
+
+
+def _sign_actors(text):
+    """The signer of each clause naming a signature: parent, teacher or child by its own words, '' when it names none."""
+    return {('parent' if re.search(r'家长|爸爸|妈妈|父母|监护人',clause) else 'teacher' if re.search(r'老师|班主任',clause)
+             else 'child' if re.search(r'自己|本人|孩子|学生',clause) else '')
+            for clause in re.split(r'[，,。；;！!？?\n]',text or '') if re.search(r'签字|签名|签上|签好',clause)}
 
 
 def _restatement_covered(said,basis):
@@ -2104,6 +2111,10 @@ def _restatement_covered(said,basis):
     if not set(F._school_counts(said))<=set(F._school_counts(basis)):return False
     if any(n.group().lstrip('第') not in flat for n in re.finditer(_RESTATE_COUNT,own)):return False
     if re.search(F._SCHOOL_SIGN,said) and not re.search(F._SCHOOL_SIGN,basis):return False
+    # Who signs is part of the requirement: a named signer (家长、老师、孩子自己) must sign in the adopted originals too; a
+    # child's own signature never covers a parent's, and an unnamed signer there proves no named one here.
+    said_signs,basis_signs=_sign_actors(said),_sign_actors(basis)
+    if said_signs and not basis_signs or any(actor and actor not in basis_signs for actor in said_signs):return False
     kept=_RESTATE_STRIP.sub('',flat)
     return all(not (rest:=_RESTATE_STRIP.sub('',clause)) or rest in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
@@ -2145,7 +2156,14 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset()):
     return len(holders)==1 and holders[0] is task
 
 
-def _one_affair_versions(c,items,store):
+def historical_notices(app):
+    """Read only: {pending notice id: proof} for the notices this shared projection proves to be late historical reminders
+    (_one_affair_versions after _older_restatement). Every other view, count and accept reuses exactly this result."""
+    day=family_agent._now().date().isoformat()
+    return dict(snapshot(app,day,day).get('historical') or {})
+
+
+def _one_affair_versions(c,items,store,proved=None):
     tasks={x['task_id']:x for x in items if x['kind']=='task'};notices={}
     # Originals still only on an unadopted notice prove nothing about the item's adopted requirement.
     pending_refs={str(r) for y in items if y.get('kind')!='task' for r in list(y.get('refs') or [])+list((y.get('relation') or {}).get('refs') or [])}
@@ -2240,6 +2258,9 @@ def _one_affair_versions(c,items,store):
         if why and set(why)<=_RESTATEMENT_ANSWERED and _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs):
             pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if p not in pubs]
             task['agenda']=dict(a,publications=pubs)
+            if proved is not None:  # the one proof every view and the accept refusal reuse; the raw card stays pending
+                proved[x['id']]=dict(task_id=task_id,refs=[str(r) for r in rel.get('refs') or []],
+                                     note='较早发出的同一事项提醒，在已采用的更晚更正之后才到达；原事项要求不变，原文已并入原事项出处。')
             continue
         if not why:
             pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if p not in pubs]
