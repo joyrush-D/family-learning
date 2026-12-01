@@ -1488,7 +1488,7 @@ def snapshot(app,start,end):
         c.execute('BEGIN')
         profiles=app.profiles(c);owners={p['name']:p['id'] for p in profiles};ids=set(owners.values())
         tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        updates={r['id']:dict(r) for r in c.execute('SELECT * FROM task_updates')}
+        updates={r['id']:dict(r) for r in c.execute('SELECT * FROM task_updates')};unread_holds=[]
         items=[]
         for task in app.tasks(c):
             if task['child'] not in owners:continue
@@ -1501,14 +1501,20 @@ def snapshot(app,start,end):
             store=family_agent.Store(app.connect,app.profiles,app.DATA,initialize=False);cited_by=_cited_by(c)
             for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND state='pending' ORDER BY created DESC,id DESC"):
                 plan=json.loads(row['plan']);brief=plan.get('school_task',{})
-                if row['child_id'] not in ids or (_school_tier(row,plan) not in ('todo','confirm') and not (plan or {}).get('school_keep')):continue
+                keep=bool((plan or {}).get('school_keep'));tier=_school_tier(row,plan) if row['child_id'] in ids else ''
+                # A real unread placeholder (hold) still waits for its original: whatever partial title, goal or purpose its
+                # brief already holds, it is this child's school material to read, never work. It stays out of the inbox list
+                # every other caller reads and reaches only day_view's material (same child, refs and originals; no task,
+                # version or day count). A kept row, a reference and every pending action keep their existing path.
+                unread=tier=='hold' and not keep
+                if row['child_id'] not in ids or (tier not in ('todo','confirm') and not keep and not unread):continue
                 refs=[e['ref'] for e in json.loads(row['evidence'])]
                 purpose=brief.get('purpose')
                 # Action or not is read only from the saved brief: a read goal whose purpose is neither optional nor unknown.
                 # Voluntary/reference (optional) is never required work, whatever goal it reads (_school_brief keeps it out of
                 # 必做); kind, pending state, a subject word, a title, a stored attachment or a publication day prove no action.
                 # Such a row is material still to be organized (it stays here, in the school inbox and its originals, unchanged).
-                material=not str(brief.get('goal') or '').strip() or purpose in ('optional','unknown')
+                material=unread or not str(brief.get('goal') or '').strip() or purpose in ('optional','unknown')
                 category=task_category((brief.get('title') or row['title']) if purpose in family_agent.PURPOSES else row['title'],purpose)
                 # A candidate reads its day from the same stored original words, publication and siblings as its accepted item.
                 m=metadata(app,c,row['child_id'],row['title'],row['due'],refs,publication_ref=family_agent.school_original_publication_ref(store,c,row),
@@ -1524,9 +1530,10 @@ def snapshot(app,start,end):
                 link=dict(target=str(link.get('item_id') or ''),change=str(link.get('change') or ''),refs=refs,title=str(brief.get('title') or row['title']),
                           lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()][:12],
                           siblings=[q for q in link.get('sibling_quotes') or [] if isinstance(q,str)]) if link else None
-                items.append(dict(id=row['id'],task_id='',kind='school',child_ids=[row['child_id']],title=row['title'],
+                if unread:relation=link=None
+                (unread_holds if unread else items).append(dict(id=row['id'],task_id='',kind='school',child_ids=[row['child_id']],title=(str(row['title'] or '').strip() or '学校资料')+'（还没读全，要求未知）' if unread else row['title'],
                     agenda=m,status='待核对',closed=False,closed_on='',body=row['body'],**({'relation':relation} if relation else {}),
-                    **({'school_material':True} if material else {}),
+                    **({'school_material':True} if material else {}),**({'school_unread':True,'refs':refs[:6]} if unread else {}),
                     **({'pending_link':link} if link else {})))
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store)
@@ -1559,7 +1566,7 @@ def snapshot(app,start,end):
         day=(first+dt.timedelta(days=offset)).isoformat()
         agenda.extend(dict(item,day=day) for item in items if visible_on(item,day))
     # Batch photo wrong records' concrete basis (read only), carried on the same inbox list to this module's day_view.
-    inbox=_Inbox(items+plans)
+    inbox=_Inbox(items+plans);inbox.unread_holds=unread_holds
     try:
         import family_photo_batch
         with app.connect() as c:
@@ -2305,12 +2312,16 @@ def _merged_progress(a, b):
 class _Inbox(list):
     """The inbox items as before (a plain list for every caller and for JSON), plus the read-only photo basis map."""
     photo_basis = {}
+    unread_holds = ()  # real unread placeholders from snapshot, read only by day_view as their own child's school material
 
 
 def day_view(inbox, tasks, records, child, day, today, wrong_source):
     """The list and each row's own facts for one child and day; closed rows that day stay findable in their own list."""
     by_task = {t['id']: t for t in tasks}
     mine = [x for x in inbox if child['id'] in (x.get('child_ids') or [])]
+    # This child's real unread placeholders join only as school material (shown, then split into `material` below like any
+    # material row): never the day's work, a version, an open/today count or a read state.
+    mine += [x for x in getattr(inbox, 'unread_holds', ()) if child['id'] in (x.get('child_ids') or []) and x.get('school_material')]
 
     def review_due(x):
         task = by_task.get(x.get('task_id')) if x.get('kind') == 'task' else None
@@ -2455,6 +2466,7 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
     # School material with no read action (unknown purpose or no read goal) is not this day's work and no item count: it
     # keeps its original message, attachments and organize state in the school inbox, and the day names it once per subject.
     material = [r for r in rows if r.get('material')]
+    unread_refs = {x['id']: x.get('refs') or [] for x in mine if x.get('school_unread')}
     rows = [r for r in rows if not r.get('material')]
     # A later lesson-day item (bring, in-class check, event) or a later item still waiting for its scope (待核对) the family
     # has not touched is not this day's work: it is listed in full on its own day and only named in one short 即将/待补 line
@@ -2481,7 +2493,7 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
                 wrong=[dict(subject=key, items=list(items)) for key, items in subject_filed([wrong_row(r) for r in wrong], lambda r: SUBJECT_GENERAL if str(r.get('subject') or '').strip() == '综合' else str(r.get('subject') or '').strip())],
                 upcoming=sorted(later, key=lambda u: (u['day'], u['subject'])),
                 undated=[dict(subject=key, items=list(items)) for key, items in subject_filed(undated, lambda r: r['subject'])],
-                materials=[dict(subject=key, items=[dict(id=r['id'], title=r['title'], published_at=r['published_at']) for r in items])
+                materials=[dict(subject=key, items=[dict(id=r['id'], title=r['title'], published_at=r['published_at'], **({'unread': True, 'refs': unread_refs[r['id']]} if r['id'] in unread_refs else {})) for r in items])
                            for key, items in subject_filed(material, lambda r: r['subject'])],
                 counts=dict(open=len(rows), closed=len(closed_rows), upcoming=len(later), material=len(material), undated=len(undated),
                             **{role: sum(r['when'] == role for r in rows) for role in DAY_ROLES}))
