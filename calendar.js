@@ -332,7 +332,8 @@ function groveMaterialLineHTML(view){const m=view.materials||[];return m.length?
 function groveUpcomingHTML(view){const u=view.upcoming||[];return u.length?`<p class="grove-upcoming small muted" data-grove-upcoming>即将/待补：${u.map(x=>`${esc(x.day.slice(5))} ${esc(x.title)}${x.pending_review?'（待补）':''}${x.change?'（'+esc(x.change)+'）':''}`).join('；')}</p>`:''}
 // Build 326: after the stock cleanup, the folded-away old messages have to stay visible and restorable — otherwise a
 // parent sees three cards and cannot tell where the other several hundred went.
-function groveArchivedState(){const a=data.agent||{};return {n:Math.max(0,Number(a.expired_count||0)),hidden:Math.max(0,Number(a.hidden_count||0)),items:Array.isArray(a.expired)?a.expired:[]}}
+// Always the current child's archive: its own count and pages, never another child's parked cards.
+function groveArchivedState(){const a=data.agent||{},b=(a.expired_by_child&&a.expired_by_child[child])||{};return {n:Math.max(0,Number(b.count||0)),hidden:Math.max(0,Number(a.hidden_count||0)),items:Array.isArray(b.items)?b.items:[]}}
 function groveArchivedLineHTML(){const st=groveArchivedState();if(!st.n)return '';
  return `<p class="grove-archived" data-grove-archived><button type="button" class="grove-archived-open" data-archived-open>另有 ${st.n} 条旧消息已自动收起</button><span class="grove-archived-hint">只是暂时收起，不会删除；可随时放回。</span></p>`}
 function groveArchivedItemHTML(x){const day=String(x.updated||'').slice(5,10);
@@ -342,14 +343,19 @@ function groveArchivedPanelHTML(){const st=groveArchivedState();
 // Every parked record stays reachable page by page in the same panel; nothing is restored or re-sorted by reading more.
 async function groveArchivedMore(btn){
  if(btn.dataset.busy)return;btn.dataset.busy='1';btn.disabled=true;const old=btn.textContent;btn.textContent='正在读取…';
+ const owner=child,a0=data.agent||{};
  try{
-  const a=data.agent||{};const have=Array.isArray(a.expired)?a.expired:[];
-  const r=await fetch('/api/agent/expired?offset='+have.length,{headers:{'X-Family-Token':data.token}});
+  const have=groveArchivedState().items;
+  const r=await fetch('/api/agent/expired?child_id='+encodeURIComponent(owner)+'&offset='+have.length,{headers:{'X-Family-Token':data.token}});
   const result=await r.json().catch(()=>({}));
   if(!r.ok)throw Error(result.error||'没能读取更多，请稍后再试');
-  const seen=new Set(have.map(x=>x.id));a.expired=have.concat((Array.isArray(result.expired)?result.expired:[]).filter(x=>x&&!seen.has(x.id)));
-  a.expired_count=Math.max(Number(result.expired_count||0),a.expired.length);data.agent=a;render();
- }catch(err){btn.disabled=false;delete btn.dataset.busy;btn.textContent=old;
+  // A page that returns after the child switched or the list reloaded belongs to another view: never append it.
+  if(child!==owner||data.agent!==a0||result.child_id!==owner)return;
+  const all=a0.expired_by_child=a0.expired_by_child||{},box=all[owner]=all[owner]||{count:0,items:[]};
+  const seen=new Set(box.items.map(x=>x.id));
+  box.items=box.items.concat((Array.isArray(result.expired)?result.expired:[]).filter(x=>x&&x.child_id===owner&&!seen.has(x.id)));
+  box.count=Math.max(Number(result.expired_count||0),box.items.length);render();
+ }catch(err){if(child!==owner||data.agent!==a0)return;btn.disabled=false;delete btn.dataset.busy;btn.textContent=old;
   const p=document.createElement('p');p.className='grove-archived-error';p.setAttribute('role','alert');p.textContent=err.message;btn.insertAdjacentElement('afterend',p)}
 }
 async function groveArchivedRestore(id,btn){
@@ -359,7 +365,8 @@ async function groveArchivedRestore(id,btn){
   const result=await r.json().catch(()=>({}));
   if(!r.ok)throw Error(result.error||'没能放回，请稍后再试');
   const a=data.agent||{};a.expired_count=Math.max(0,Number(a.expired_count||1)-1);a.expired=(a.expired||[]).filter(x=>x.id!==id);
-  if(!Number(a.expired_count))groveArchivedOpen=false;
+  const b=(a.expired_by_child||{})[child];if(b){b.count=Math.max(0,Number(b.count||1)-1);b.items=(b.items||[]).filter(x=>x.id!==id)}
+  if(!groveArchivedState().n)groveArchivedOpen=false;
   render();
   // The restored card is pending again: reread so it shows in the list instead of only leaving the archive.
   try{await load(false)}catch(e){}

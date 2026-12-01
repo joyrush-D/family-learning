@@ -103,8 +103,9 @@ class CleanupPendingTests(unittest.TestCase):
         self.assertEqual(self._dump(), before)
         self.assertIn('R1 noise', result.stdout)
         self.assertIn('R2 reference', result.stdout)
-        self.assertIn('R3 placeholder', result.stdout)
-        self.assertIn('R4 stale', result.stdout)
+        # Exact main/987ce12 parked the undated placeholder (R3) and the overdue reminder (R4) by age; a required card is
+        # never parked by age or a passed date now, so neither row is a decision line.
+        self.assertNotRegex(result.stdout, r'R[34].*(hold-old|stale-row|hold-undated)')
         self.assertIn('R5 duplicate', result.stdout)
         self.assertNotIn('带水彩笔', result.stdout)
 
@@ -118,19 +119,19 @@ class CleanupPendingTests(unittest.TestCase):
         result = self._run('--apply', '--run-id', 'run-1')
         self.assertEqual(result.returncode, 0, result.stderr)
         states = self._states()
-        for ident in ('hold-old', 'ref-row', 'noise-row', 'stale-row'):
+        for ident in ('ref-row', 'noise-row'):
             self.assertEqual(states[ident], 'expired', ident)
-        for ident in ('confirm-fresh', 'future-due', 'protected', 'duplicate-a', 'hold-undated'):
+        for ident in ('confirm-fresh', 'future-due', 'protected', 'duplicate-a', 'hold-undated', 'hold-old', 'stale-row'):
             self.assertEqual(states[ident], 'pending', ident)
         self.assertEqual(states['duplicate-b'], 'pending')
         self.assertEqual(states['accepted-1'], 'accepted')
         self.assertEqual(states['dismissed-1'], 'dismissed')
         c = sqlite3.connect(self.db)
         events = c.execute('SELECT item_id,actor,before,after,note FROM agent_item_events ORDER BY item_id').fetchall()
-        self.assertEqual(len(events), 4, events)
-        self.assertEqual({row[0] for row in events}, {'hold-old', 'ref-row', 'noise-row', 'stale-row'})
+        self.assertEqual(len(events), 2, events)
+        self.assertEqual({row[0] for row in events}, {'ref-row', 'noise-row'})
         self.assertTrue(all(row[1] == 'script:run-1' and row[2] == 'pending' and row[3] == 'expired' for row in events))
-        self.assertEqual({row[4] for row in events}, {'noise', 'reference', 'placeholder', 'stale'})
+        self.assertEqual({row[4] for row in events}, {'noise', 'reference'})
         self.assertEqual(c.execute('SELECT COUNT(*) FROM manual_tasks').fetchone()[0], 2)
         c.close()
         # The write changed no other table: the only new statements are the expired state and the event rows.
