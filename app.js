@@ -1879,7 +1879,7 @@ document.addEventListener('click',e=>{
 });
 
 function agentTime(value){return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'尚未记录或时间待核对'}
-function agentPending(childID){return (data.agent?.items||[]).filter(x=>x.state==='pending'&&!x.historical&&(!childID||x.child_id===childID)&&(!x.plan?.exam_result_pending||data.tasks.some(t=>t.id===x.task_id&&!taskClosed(t))))}
+function agentPending(childID){return (data.agent?.items||[]).filter(x=>(x.state==='pending'&&!x.historical||x.legacy_review)&&(!childID||x.child_id===childID)&&(!x.plan?.exam_result_pending||data.tasks.some(t=>t.id===x.task_id&&!taskClosed(t))))}
 // School evidence uses the existing record form and source key; it never completes a task.
 function resetSchoolRecord(){
  schoolRecordContext=null;const f=$('#recordForm');f.elements.subject.required=false;for(const key of ['child','source','category'])f.elements[key].disabled=false;f.elements.category.innerHTML=data.record_categories.map(v=>'<option>'+esc(v)+'</option>').join('');$('#courseRecordHint').classList.add('hide');
@@ -2305,6 +2305,7 @@ function agentHistoricalHTML(item){const c=data.children.find(c=>c.id===item.chi
 function schoolKnownBrief(item){const brief=item.kind==='school'&&item.plan?.school_task;return brief?.title&&brief?.goal?brief:null}
 function agentItemHTML(item,options={}){
  if(item.historical)return agentHistoricalHTML(item);
+ if(item.legacy_review)return `<article class="agent-item school-review" data-agent-item="${esc(item.id)}" data-agent-legacy><div class="task-meta"><span class="review-badge">既往并入 · 待决定</span></div><h3>${esc(item.title)}</h3><p class="small muted">${esc(item.legacy_review.note||'')}</p><div class="tasktools"><button data-agent-dismiss="${esc(item.id)}">保持原事项要求</button></div></article>`;
  const c=data.children.find(c=>c.id===item.child_id),care=item.care_id&&(data.care?.items||[]).some(c=>c.id===item.care_id),record=item.record_id&&data.records.some(r=>r.id===item.record_id),plan=item.plan&&typeof item.plan==='object'&&Object.keys(item.plan).length;
  const brief=item.plan?.school_task;
  const isPlannedCare=item.kind==='care'&&plan, reviewPlan=item.kind==='review'&&plan,needsDetails=item.kind==='school'&&item.needs_task_details&&item.state==='pending'&&!schoolKnownBrief(item),reviewGap=brief?.state==='review'&&Boolean(brief?.reason);
