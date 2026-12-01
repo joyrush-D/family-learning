@@ -674,6 +674,14 @@ class ImageOriginalDateScopeTests(unittest.TestCase):
         self.assertEqual(family_agenda.completion_day(self.FOLLOW, '', DAY + 'T16:02:00', ''), '')  # no written timezone
 
 import datetime as _p8_dt
+import json
+
+
+def family_agent_fold(f, r):
+    import family_agent
+    return family_agent._fold_school_follows(f.app, r['store'], f.now)
+
+
 import unittest as _p8_unittest
 from unittest.mock import patch as _p8_patch
 
@@ -1025,6 +1033,79 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                     store.act(dict(id=r['pending'], action='accept'))
                 self.assertIn('school_older_restatement', repr((refused.exception.args, vars(refused.exception))))
                 self.assertEqual(before, self._raw_rows(f))
+
+    # Phase 18: the two frozen actual parsed replies (exact fields; only task_target_id is remapped, asserted, to this store's task).
+    FROZEN = {'01': {'title_quote': '再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，周五交。', 'due': '2026-11-06', 'task_title': '数学：完成《每日练习》第26页1—4题', 'task_goal': '完成数学《每日练习》第26页第1—4题。\n今晚完成并请家长签字。\n周五交给老师。', 'task_advice': '可先按题号逐题完成，做完后自查再请家长签字。', 'task_change': 'same', 'task_target_id': 'AGENT-161fd35f7650f98847b2b200', 'task_state': 'ready', 'task_reason': '本条为同一发布者对该已保存数学《每日练习》事项的再次提醒，发送时间早于已采用的更晚原消息，按较早提醒处理，不改变原事项。', 'task_purpose': 'learning', 'task_submission': '今晚完成并家长签字，周五交给老师。'}, '02': {'title_quote': '再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，周五交给组长。', 'due': '2026-11-06', 'task_title': '数学：完成《每日练习》第26页第1—4题', 'task_goal': '完成数学《每日练习》第26页第1—4题。\n今晚完成。\n请家长签字。\n周五交给组长。', 'task_advice': '可先按题号逐题完成，做完后请家长检查并签字，周五记得交给组长。', 'task_change': 'same', 'task_target_id': 'AGENT-161fd35f7650f98847b2b200', 'task_state': 'ready', 'task_reason': '本条为同一发布者对该已保存数学《每日练习》事项的再次提醒，对象、范围与提交方式一致，仅题号范围按本条原文归纳。', 'task_purpose': 'learning', 'task_submission': '周五交给组长，家长签字。'}}
+
+    def _fold_case(self, key, legacy=False):
+        import family_agent
+        p = self.FROZEN[key]
+        f = self._store('2026-11-04T18:30:00+08:00')
+        first = self._ingest(f, 'h-m01', '2026-11-04T15:40:00+08:00', self.ORIGINAL, 'fiction-math')
+        fixed = self._ingest(f, 'h-m09', '2026-11-04T17:00:00+08:00', self.CORRECTION, 'fiction-math')
+        item = self._save(f, 'p18-current', *self.CURRENT, '2026-11-06', [(first, self.ORIGINAL), (fixed, self.CORRECTION)], quote=self.ORIGINAL)
+        task_id = f.store.act(dict(id=item, action='accept'))['task_id']
+        late = self._ingest(f, 'h-m04', '2026-11-04T16:00:00+08:00', p['title_quote'], 'fiction-math')
+        self.assertEqual((p['task_change'], p['task_state']), ('same', 'ready'))
+        self.assertTrue(p['task_target_id'].startswith('AGENT-') and task_id.startswith('AGENT-'))  # the only remap: frozen target -> this task
+        # _select keeps SAME + target and normalizes the brief to review (Root's trace); saved as the normal tick saves it.
+        pending = self._save(f, 'p18-late', p.get('task_title') or p['title_quote'], p['task_goal'], p['due'], [(late, p['title_quote'])],
+                             change='same', target=task_id, state='review', reason=p.get('task_reason', ''), advice=p.get('task_advice', ''),
+                             submission=p.get('task_submission', ''), quote=p['title_quote'])
+        with f.app.connect() as c: before = [dict(t) for t in f.app.tasks(c) if t['id'] == task_id][0]
+        store = self._app_store(f)
+        if legacy:  # c916's unconditional fold, reproduced through the real fold path with the old verdict
+            with _p8_patch.object(family_agent, '_school_same_proof', return_value='same'):
+                folded = family_agent._fold_school_follows(f.app, store, f.now)
+        else:
+            folded = family_agent._fold_school_follows(f.app, store, f.now)
+        with f.app.connect() as c: after = [dict(t) for t in f.app.tasks(c) if t['id'] == task_id][0]
+        return dict(f=f, task_id=task_id, pending=pending, late=late, folded=folded, before=before, after=after, store=store)
+
+    def _day_row(self, r):
+        import family_agenda
+        day = family_agenda.snapshot(r['f'].app, '2026-11-04', '2026-11-06')
+        return day, next(x for x in day['inbox'] if x.get('kind') == 'task' and x.get('task_id') == r['task_id'])
+
+    def test_s_frozen_true_older_same_reminder_folds_as_history_only(self):
+        r = self._fold_case('01'); f = r['f']
+        self.assertEqual(r['folded'], 1)
+        self.assertEqual(r['after']['action'], r['before']['action'])  # no old 1—4 line appended to the current script
+        self.assertIn('1—4题', r['after']['source'])  # the raw reminder stays readable as provenance
+        with f.store._db() as c: row = c.execute('SELECT state,plan FROM agent_items WHERE id=?', (r['pending'],)).fetchone()
+        self.assertEqual((row['state'], json.loads(row['plan'])['school_same_receipt']['proof']), ('accepted', 'history'))
+        before = self._raw_rows(f)
+        day, task = self._day_row(r)
+        self.assertNotIn('version', task)
+        self.assertEqual(self._app_store(f).snapshot()['pending_count'], 0)
+        self.assertEqual(before, self._raw_rows(f))  # read only
+        self.assertEqual(family_agent_fold(f, r), 0)  # a repeated tick folds nothing again
+
+    def test_s_frozen_new_recipient_same_reply_stays_visible_review(self):
+        r = self._fold_case('02'); f = r['f']
+        self.assertEqual(r['folded'], 0)
+        self.assertEqual(r['after']['action'], r['before']['action'])
+        with f.store._db() as c: self.assertEqual(c.execute('SELECT state FROM agent_items WHERE id=?', (r['pending'],)).fetchone()[0], 'pending')
+        day, task = self._day_row(r)
+        self.assertEqual(task['version']['state'], 'review')
+        self.assertIn('组长', '\n'.join(line for n in task['version']['notices'] for line in n['lines']))
+        snap = self._app_store(f).snapshot()
+        self.assertNotIn('historical', next(x for x in snap['items'] if x['id'] == r['pending']))
+        self.assertEqual(snap['pending_count'], 1)
+        self.assertEqual(family_agent_fold(f, r), 0)
+
+    def test_s_legacy_auto_folds_are_read_again_through_the_shared_proof(self):
+        bad = self._fold_case('02', legacy=True); f = bad['f']
+        self.assertEqual(bad['folded'], 1)  # the c916 fold accepted the new 组长 obligation silently
+        before = self._raw_rows(f)
+        day, task = self._day_row(bad)
+        self.assertEqual(task['version']['state'], 'review')  # it reappears for the parent's decision
+        self.assertEqual(task['version']['pending_id'], bad['pending'])
+        self.assertNotIn(bad['pending'], [x['id'] for x in day['inbox']])
+        self.assertEqual(before, self._raw_rows(f))  # zero writes: raw accepted row, receipt and task text unchanged
+        good = self._fold_case('01', legacy=True)
+        day, task = self._day_row(good)
+        self.assertNotIn('version', task)  # the true older reminder stays history
 
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda

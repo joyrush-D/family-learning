@@ -1557,7 +1557,11 @@ def snapshot(app,start,end,connection=None):
             store=family_agent.Store(app.connect,app.profiles,app.DATA,initialize=False);cited_by=_cited_by(c)
             try: agent_config=store._config()  # configured sources: an unread hold names only its own child's source refs
             except Exception: agent_config={}
-            for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND state='pending' ORDER BY created DESC,id DESC"):
+            # Pending notices, and legacy same auto-folds (accepted onto a task by a fold that trusted the reply's same): those are
+            # read again, read only, through the same shared proof, never trusted for being accepted.
+            for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND (state='pending' OR (state='accepted' AND json_extract(plan,'$.school_same_receipt') IS NOT NULL "
+                                 "AND json_extract(plan,'$.school_duplicate_of') IS NOT NULL AND json_extract(plan,'$.school_task.change')='same' "
+                                 "AND json_extract(plan,'$.school_task.target_id') LIKE 'AGENT-%')) ORDER BY created DESC,id DESC"):
                 plan=json.loads(row['plan']);brief=plan.get('school_task',{})
                 keep=bool((plan or {}).get('school_keep'));tier=_school_tier(row,plan) if row['child_id'] in ids else ''
                 # A real unread placeholder (hold) still waits for its original: whatever partial title, goal or purpose its
@@ -1583,7 +1587,7 @@ def snapshot(app,start,end,connection=None):
                 m.update(subject_fields(row['title'],_stored_date_quote(plan),saved=str((plan.get('school_learning') or {}).get('subject') or '')))
                 relation=(dict(change=brief['change'],target_id=brief['target_id'],refs=refs,title=str(brief.get('title') or row['title']),
                                lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()][:12])
-                          if brief.get('change') in ('update','append') and brief.get('target_id') else None)
+                          if (brief.get('change') in ('update','append') or brief.get('change')=='same' and str(brief.get('target_id') or '').startswith('AGENT-')) and brief.get('target_id') else None)
                 link=plan.get('school_pending_of') if isinstance(plan.get('school_pending_of'),dict) else None
                 link=dict(target=str(link.get('item_id') or ''),change=str(link.get('change') or ''),refs=refs,title=str(brief.get('title') or row['title']),
                           lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()][:12],
@@ -1592,9 +1596,10 @@ def snapshot(app,start,end,connection=None):
                 (unread_holds if unread else items).append(dict(id=row['id'],task_id='',kind='school',child_ids=[row['child_id']],title=row['title'],
                     agenda=m,status='待核对',closed=False,closed_on='',body=row['body'],**({'relation':relation} if relation else {}),
                     **({'school_material':True} if material else {}),**({'school_unread':True,'refs':family_agent.own_message_refs(agent_config,row['child_id'],refs)[:6],'reason':str(brief.get('reason') or '')[:200],'known':str(brief.get('goal') or '')[:400]} if unread else {}),
-                    **({'pending_link':link} if link else {})))
+                    **({'pending_link':link} if link else {}),**({'legacy_fold':True} if row['state']=='accepted' else {})))
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store,proved)
+            items=[x for x in items if not x.get('legacy_fold')]  # a legacy fold is only ever read onto its own task's card
         study=[]
         if 'study_items' in tables:
             for row in c.execute('SELECT * FROM study_items ORDER BY day,rowid'):
@@ -2252,7 +2257,7 @@ def _restatement_covered(said,basis):
     return all(not (rest:=_RESTATE_STRIP.sub('',clause)) or rest in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
 
-def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset()):
+def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),folded=frozenset(),older=True):
     """One notice sent before this item's own already adopted later original (a 17:00 correction), by that same verified
     publisher, on the one open item of this child and subject holding every object it names, is that item's historical
     reminder arriving late, never a new version. Each message's own sending time decides; arrival order proves nothing, and
@@ -2262,7 +2267,9 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset()):
     if rel.get('change') not in ('update','same','append'):return False
     adopted=[str(p.get('ref','')) for p in a.get('publications') or [] if str(p.get('ref','')).startswith('message:')]
     refs=[str(r) for r in rel.get('refs') or []]
-    if len(adopted)<2 or not refs or set(refs)&set(adopted):return False
+    # An original only folded onto the item without this proof (a legacy auto-fold) is no adopted basis: it cannot prove itself.
+    adopted=[r for r in adopted if r not in folded]
+    if len(adopted)<(2 if older else 1) or not refs or set(refs)&set(adopted):return False
     def stamp(ref):return sent_at(str((_message(c,ref)[0] or {}).get('time') or ''))
     def publisher(ref):
         if not _read_publisher(c,ref) or not _wholly_read(c,store,child,ref):return ''
@@ -2276,7 +2283,7 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset()):
     who={publisher(r) for r in refs+adopted}
     if len(who)!=1 or '' in who:return False
     # The already applied later original: one adopted after the first, sent after this notice.
-    if not any(t>max(sent) for t in adopted_at[1:]):return False
+    if older and not any(t>max(sent) for t in adopted_at[1:]):return False
     said='\n'.join(str((_message(c,r)[0] or {}).get('text') or '') for r in refs)
     if re.search(_VERSION_CANCEL,said):return False
     # Proof is the item's own adopted originals only, never this notice or another notice still waiting for review: every
@@ -2302,6 +2309,7 @@ def _one_affair_versions(c,items,store,proved=None):
     tasks={x['task_id']:x for x in items if x['kind']=='task'};notices={}
     # Originals still only on an unadopted notice prove nothing about the item's adopted requirement.
     pending_refs={str(r) for y in items if y.get('kind')!='task' for r in list(y.get('refs') or [])+list((y.get('relation') or {}).get('refs') or [])}
+    folded_refs={str(r) for y in items if y.get('legacy_fold') for r in (y.get('relation') or {}).get('refs') or []}
     for x in items:
         rel=x.get('relation')
         if rel and rel['target_id'] in tasks and tasks[rel['target_id']]['child_ids']==x['child_ids']:notices.setdefault(rel['target_id'],[]).append(x)
@@ -2390,12 +2398,20 @@ def _one_affair_versions(c,items,store,proved=None):
                      publications=publications(n['agenda']),published_at=str(n['agenda'].get('published_at') or '')) for n in group]
         # A proven older restatement (_older_restatement) is a historical reminder arriving late: no version and nothing for
         # the parent to sort; its original stays on the item and every current requirement, day and family state stays.
-        if why and set(why)<=_RESTATEMENT_ANSWERED and _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs):
+        # The one shared proof: a late older reminder (history), a same notice every requirement of which the adopted originals
+        # already hold (same), else a visible review version. The reply's own change/state/reason is never the authority.
+        kind=''
+        if why and set(why)<=_RESTATEMENT_ANSWERED:
+            kind=('history' if _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs)
+                  else 'same' if rel['change']=='same' and _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs,older=False)
+                  else '')
+        if kind:
             pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if p not in pubs]
             task['agenda']=dict(a,publications=pubs)
             if proved is not None:  # the one proof every view and the accept refusal reuse; the raw card stays pending
-                proved[x['id']]=dict(task_id=task_id,refs=[str(r) for r in rel.get('refs') or []],
-                                     note='较早发出的同一事项提醒，在已采用的更晚更正之后才到达；原事项要求不变，原文已并入原事项出处。')
+                proved[x['id']]=dict(task_id=task_id,refs=[str(r) for r in rel.get('refs') or []],kind=kind,
+                                     note='较早发出的同一事项提醒，在已采用的更晚更正之后才到达；原事项要求不变，原文已并入原事项出处。' if kind=='history'
+                                     else '同一事项的再次提醒，每项要求都已在原事项中；原文已并入原事项出处。')
             continue
         if not why:
             pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if p not in pubs]
