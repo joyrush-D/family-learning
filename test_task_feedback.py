@@ -272,7 +272,7 @@ def settle(before):
         if thread is not threading.current_thread() and thread.name!='synthetic-server': thread.join(10)
 
 with tempfile.TemporaryDirectory(prefix='synthetic-task-feedback-wal-') as folder:
-    root=Path(folder); data=root/'private'; data.mkdir(); started=set(threading.enumerate())
+    root=Path(folder).resolve(); data=root/'private'; data.mkdir(); started=set(threading.enumerate())
     with patch.multiple(app, ROOT=root, DATA=data, DB=data/'family.sqlite3'), \
          patch.object(app.family_llm,'_chat_json',side_effect=AssertionError('model/network forbidden')) as model:
         (root/'家庭运行规则.md').write_text('| child-1 | 示例甲 | 男 | 10岁 | 四年级 |\n')
