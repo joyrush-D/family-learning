@@ -701,6 +701,8 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
     CHILD_SIGNS_PARENT_CHECKS = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，孩子自己签名后交给家长核对，周五交给数学老师。'
     CHILD_SIGNS_PARENT_CHECKS_CURRENT = ('数学：完成《每日练习》第26页第1—3题', '完成数学《每日练习》第26页第1—3题；第4题不做。\n每题写出算式并验算。\n孩子自己签名后交给家长核对。\n周五交给老师。')
     UNBOUND_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，做完签字，周五交给数学老师。'
+    NO_PARENT_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，不用家长签字，周五交给数学老师。'
+    TWO_SIGNERS_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，孩子自己签名，再请家长签字，周五交给数学老师。'
     TEACHER_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，周五交老师签字。'
 
     def _store(self, now):
@@ -775,8 +777,9 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                     shown=[r for g in view['groups'] for r in g['items'] if r.get('task_id') == task_id])
 
     def test_f01_older_reminder_after_an_adopted_correction_is_history_not_a_review(self):
-        # Phase 11: an unbound signer (the raw reply's own 今晚做、签字) proves nothing, so that exact text stays review (negatives).
-        for name, text in (('no signature', self.SAFE_REMINDER), ('same named signer', self.SAME_SIGNER_REMINDER)):
+        # Phase 12 restores the frozen raw reply's own reminder (今晚做、签字): its generic signature carries the one adopted
+        # positive signer (请家长签字 / 家长签字不变), so it is history. No signature / same named signer are extra, not substitutes.
+        for name, text in (('frozen raw reminder', None), ('no signature', self.SAFE_REMINDER), ('same named signer', self.SAME_SIGNER_REMINDER)):
             with self.subTest(name):
                 r = self._f01(text=text)
                 self.assertEqual(self._state(r['before']), self._state(r['after']))
@@ -789,18 +792,20 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                 self.assertNotIn('version', r['shown'][0])
 
     def test_f01_review_protection_stays_for_every_unproven_or_later_notice(self):
-        for name, kwargs in (('other publisher', dict(sender_id='fiction-other', text=self.SAFE_REMINDER)),
-                             ('later expansion', dict(time='2026-11-04T18:00:00+08:00', text='再更正今天数学《每日练习》：第26页1—4题都要做，今晚做，请家长签字，周五交。')),
+        for name, kwargs in (('other publisher', dict(sender_id='fiction-other')),
+                             ('later expansion', dict(time='2026-11-04T18:00:00+08:00', text='再更正今天数学《每日练习》：第26页1—4题都要做，今晚做、签字，周五交。')),
                              ('older cancel', dict(text='今天数学《每日练习》第26页取消，不用做了。')),
-                             ('second candidate item', dict(second=True, text=self.SAFE_REMINDER)),
-                             ('unknown sending time', dict(unknown=True, text=self.SAFE_REMINDER)),
+                             ('second candidate item', dict(second=True)),
+                             ('unknown sending time', dict(unknown=True)),
                              ('unnamed independent action', dict(text='数学：另外写一句解题想法。', notice=dict(title='数学：写解题想法', change='append'))),
                              ('same book independent action', dict(text='数学《每日练习》：另外写一句解题想法。',
                                                                    notice=dict(title='数学：在《每日练习》写解题想法', change='append'))),
-                             ('new count', dict(text='再提醒今天那份数学《每日练习》：第26页1—5题，今晚做，请家长签字，周五交。',
+                             ('new count', dict(text='再提醒今天那份数学《每日练习》：第26页1—5题，今晚做、签字，周五交。',
                                                 notice=dict(title='数学：完成《每日练习》第26页1—5题', change='update', due='2026-11-06'))),
-                             ('new standard', dict(text='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做，请家长签字，用红笔写出解题想法，周五交。')),
-                             ('unbound signer in the late notice (raw reply text)', dict(text=self.REMINDER)),
+                             ('new standard', dict(text='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，用红笔写出解题想法，周五交。')),
+                             ('negated parent signature in the originals', dict(text=self.SAME_SIGNER_REMINDER, original=self.NO_PARENT_SIGN_ORIGINAL,
+                                                                                correction=self.RANGE_ONLY_CORRECTION)),
+                             ('generic signature over two adopted signers', dict(original=self.TWO_SIGNERS_ORIGINAL, correction=self.RANGE_ONLY_CORRECTION)),
                              ('child signs then parent checks', dict(text=self.PARENT_SIGN_NOTICE, original=self.CHILD_SIGNS_PARENT_CHECKS,
                                                                      correction=self.RANGE_ONLY_CORRECTION, current=self.CHILD_SIGNS_PARENT_CHECKS_CURRENT)),
                              ('unbound signer in the originals', dict(text=self.SAME_SIGNER_REMINDER, original=self.UNBOUND_SIGN_ORIGINAL,
@@ -828,7 +833,7 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
 
     def test_d_a_proven_historical_reminder_asks_nothing_and_accept_is_refused(self):
         import family_agent
-        r = self._f01(text=self.SAFE_REMINDER); f = r['f']; store = self._app_store(f); before = self._raw_rows(f)
+        r = self._f01(); f = r['f']; store = self._app_store(f); before = self._raw_rows(f)
         snap = store.snapshot()
         item = next(x for x in snap['items'] if x['id'] == r['pending'])
         self.assertEqual(item['state'], 'pending')
@@ -857,24 +862,32 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
     def test_a_the_signer_is_bound_to_the_signature_itself(self):
         import family_agenda
         actors, covered = family_agenda._sign_actors, family_agenda._restatement_covered
-        self.assertEqual(actors('孩子自己签名后交给家长核对'), {'child'})
-        self.assertEqual(actors('完成后请家长签字'), {'parent'})
-        self.assertEqual(actors('由家长在练习纸上签名'), {'parent'})
-        self.assertEqual(actors('周五交老师签字'), {'teacher'})
-        self.assertEqual(actors('今晚做、签字'), {''})
-        self.assertEqual(actors('请签字'), {''})
+        self.assertEqual(actors('孩子自己签名后交给家长核对'), {('child', False)})
+        self.assertEqual(actors('完成后请家长签字'), {('parent', False)})
+        self.assertEqual(actors('由家长在练习纸上签名'), {('parent', False)})
+        self.assertEqual(actors('周五交老师签字'), {('teacher', False)})
+        self.assertEqual(actors('今晚做、签字'), {('', False)})
+        self.assertEqual(actors('请签字'), {('', False)})
+        self.assertEqual(actors('不用家长签字'), {('parent', True)})
+        self.assertEqual(actors('家长不用签字'), {('parent', True)})
+        self.assertEqual(actors('无需签字'), {('', True)})
+        self.assertFalse(covered(self.SAME_SIGNER_REMINDER, self.NO_PARENT_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+        self.assertFalse(covered(self.REMINDER, self.NO_PARENT_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+        self.assertFalse(covered(self.REMINDER, self.TWO_SIGNERS_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+        self.assertFalse(covered(self.REMINDER, self.UNBOUND_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+        self.assertFalse(covered('再提醒今天那份数学《每日练习》：第26页1—4题，今晚做，不用家长签字，周五交。', self.ORIGINAL + '\n' + self.CORRECTION))
         self.assertEqual(actors('每题写出算式并验算'), set())
         self.assertFalse(covered(self.PARENT_SIGN_NOTICE, self.CHILD_SIGNS_PARENT_CHECKS + '\n' + self.RANGE_ONLY_CORRECTION))
         self.assertFalse(covered(self.PARENT_SIGN_NOTICE, self.CHILD_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
         self.assertFalse(covered(self.SAME_SIGNER_REMINDER, self.UNBOUND_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
         self.assertFalse(covered(self.SAME_SIGNER_REMINDER, self.TEACHER_SIGN_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
-        self.assertFalse(covered(self.REMINDER, self.ORIGINAL + '\n' + self.CORRECTION))
+        self.assertTrue(covered(self.REMINDER, self.ORIGINAL + '\n' + self.CORRECTION))  # phase 12: frozen F01 restored
         self.assertTrue(covered(self.SAME_SIGNER_REMINDER, self.ORIGINAL + '\n' + self.CORRECTION))
         self.assertTrue(covered(self.SAFE_REMINDER, self.ORIGINAL + '\n' + self.CORRECTION))
 
     def test_d_accept_proves_history_inside_its_own_write_transaction(self):
         import family_agent, family_agenda
-        r = self._f01(text=self.SAFE_REMINDER); f = r['f']; store = self._app_store(f); before = self._raw_rows(f)
+        r = self._f01(); f = r['f']; store = self._app_store(f); before = self._raw_rows(f)
         seen, real = [], family_agenda.historical_notices
         def spy(app, connection=None):
             seen.append(connection is not None and bool(getattr(connection, 'in_transaction', False)))
@@ -888,7 +901,7 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
 
     def test_d_a_changed_basis_is_proven_again_never_refused_stale(self):
         import family_agent, json
-        r = self._f01(text=self.SAFE_REMINDER); f = r['f']; store = self._app_store(f)
+        r = self._f01(); f = r['f']; store = self._app_store(f)
         self.assertIn('historical', next(x for x in store.snapshot()['items'] if x['id'] == r['pending']))
         with f.store._db() as c:  # its sending time lost after the first proof: nothing proves it older any more
             row = c.execute('SELECT payload FROM agent_messages WHERE source_id=? AND id=?', (f.source['id'], 'h-m04')).fetchone()

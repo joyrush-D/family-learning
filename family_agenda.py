@@ -2100,18 +2100,38 @@ _RESTATE_STRIP=re.compile('|'.join((r'《[^》]{1,40}》',_RESTATE_COUNT,
 # The signer bound to a signature predicate itself: the actor word directly before it, after 请/由/让 and before an optional
 # 在…上 place (请家长签字、孩子自己签名、由家长在练习纸上签名). A word elsewhere in the clause (…签名后交给家长核对) never names it.
 _SIGN_VERB=r'签字|签名|签上|签好'
-_SIGNER_BOUND=re.compile(r'(家长|爸爸|妈妈|父母|监护人|班主任|老师|孩子|学生|本人|自己)(?:自己|本人|亲自)?(?:在[^，,。；;、！!？?\n]{0,12}?上)?(?:'+_SIGN_VERB+r')$')
+# A negation bound there too (不用家长签字、家长不用签字、无需签字) makes it an exemption, never a positive signature requirement.
+_SIGN_NEG=r'不用|不需要|不需|无需|不必|不要|别|勿|免|不'
+_SIGNER_BOUND=re.compile(r'(?P<neg1>'+_SIGN_NEG+r')?(?:请|由|让)?(?P<actor>家长|爸爸|妈妈|父母|监护人|班主任|老师|孩子|学生|本人|自己)?(?:自己|本人|亲自)?'
+                         r'(?P<neg2>'+_SIGN_NEG+r')?(?:在[^，,。；;、！!？?\n]{0,12}?上)?(?:'+_SIGN_VERB+r')$')
 _SIGNER_ROLE={'家长':'parent','爸爸':'parent','妈妈':'parent','父母':'parent','监护人':'parent','班主任':'teacher','老师':'teacher',
               '孩子':'child','学生':'child','本人':'child','自己':'child'}
 
 
 def _sign_actors(text):
-    """The signer of each signature predicate, read only where it binds to that predicate; '' when none is bound there."""
+    """(signer, negated) of each signature predicate, read only where they bind to that predicate; signer '' when none is
+    bound there. A word elsewhere in the clause (…签名后交给家长核对) is neither its signer nor its polarity."""
     text=text or '';out=set()
     for verb in re.finditer(_SIGN_VERB,text):
         bound=_SIGNER_BOUND.search(re.split(r'[，,。；;！!？?\n、]',text[max(0,verb.start()-24):verb.end()])[-1])
-        out.add(_SIGNER_ROLE[bound.group(1)] if bound else '')
+        out.add((_SIGNER_ROLE.get(bound.group('actor') or '',''),bool(bound.group('neg1') or bound.group('neg2'))) if bound else ('',False))
     return out
+
+
+def _signers_covered(said_signs,basis_signs):
+    """Each signature the notice asks for is already the adopted originals' own. A named signer signs positively there and is
+    never exempted there; a generic one (今晚做、签字) only carries the one positive named signer there when that is the sole
+    signature responsibility (no unnamed, negated or second signer). A negated signature here needs that same exemption there
+    and no positive one; a negated one there proves no positive one here."""
+    positive={actor for actor,negated in basis_signs if not negated}
+    exempt={actor for actor,negated in basis_signs if negated}
+    for actor,negated in said_signs:
+        if negated:
+            if (actor,True) not in basis_signs or (actor in positive if actor else bool(positive)):return False
+        elif actor:
+            if actor not in positive or actor in exempt or '' in exempt:return False
+        elif len(positive)!=1 or '' in positive or exempt:return False
+    return True
 
 
 def _restatement_covered(said,basis):
@@ -2124,9 +2144,8 @@ def _restatement_covered(said,basis):
     if re.search(F._SCHOOL_SIGN,said) and not re.search(F._SCHOOL_SIGN,basis):return False
     # Who signs is part of the requirement: a named signer (家长、老师、孩子自己) must sign in the adopted originals too; a
     # child's own signature never covers a parent's, and an unnamed signer there proves no named one here.
-    # An unbound signer here (请签字、今晚做、签字) proves nothing of whose signature it asks; an unbound one there proves no named one.
-    said_signs,basis_signs=_sign_actors(said),_sign_actors(basis)-{''}
-    if '' in said_signs or not said_signs<=basis_signs:return False
+    # Each signature asked here must be the adopted originals' own, by signer and by polarity (_signers_covered).
+    if not _signers_covered(_sign_actors(said),_sign_actors(basis)):return False
     kept=_RESTATE_STRIP.sub('',flat)
     return all(not (rest:=_RESTATE_STRIP.sub('',clause)) or rest in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
