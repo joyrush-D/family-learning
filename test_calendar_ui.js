@@ -499,6 +499,39 @@ test('list materials request the exact task and reject unscoped or wrong-task or
  let release;s=state();c.apiFetch=()=>new Promise(resolve=>release=resolve);const read=c.readSchoolOriginal();c.child='小岚';release({ok:true,json:async()=>value()});await read;assert.equal(s.view,null,'late reply cannot cross into the next child');
  c.child='小溪';s=state();c.apiFetch=()=>new Promise(resolve=>release=resolve);const changed=c.readSchoolOriginal();task.source='Agent建议:changed';release({ok:true,json:async()=>value()});await changed;assert.equal(s.view,null,'changed task source rejects the prior material');
 });
+test('a legacy original without a recorded range opens on the first click as its own raw teacher words, never as task material',async()=>{
+ const h=harness(),c=h.ctx,core=readFileSync(__dirname+'/app.js','utf8'),ref='message:synthetic-group:h-m04';
+ const text='再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，周五交。请组长周五收齐。';
+ const task={id:'AGENT-synthetic-legacy',title:'数学：完成《每日练习》第26页第1—3题',child:'小溪',school_origin:true,source:'Agent建议:synthetic-item\n'+ref};c.data.tasks=[task];
+ const dialog={innerHTML:'',open:true,close(){this.open=false},querySelectorAll(){return[]}};
+ Object.assign(c,{schoolOriginal:null,schoolOriginalPending:()=>false,syntheticSchoolDialog:()=>dialog,AbortSignal,URLSearchParams});
+ vm.runInContext(core.slice(core.indexOf('function verifySchoolOriginal('),core.indexOf('// One click reads one address')),c);
+ Object.assign(c,{schoolPdfDocuments:()=>[],schoolPageLinks:()=>[],agentTime:t=>'T='+t,uploadHTML:a=>'FILE='+a.id});
+ vm.runInContext(core.slice(core.indexOf('function taskSchoolMaterialHTML('),core.indexOf('function drawTaskSchoolResources(')),c);
+ const start=core.indexOf('function paintSchoolOriginal('),paint=core.slice(start,core.indexOf('\n}\n',start)+3);
+ assert.equal(paint.split("$('#schoolOriginalDialog')").length,2,'the real painter; only its dialog lookup is synthetic');
+ vm.runInContext(paint.replace("$('#schoolOriginalDialog')",'syntheticSchoolDialog()'),c);
+ const message={id:'h-m04',kind:'text',sender:'虚构周老师',sender_id:'fiction-math',text,time:'2026-11-04T16:00:00+08:00',unread:false};
+ const view=(extra={})=>({child_id:'child-a',source_id:'synthetic-group',message_id:'h-m04',source_name:'虚构班级',message,attachments:[],unavailable_attachment_ids:[],nearby_materials:[],media:null,material_draft:null,pdf_material:null,pages:[],task_id:task.id,action_material:{scoped:false,source_message_only:true,quotes:[]},...extra});
+ const state=()=>c.schoolOriginal={identity:{child_id:'child-a',source_id:'synthetic-group',message_id:'h-m04'},taskMaterialID:task.id,taskMaterialSource:task.source,view:null,busy:false,fullSource:false};
+ let s=state(),calls=[];c.apiFetch=async path=>{calls.push(path);return{ok:true,json:async()=>view()}};await c.readSchoolOriginal();
+ assert.equal(new URL(calls[0],'https://synthetic.invalid').searchParams.get('task_id'),task.id);assert.equal(s.error,'');assert.equal(s.view.task_id,task.id);
+ let html=dialog.innerHTML;
+ assert.ok(html.includes(text),'the first click shows the actual raw teacher words, the group-leader line included');
+ for(const shown of [/<h2>数学：完成《每日练习》第26页第1—3题[^<]*老师原消息<\/h2>/,/data-task-source-only/,/<blockquote[^>]*data-task-source-text>再提醒今天那份数学《每日练习》：第26页1—4题/,/虚构周老师/,/虚构班级/,/T=2026-11-04T16:00:00\+08:00/,/data-school-task-source>查看老师完整原消息/,/data-school-original-close>返回列表/])assert.match(html,shown);
+ for(const claim of [/本项资料<\/h2>/,/AI 已整理/,/以上为AI整理/,/本项没有关联附件/,/FILE=/,/data-task-material-originals/,/data-school-original-retry/])assert.doesNotMatch(html,claim);
+ for(const bad of [view({attachments:[{id:'unproved-worksheet'}]}),view({unavailable_attachment_ids:['unproved-receipt']}),view({pdf_material:{upload_id:'unproved-pdf'}}),view({pages:[{url:'https://synthetic.invalid/unproved-page'}]}),view({media:{explanation:'unproved-voice'}}),view({message:{...message,unread:true}}),view({action_material:{scoped:false,source_message_only:true,quotes:[{text:'unproved-quote',upload_ids:[],pages:[]}]}}),view({action_material:{scoped:false,quotes:[]}}),view({task_id:'other-task'})]){
+  s=state();c.apiFetch=async()=>({ok:true,json:async()=>bad});await c.readSchoolOriginal();
+  assert.equal(s.view,null);assert.match(s.error,/本项资料范围尚未核明/);assert.doesNotMatch(dialog.innerHTML,/unproved-|FILE=|data-task-source-only/);
+  if(bad.task_id===task.id)assert.throws(()=>c.taskSchoolMaterialHTML(bad),/本项资料范围尚未核明/);
+ }
+ s=state();c.apiFetch=async()=>({ok:true,json:async()=>view({child_id:'child-b'})});await c.readSchoolOriginal();assert.equal(s.view,null);assert.match(s.error,/原件归属暂时无法核对/);
+ let release;s=state();c.apiFetch=()=>new Promise(resolve=>release=resolve);const late=c.readSchoolOriginal();c.child='小岚';release({ok:true,json:async()=>view()});await late;
+ assert.equal(s.view,null,'a late source-only reply cannot cross into the next child');assert.equal(dialog.open,false);assert.equal(c.schoolOriginal,null);
+ c.child='小溪';dialog.open=true;s=state();c.apiFetch=async()=>({ok:true,json:async()=>view()});await c.readSchoolOriginal();assert.equal(s.view.task_id,task.id);
+ s.fullSource=true;s.view=null;c.apiFetch=async path=>{assert.equal(new URL(path,'https://synthetic.invalid').searchParams.has('task_id'),false);return{ok:true,json:async()=>view({task_id:undefined,action_material:undefined})}};await c.readSchoolOriginal();
+ html=dialog.innerHTML;assert.equal(s.error,'');assert.match(html,/<h2>老师完整原消息<\/h2>/);assert.ok(html.includes(text),'the whole teacher original stays readable');assert.match(html,/data-school-task-source>返回本项资料/);
+});
 test('school processing notice stays per child and status separates a running third attempt from the exhausted global count',()=>{
  // Fictional data only; app.js slices run without network or model calls.
  const core=readFileSync(__dirname+'/app.js','utf8'),c=vm.createContext({data:null,currentChild:()=>c.data.children[0],esc:escape,sourceCoverageHTML:()=>'',agentPending:()=>[],agentTime:()=>'',currentSourceCardsHTML:()=>'',empty:s=>s,Date});

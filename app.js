@@ -1987,7 +1987,7 @@ function schoolPdfProgress(p){
 // Show the saved preparation beside its task. Reading never schedules a model, collection or record write.
 function taskSchoolMaterialHTML(view){
  const p=view.pdf_material,d=view.material_draft,action=view.action_material,scoped=action?.scoped===true,pages=!scoped&&Array.isArray(view.pages)?view.pages:[];
- if(view.task_id&&!scoped)throw Error('本项资料范围尚未核明，请查看老师完整原消息。');
+ if(view.task_id&&!scoped){if(!schoolSourceOnly(view))throw Error('本项资料范围尚未核明，请查看老师完整原消息。');return schoolSourceOnlyHTML(view)}
  let preparation='';
  if(scoped){
   if(!Array.isArray(action.quotes)||!action.quotes.length||action.quotes.some(q=>!q||typeof q.text!=='string'||!q.text.trim()||!Array.isArray(q.upload_ids)||!Array.isArray(q.pages)||q.pages.some(n=>!Number.isInteger(n)||n<1)))throw Error('本项资料依据暂时无法核对，请重试。');
@@ -2027,6 +2027,15 @@ function taskSchoolMaterialHTML(view){
   (pages.length&&unreadLinks.length?`<p class="small" data-task-source-gap="links">未读网页：${unreadLinks.map(esc).join('；')}</p>`:'');
  const files=scoped?'':view.attachments.map(uploadHTML).join('');
  return `<header class="task-record-heading"><strong>${esc(view.message.sender||'发言人未记录')}</strong><span>${scoped?'':esc(view.source_name)+' · '}${agentTime(view.message.time)}</span></header>${preparation}${sourceGaps}${pages.map(p=>`<section class="task-web-material"><h4>已提取网页文字${p.text_truncated?' · 仅部分':''}</h4><p class="source small">${esc(p.original_url||p.url||'网址未记录')}</p><p class="small muted">读取于 ${agentTime(p.fetched_at)} · 仅静态文字${p.text_truncated?'，超过6000字的部分未保存':''}；图片、附件、动态或登录后的内容未读取。</p><p class="source task-material-text">${esc(p.text)}</p></section>`).join('')}${!scoped&&view.media?.explanation?`<p class="small muted">${esc(view.media.explanation)}</p>`:''}${view.unavailable_attachment_ids?.length?'<p class="error">有原件暂不可读取，已整理内容不能据此补全。</p>':''}${files?`<div class="task-record-files"><h4>老师原件 · ${view.attachments.length} 份</h4>${files}</div>`:''}<button type="button" data-school-original-ref="${esc('message:'+view.source_id+':'+view.message.id)}" data-school-original-child="${esc(view.child_id)}">查看老师原消息</button>`;
+}
+// A legacy related original whose range for this item was never recorded opens as its own raw message, read-only and only
+// as the source: never task material, a file, a page, a print or a check; the item's current requirement stays in the list.
+function schoolSourceOnly(view){
+ const a=view?.action_material,m=view?.message;
+ return Boolean(a&&a.source_message_only===true&&a.scoped===false&&Array.isArray(a.quotes)&&!a.quotes.length&&m&&m.kind==='text'&&!m.unread&&typeof m.text==='string'&&m.text.trim()&&Array.isArray(view.attachments)&&!view.attachments.length&&!(view.unavailable_attachment_ids||[]).length&&!view.pdf_material&&!view.material_draft&&!(view.pages||[]).length&&!view.media);
+}
+function schoolSourceOnlyHTML(view){
+ return `<section data-task-material-state="source-only" data-task-material-scope="source"><header class="task-record-heading"><strong>${esc(view.message.sender||'发言人未记录')}</strong><span>${esc(view.source_name||'来源未记录')} · ${agentTime(view.message.time)}</span></header><p class="small" data-task-source-only>老师原消息 · 仅作出处：当时没有记录这条消息与本项的对应范围；以下是老师原话，不是本项已核明的资料或附件，本项当前要求以列表为准。</p><blockquote class="source" style="overflow-wrap:anywhere" data-task-source-text>${esc(view.message.text)}</blockquote></section>`;
 }
 function drawTaskSchoolResources(task){
  const root=$('#taskSchoolResources'),childID=data.children.find(c=>c.name===task.child)?.id;
@@ -2106,8 +2115,8 @@ function paintSchoolOriginal(){
  const s=schoolOriginal,dialog=$('#schoolOriginalDialog');if(!s||!dialog)return;
  if(s.taskMaterialID){
   if(!schoolOriginalCurrent(s)){dialog.close();if(schoolOriginal===s)schoolOriginal=null;return}
-  const task=data.tasks.find(t=>t.id===s.taskMaterialID),material=s.view?taskSchoolMaterialHTML(s.view):'';
-  dialog.innerHTML=`<h2>${s.fullSource?'老师完整原消息':esc(task.title)+' · 本项资料'}</h2>${s.fullSource&&s.view?`<blockquote class="source" style="overflow-wrap:anywhere">${esc(s.view.message.text)}</blockquote>`:''}${material}${s.view&&!s.fullSource&&!s.view.attachments.length&&!s.view.unavailable_attachment_ids?.length?'<p class="small muted">本项没有关联附件；完成要求见列表。</p>':''}${s.view?'<p class="small muted">以上为AI整理，要求以老师原件为准。</p>':''}<p role="status" aria-live="polite">${esc(s.error||(s.busy?'正在读取…':''))}</p>${s.error||!s.view?'<button data-school-original-retry>重试读取资料</button>':''}<div class="toolbar"><button data-school-task-source>${s.fullSource?'返回本项资料':'查看老师完整原消息'}</button><button data-school-original-close>返回列表</button></div>`;
+  const task=data.tasks.find(t=>t.id===s.taskMaterialID),sourceOnly=Boolean(s.view&&!s.fullSource&&schoolSourceOnly(s.view)),material=s.view?taskSchoolMaterialHTML(s.view):'';
+  dialog.innerHTML=`<h2>${s.fullSource?'老师完整原消息':esc(task.title)+(sourceOnly?' · 老师原消息':' · 本项资料')}</h2>${s.fullSource&&s.view?`<blockquote class="source" style="overflow-wrap:anywhere">${esc(s.view.message.text)}</blockquote>`:''}${material}${s.view&&!s.fullSource&&!sourceOnly&&!s.view.attachments.length&&!s.view.unavailable_attachment_ids?.length?'<p class="small muted">本项没有关联附件；完成要求见列表。</p>':''}${s.view&&!sourceOnly?'<p class="small muted">以上为AI整理，要求以老师原件为准。</p>':''}<p role="status" aria-live="polite">${esc(s.error||(s.busy?'正在读取…':''))}</p>${s.error||!s.view?'<button data-school-original-retry>重试读取资料</button>':''}<div class="toolbar"><button data-school-task-source>${s.fullSource?'返回本项资料':'查看老师完整原消息'}</button><button data-school-original-close>返回列表</button></div>`;
   for(const button of dialog.querySelectorAll('[data-school-original-ref],[data-print-upload]'))button.remove();
   for(const button of dialog.querySelectorAll('button'))button.disabled=s.busy&&!button.hasAttribute('data-school-original-close');
   return;
@@ -2191,7 +2200,7 @@ function schoolOriginalCurrent(s){
 }
 async function readSchoolOriginal(){
  const s=schoolOriginal;if(!s||s.busy||schoolOriginalPending(s))return;s.busy=true;s.error='';paintSchoolOriginal();
- try{const request=s.taskMaterialID&&!s.fullSource?{...s.identity,task_id:s.taskMaterialID}:s.identity;const r=await apiFetch('/api/agent/message?'+new URLSearchParams(request),{signal:AbortSignal.timeout(12000)}),view=await r.json();if(!schoolOriginalCurrent(s))return;if(!r.ok)throw Error(view.error||'这条通知暂时无法读取');verifySchoolOriginal(view,s);if(s.taskMaterialID&&!s.fullSource&&(view.task_id!==s.taskMaterialID||view.action_material?.scoped!==true))throw Error('本项资料范围尚未核明，可查看老师完整原消息；不能把整条通知的附件当成本项资料。');if(s.taskMaterialID&&!s.fullSource)taskSchoolMaterialHTML(view);s.view=view}
+ try{const request=s.taskMaterialID&&!s.fullSource?{...s.identity,task_id:s.taskMaterialID}:s.identity;const r=await apiFetch('/api/agent/message?'+new URLSearchParams(request),{signal:AbortSignal.timeout(12000)}),view=await r.json();if(!schoolOriginalCurrent(s))return;if(!r.ok)throw Error(view.error||'这条通知暂时无法读取');verifySchoolOriginal(view,s);if(s.taskMaterialID&&!s.fullSource&&(view.task_id!==s.taskMaterialID||view.action_material?.scoped!==true&&!schoolSourceOnly(view)))throw Error('本项资料范围尚未核明，可查看老师完整原消息；不能把整条通知的附件当成本项资料。');if(s.taskMaterialID&&!s.fullSource)taskSchoolMaterialHTML(view);s.view=view}
  catch(error){if(schoolOriginalCurrent(s))s.error=error.name==='TimeoutError'?'读取超时，请重试。':error.message||'暂时无法读取，请重试。'}
  finally{if(schoolOriginal===s){s.busy=false;paintSchoolOriginal()}}
 }

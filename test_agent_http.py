@@ -72,12 +72,28 @@ class AgentHTTPTests(unittest.TestCase):
             conn.request('GET', '/api/agent/message?' + urlencode(keys), headers=self.parent)
             res = conn.getresponse(); body = res.read(); conn.close()
             return res.status, _json.loads(body)
+        def rows():
+            with store._db() as c:
+                return ([tuple(x) for x in c.execute('SELECT * FROM agent_items ORDER BY id')],
+                        [tuple(x) for x in c.execute('SELECT * FROM agent_messages ORDER BY source_id,id')])
+        before = rows()
         status, body = get(child_id='child-1', source_id=self.source['id'], message_id='h-m04', task_id=task_id)
         self.assertEqual(status, 200, body)
         self.assertEqual(body.get('task_id'), task_id)
         self.assertIn(p['title_quote'], _json.dumps(body, ensure_ascii=False))  # the actual original, not an empty fallback
+        # Its own raw words as the source only: never a quote, file, page or confirmed scope of the task.
+        self.assertEqual(body.get('action_material'), dict(scoped=False, source_message_only=True, quotes=[]))
+        self.assertEqual((body['message']['text'], body['attachments'], body['unavailable_attachment_ids'], body['pdf_material'], body['pages']),
+                         (p['title_quote'], [], [], None, []))
         status, body = get(child_id='child-2', source_id=self.source['id'], message_id='h-m04', task_id=task_id)
         self.assertTrue(400 <= status < 500, (status, body))  # wrong ownership: a known JSON refusal, not a dropped connection
+        self.assertNotIn(p['title_quote'], _json.dumps(body, ensure_ascii=False))
+        keys = dict(child_id='child-1', source_id=self.source['id'], message_id='h-m04')
+        for wrong in (dict(task_id='AGENT-000000000000000000000000'), dict(message_id='no-such-message', task_id=task_id)):
+            status, body = get(**dict(keys, **wrong))
+            self.assertTrue(400 <= status < 500, (wrong, status, body))  # foreign task or message: refused, nothing of the original leaks
+            self.assertNotIn(p['title_quote'], _json.dumps(body, ensure_ascii=False))
+        self.assertEqual(rows(), before)  # reading over HTTP writes nothing
 
     def start_server(self):
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
