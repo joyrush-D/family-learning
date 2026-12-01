@@ -705,6 +705,10 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
     TWO_SIGNERS_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，孩子自己签名，再请家长签字，周五交给数学老师。'
     PAUSED_PARENT_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，暂不要求家长签字，周五交给数学老师。'
     LATER_PARENT_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，家长签字这次先不用，周五交给数学老师。'
+    RECIPIENT_NOTICE = '再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，周五交给{}。'
+    GENERIC_HANDBACK_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，请家长签字，周五交。'
+    TWO_RECIPIENTS_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，请家长签字，周五交给数学老师，订正后交给组长。'
+    NEGATED_HANDBACK_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，请家长签字，暂不交给数学老师。'
     TEACHER_SIGN_ORIGINAL = '数学《每日练习》第26页1—4题，今晚做，每题写出算式并验算，周五交老师签字。'
 
     def _store(self, now):
@@ -969,6 +973,58 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                 snap = self._app_store(f).snapshot()
                 self.assertNotIn('historical', next(x for x in snap['items'] if x['id'] == r['pending']))
                 self.assertEqual(snap['pending_count'], 1)
+
+    def test_r_the_handover_recipient_is_bound_and_proven(self):
+        import family_agenda
+        got, covered = family_agenda._handover_recipients, family_agenda._restatement_covered
+        self.assertEqual(got('周五交给数学老师'), {('数学老师', False)})
+        self.assertEqual(got('写算式、验算和家长签字、周五交回都不变'), {('', False)})
+        self.assertEqual(got('暂不交给数学老师'), {('数学老师', None)})
+        self.assertEqual(got('周五交给组长'), {('组长', False)})
+        basis = self.ORIGINAL + '\n' + self.CORRECTION
+        self.assertTrue(covered(self.REMINDER, basis))  # frozen F01: generic 周五交 over the one adopted 数学老师
+        self.assertTrue(covered(self.RECIPIENT_NOTICE.format('数学老师'), basis))
+        self.assertTrue(covered(self.RECIPIENT_NOTICE.format('老师'), basis))
+        for who in ('组长', '课代表', '英语老师'):
+            self.assertFalse(covered(self.RECIPIENT_NOTICE.format(who), basis), who)
+        self.assertFalse(covered(self.RECIPIENT_NOTICE.format('组长'), self.GENERIC_HANDBACK_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+        self.assertFalse(covered(self.REMINDER, self.TWO_RECIPIENTS_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+        self.assertFalse(covered(self.RECIPIENT_NOTICE.format('数学老师'), self.NEGATED_HANDBACK_ORIGINAL + '\n' + self.RANGE_ONLY_CORRECTION))
+
+    def test_r_a_new_recipient_stays_review_with_its_requirement_visible(self):
+        for who in ('组长', '课代表', '英语老师'):
+            with self.subTest(who):
+                r = self._f01(text=self.RECIPIENT_NOTICE.format(who),
+                              notice=dict(title='数学：完成《每日练习》第26页1—4题', change='update', due='2026-11-06'))
+                self.assertEqual(r['row']['version']['state'], 'review')
+                self.assertIn('交给' + who, '\n'.join(line for n in r['row']['version']['notices'] for line in n['lines']))
+                snap = self._app_store(r['f']).snapshot()
+                self.assertNotIn('historical', next(x for x in snap['items'] if x['id'] == r['pending']))
+                self.assertEqual(snap['pending_count'], 1)
+                self.assertEqual(self._state(r['before']), self._state(r['after']))
+        for name, kwargs in (('only a generic adopted handback', dict(text=self.RECIPIENT_NOTICE.format('组长'), original=self.GENERIC_HANDBACK_ORIGINAL,
+                                                                       correction=self.RANGE_ONLY_CORRECTION)),
+                             ('two adopted recipients', dict(original=self.TWO_RECIPIENTS_ORIGINAL, correction=self.RANGE_ONLY_CORRECTION)),
+                             ('paused adopted handover', dict(text=self.RECIPIENT_NOTICE.format('数学老师'), original=self.NEGATED_HANDBACK_ORIGINAL,
+                                                               correction=self.RANGE_ONLY_CORRECTION))):
+            with self.subTest(name):
+                r = self._f01(**kwargs)
+                self.assertEqual(r['row']['version']['state'], 'review')
+
+    def test_r_the_same_or_uniquely_proven_recipient_stays_history(self):
+        import family_agent
+        for name, text in (('frozen generic 周五交', None), ('same recipient', self.RECIPIENT_NOTICE.format('数学老师')),
+                           ('unqualified teacher', self.RECIPIENT_NOTICE.format('老师'))):
+            with self.subTest(name):
+                r = self._f01(text=text); f = r['f']; store = self._app_store(f); before = self._raw_rows(f)
+                self.assertNotIn('version', r['row'])
+                snap = store.snapshot()
+                self.assertIn('historical', next(x for x in snap['items'] if x['id'] == r['pending']))
+                self.assertEqual(snap['pending_count'], 0)
+                with self.assertRaises(family_agent.AgentError) as refused:
+                    store.act(dict(id=r['pending'], action='accept'))
+                self.assertIn('school_older_restatement', repr((refused.exception.args, vars(refused.exception))))
+                self.assertEqual(before, self._raw_rows(f))
 
     def test_f02_bring_words_keep_their_own_role(self):
         import family_agenda
