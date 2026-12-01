@@ -1,7 +1,7 @@
 """Real AgentStore -> family_agenda.snapshot -> app.day_view (the shared DayView the Mac reads): a real unread placeholder
 (hold) waiting for its original is its own child's school material, labelled unread with its valid source ref, even when
 its brief already holds a partial goal or a learning purpose. It never becomes the day's work, an open/today count, a
-version or a read state, and the inbox list other callers read is unchanged. Fictional data; a model call fails the test."""
+version or a read state; it stays in the school inbox list as material. Fictional data; a model call fails the test."""
 import datetime as dt
 import json
 import unittest
@@ -53,8 +53,9 @@ class DayMaterialHoldTests(unittest.TestCase):
         snap = family_agenda.snapshot(self.app, day, day)
         listed = {x['id'] for x in snap['inbox']}
         self.assertIn(control, listed, 'a pending confirm card keeps its inbox place')
-        self.assertFalse({plain, partial, other} & listed, 'the inbox list every other caller reads stays as it was')
-        held = {x['id']: x for x in snap['inbox'].unread_holds}
+        self.assertTrue({plain, partial, other} <= listed, 'unread material stays in the school inbox list')
+        held = {x['id']: x for x in snap['inbox'] if x.get('school_unread')}
+        self.assertEqual([held[i]['child_ids'] for i in (plain, partial, other)], [['child-1'], ['child-1'], ['child-2']])
         self.assertEqual(set(held), {plain, partial, other})
         for x in held.values():
             self.assertTrue(x['school_material'] and x['school_unread'])
@@ -75,7 +76,7 @@ class DayMaterialHoldTests(unittest.TestCase):
             self.assertEqual(lists(after[child]), lists(before[child]), 'no open/today/undated/upcoming count or task row grows')
             for ident in mine:
                 self.assertEqual((new[ident]['unread'], new[ident]['refs']), (True, [self.ref]))
-                self.assertIn('还没读全', new[ident]['title'], 'labelled unread with its requirement unknown, never read')
+                self.assertEqual(new[ident]['title'], '待整理：学校资料', 'its own placeholder title, never rewritten as read work')
 
 
 if __name__ == '__main__':
