@@ -333,40 +333,47 @@ function groveUpcomingHTML(view){const u=view.upcoming||[];return u.length?`<p c
 // Build 326: after the stock cleanup, the folded-away old messages have to stay visible and restorable — otherwise a
 // parent sees three cards and cannot tell where the other several hundred went.
 // Always the current child's archive: its own count and pages, never another child's parked cards.
-function groveArchivedState(){const a=data.agent||{},b=(a.expired_by_child&&a.expired_by_child[child])||{};return {n:Math.max(0,Number(b.count||0)),hidden:Math.max(0,Number(a.hidden_count||0)),items:Array.isArray(b.items)?b.items:[]}}
-function groveArchivedLineHTML(){const st=groveArchivedState();if(!st.n)return '';
- return `<p class="grove-archived" data-grove-archived><button type="button" class="grove-archived-open" data-archived-open>另有 ${st.n} 条旧消息已自动收起</button><span class="grove-archived-hint">只是暂时收起，不会删除；可随时放回。</span></p>`}
+// `child` holds the display name (app.js selectChild); the archive is keyed by the stable id, so read it through currentChild().
+function groveArchivedChildID(){return (typeof currentChild==='function'&&currentChild()?.id)||''}
+function groveArchivedState(){const a=data.agent||{},cid=groveArchivedChildID(),b=(cid&&a.expired_by_child&&a.expired_by_child[cid])||{},g=(cid&&a.material_gaps_by_child&&a.material_gaps_by_child[cid])||[];return {cid,n:Math.max(0,Number(b.count||0)),hidden:Math.max(0,Number(a.hidden_count||0)),items:Array.isArray(b.items)?b.items:[],gaps:Array.isArray(g)?g:[]}}
+function groveArchivedLineHTML(){const st=groveArchivedState();if(!st.n&&!st.gaps.length)return '';
+ return `<p class="grove-archived" data-grove-archived>${st.gaps.length?`<button type="button" class="grove-archived-open" data-archived-open data-material-gaps-open>${st.gaps.length} 份学校资料还没读全，要求未知</button>`:''}${st.n?`<button type="button" class="grove-archived-open" data-archived-open>另有 ${st.n} 条旧消息已自动收起</button>`:''}<span class="grove-archived-hint">${st.n?'只是暂时收起，不会删除；可随时放回。':'不算今天要做的作业；可打开原件核对。'}</span></p>`}
+// Unread or unknown school material that stays pending: source, time, known words and originals, never a task or a wall.
+function groveMaterialGapsHTML(st){if(!st.gaps.length)return '';const cid=st.cid,names=new Map((data.agent?.sources||[]).map(s=>[s.id,s.name]));
+ const own=ref=>typeof schoolMessageIdentity!=='function'||schoolMessageIdentity(ref,cid);
+ return `<section class="grove-material-gaps" data-material-gaps-list><h3>还没读全的学校资料 · ${st.gaps.length} 份</h3><p class="grove-archived-note">原件还没读全，具体要求未知：不算今天要做的作业，也没有替你确认。读全后会进入清单或待确认。</p><ul class="grove-archived-list">${st.gaps.map(g=>{const refs=(g.refs||[]).filter(own);
+  return `<li class="grove-archived-item" data-material-gap="${esc(g.id)}"><div class="grove-archived-main"><p class="grove-archived-title">${esc(g.title&&g.title!=='待整理：学校资料'?g.title:'学校资料（要求未知）')}</p><p class="grove-archived-meta">${esc([(g.source_ids||[]).map(s=>names.get(s)||'来源待核对').join('、'),String(g.created||'').slice(5,16).replace('T',' '),g.due?'原写日期 '+g.due:'日期未知','原件未读全'].filter(Boolean).join(' · '))}</p>${g.known?`<p class="small">已知要求：${esc(g.known)}</p>`:''}${g.reason?`<p class="small muted">${esc(g.reason)}</p>`:''}</div>${refs.map((ref,i)=>`<button type="button" class="grove-quiet" data-school-original-ref="${esc(ref)}" data-school-original-child="${esc(cid)}" data-school-original-pending="1">看原件${refs.length>1?i+1:''}</button>`).join('')}</li>`}).join('')}</ul></section>`}
 function groveArchivedItemHTML(x){const day=String(x.updated||'').slice(5,10);
  return `<li class="grove-archived-item" data-archived-item="${esc(x.id)}"><div class="grove-archived-main"><p class="grove-archived-title">${esc(x.title||'（没有标题）')}</p><p class="grove-archived-meta">${x.subject?esc(x.subject)+' · ':''}收起于 ${esc(day||'日期不明')}</p></div><button type="button" class="grove-quiet grove-archived-restore" data-archived-restore="${esc(x.id)}">放回待确认</button></li>`}
 function groveArchivedPanelHTML(){const st=groveArchivedState();
- return `<header class="grove-archived-head"><div><h2>已自动收起的旧消息</h2><p>共 ${st.n} 条</p></div><button type="button" class="grove-checkup-close" data-archived-close aria-label="关闭">✕</button></header><div class="grove-archived-body"><p class="grove-archived-note">超过时限、没写日期或只是闲聊的旧消息先收在这里，免得挡住今天要做的事。放回后它回到待确认，不会自己变成任务。</p><ul class="grove-archived-list">${st.items.length?st.items.map(groveArchivedItemHTML).join(''):'<li class="grove-empty">没有可以显示的旧消息。</li>'}</ul><p class="grove-archived-note">显示最近 ${st.items.length} 条${st.n>st.items.length?`，共 ${st.n} 条`:''}。</p>${st.n>st.items.length?`<p class="grove-archived-more-row"><button type="button" class="grove-quiet" data-archived-more>再显示 ${Math.min(50,st.n-st.items.length)} 条</button></p>`:''}</div>`}
+ return `<header class="grove-archived-head"><div><h2>已自动收起的旧消息</h2><p>共 ${st.n} 条</p></div><button type="button" class="grove-checkup-close" data-archived-close aria-label="关闭">✕</button></header><div class="grove-archived-body">${groveMaterialGapsHTML(st)}<p class="grove-archived-note">只供参考、超过时限的旧消息先收在这里，免得挡住今天要做的事；必做事项不会因为时间到了被收起。放回后它回到待确认，不会自己变成任务。</p><ul class="grove-archived-list">${st.items.length?st.items.map(groveArchivedItemHTML).join(''):'<li class="grove-empty">没有可以显示的旧消息。</li>'}</ul><p class="grove-archived-note">显示最近 ${st.items.length} 条${st.n>st.items.length?`，共 ${st.n} 条`:''}。</p>${st.n>st.items.length?`<p class="grove-archived-more-row"><button type="button" class="grove-quiet" data-archived-more>再显示 ${Math.min(50,st.n-st.items.length)} 条</button></p>`:''}</div>`}
 // Every parked record stays reachable page by page in the same panel; nothing is restored or re-sorted by reading more.
 async function groveArchivedMore(btn){
  if(btn.dataset.busy)return;btn.dataset.busy='1';btn.disabled=true;const old=btn.textContent;btn.textContent='正在读取…';
- const owner=child,a0=data.agent||{};
+ const owner=groveArchivedChildID(),a0=data.agent||{};if(!owner){btn.disabled=false;delete btn.dataset.busy;btn.textContent=old;return}
  try{
   const have=groveArchivedState().items;
   const r=await fetch('/api/agent/expired?child_id='+encodeURIComponent(owner)+'&offset='+have.length,{headers:{'X-Family-Token':data.token}});
   const result=await r.json().catch(()=>({}));
   if(!r.ok)throw Error(result.error||'没能读取更多，请稍后再试');
   // A page that returns after the child switched or the list reloaded belongs to another view: never append it.
-  if(child!==owner||data.agent!==a0||result.child_id!==owner)return;
+  if(groveArchivedChildID()!==owner||data.agent!==a0||result.child_id!==owner)return;
   const all=a0.expired_by_child=a0.expired_by_child||{},box=all[owner]=all[owner]||{count:0,items:[]};
   const seen=new Set(box.items.map(x=>x.id));
   box.items=box.items.concat((Array.isArray(result.expired)?result.expired:[]).filter(x=>x&&x.child_id===owner&&!seen.has(x.id)));
   box.count=Math.max(Number(result.expired_count||0),box.items.length);render();
- }catch(err){if(child!==owner||data.agent!==a0)return;btn.disabled=false;delete btn.dataset.busy;btn.textContent=old;
+ }catch(err){if(groveArchivedChildID()!==owner||data.agent!==a0)return;btn.disabled=false;delete btn.dataset.busy;btn.textContent=old;
   const p=document.createElement('p');p.className='grove-archived-error';p.setAttribute('role','alert');p.textContent=err.message;btn.insertAdjacentElement('afterend',p)}
 }
 async function groveArchivedRestore(id,btn){
- if(btn.dataset.busy)return;btn.dataset.busy='1';btn.disabled=true;const old=btn.textContent;btn.textContent='正在放回…';
+ if(btn.dataset.busy)return;btn.dataset.busy='1';btn.disabled=true;const old=btn.textContent;btn.textContent='正在放回…';const owner=groveArchivedChildID();
  try{
   const r=await fetch('/api/agent/action',{method:'POST',headers:{'Content-Type':'application/json','X-Family-Token':data.token},body:JSON.stringify({action:'restore',id})});
   const result=await r.json().catch(()=>({}));
   if(!r.ok)throw Error(result.error||'没能放回，请稍后再试');
   const a=data.agent||{};a.expired_count=Math.max(0,Number(a.expired_count||1)-1);a.expired=(a.expired||[]).filter(x=>x.id!==id);
-  const b=(a.expired_by_child||{})[child];if(b){b.count=Math.max(0,Number(b.count||1)-1);b.items=(b.items||[]).filter(x=>x.id!==id)}
-  if(!groveArchivedState().n)groveArchivedOpen=false;
+  const b=(a.expired_by_child||{})[owner];if(b){b.count=Math.max(0,Number(b.count||1)-1);b.items=(b.items||[]).filter(x=>x.id!==id)}
+  {const st=groveArchivedState();if(!st.n&&!st.gaps.length)groveArchivedOpen=false;}
   render();
   // The restored card is pending again: reread so it shows in the list instead of only leaving the archive.
   try{await load(false)}catch(e){}
@@ -414,16 +421,17 @@ function groveStripTitlePrefix(line,title){
  if(text.startsWith(t)){const out=text.slice(t.length).replace(/^[\s，,。.；;：:、]+/,'');if(out)return out}
  return text.replace(/^[一二三四五六七八九十]+、\s*/,'');
 }
-// 卡片最多两条步骤；第 3 条起折成一行「还有 N 条 · 查看详情」，完整要求在详情页。
+// 卡片完整列出每条有效要求（含“不用…”等例外与数量），每条只出现一次，不截断、不折进详情；原文和历史仍在详情页。
 function grovePoints(r){
  const lines=(Array.isArray(r?.lines)?r.lines:[]).map(x=>String(x??'').trim()).filter(Boolean);
  if(!lines.length)return {points:[],rest:0,all:lines};
  const title=groveTitleText(r);
  const isNeg=l=>/^不/.test(l);
  const first=lines.findIndex(l=>!isNeg(l));
- const pool=first>=0?[lines[first],...lines.filter((l,i)=>i!==first&&!isNeg(l))]:[lines[0]];
- const shown=pool.slice(0,2).map(x=>groveStripTitlePrefix(x,title));
- return {points:shown,rest:Math.max(0,lines.length-shown.length),all:lines};
+ const order=first>=0?[lines[first],...lines.filter((l,i)=>i!==first)]:lines;
+ const seen=new Set(),shown=[];
+ for(const x of order){const s=groveStripTitlePrefix(x,title),k=s.replace(/[\s，,。.；;：:、]/g,'');if(!s||seen.has(k))continue;seen.add(k);shown.push(s)}
+ return {points:shown,rest:0,all:lines};
 }
 // 徽章只从原文已有的字面约束里提取，每条 ≤6 字；一屏最多 4 条，多的收成 +N。长句留在详情页。
 function groveBadges(r){
@@ -432,7 +440,7 @@ function groveBadges(r){
  if(/家长签字|需签名|请签名/.test(text))add('sign','需签字');
  const hand=/周五交给|周五交回|周五前交|周五交/.test(text)?'周五交':/明天(?:带去|带到|带来|带)/.test(text)?'明天带':/明早(?:交|带去|带到|带来|带)/.test(text)?'明天交':/后天(?:交|带)/.test(text)?'后天交':'';
  if(hand)add('bring',hand);
- if(/听写/.test(text))add('due','课堂听写');
+ if(groveWork(r)?.kind==='dictation')add('due','课堂听写');  // 带《单词听写本》 is carrying a notebook, not a dictation
  else if(/明早交|明早我抽听|明早抽听/.test(text))add('due','明天交');
  if(/不(?:用|需要|需)录音|无需录音/.test(text))add('quiet','不用录音');
  if(/不用抄写/.test(text))add('quiet','不用抄写');
@@ -451,6 +459,8 @@ function groveRowFactWords(f,today){
  if(f.role==='check')return rel?rel+'核对':'需核对';
  if(f.role==='submit')return rel?rel+'交':'交回日期未定';
  if(f.role==='complete')return rel?rel+'完成':'完成日期未定';
+ // 交回/检查/活动 keep their own role word (agenda due_kind label); only a plain work deadline reads 截止.
+ if(f.role==='due'&&f.label&&!['截止','完成'].includes(f.label))return rel?rel+f.label:f.label+'日期未定';
  if(rel==='今天')return '';
  return rel?rel+'截止':'截止日期未定';
 }
@@ -597,11 +607,14 @@ function groveDatePart(v){const m=String(v||'').match(/(\d{4}-\d{2}-\d{2})/);ret
 function groveTimePart(v){const m=String(v||'').match(/[ T](\d{2}:\d{2})/);return m?m[1]:''}
 function groveWeekWord(d){return '周'+'日一二三四五六'[new Date(String(d)+'T12:00:00').getDay()]}
 function groveDayPlus(d,n){const x=new Date(String(d)+'T12:00:00');x.setDate(x.getDate()+n);return x.toISOString().slice(0,10)}
-function groveSpanInfo(r){
+// The card's span is the work's own window (publish → plain deadline or completion); a handback/check day is its own
+// role chip, never a longer work duration. `all` (the detail timeline) still shows every end role.
+function groveSpanInfo(r,all){
  if(!r||groveIsCancelled(r))return null;
  const facts=(r.facts||[]).filter(f=>f&&f.known!==false);
  const start=facts.filter(f=>f.role==='published').map(f=>({d:groveDatePart(f.value),t:groveTimePart(f.value)})).filter(x=>x.d).sort((a,b)=>a.d<b.d?-1:1)[0]||null;
- const ends=facts.filter(f=>['due','check'].includes(f.role)).map(f=>({d:groveDatePart(f.value),t:groveTimePart(f.value),label:f.label,role:f.role})).filter(x=>x.d).sort((a,b)=>a.d<b.d?1:-1);
+ const workEnd=f=>f.role==='due'&&(!f.label||f.label==='截止'||f.label==='完成');
+ const ends=facts.filter(f=>all?['due','check'].includes(f.role):workEnd(f)).map(f=>({d:groveDatePart(f.value),t:groveTimePart(f.value),label:f.label,role:f.role})).filter(x=>x.d).sort((a,b)=>a.d<b.d?1:-1);
  const complete=facts.filter(f=>f.role==='complete').map(f=>groveDatePart(f.value)).filter(Boolean).sort().pop()||'';
  let end=ends[0]||null;
  if(!end&&complete)end={d:complete,t:'',label:'完成',role:'complete'};
@@ -616,8 +629,9 @@ function groveSpanRemainWords(info,closed){
  if(closed){const used=info.usedDays;return info.span?`跨 ${info.span} 天${used?` · ${used} 天做完`:''}`:''}
  if(info.remaining===null)return '未写截止';
  if(info.remaining>1)return `还剩 ${info.remaining} 天`;
- if(info.remaining===1)return '明天截止';
- if(info.remaining===0)return '今天截止';
+ const w=info.end&&info.end.role==='complete'?'完成':'截止';
+ if(info.remaining===1)return '明天'+w;
+ if(info.remaining===0)return '今天'+w;
  return `已过期 ${-info.remaining} 天`;
 }
 function groveSpanDotsHTML(info){
@@ -637,6 +651,7 @@ function groveSpanDotsHTML(info){
 }
 function groveMonthDay(d){return d?String(d).slice(5):''}
 function groveSpanHTML(r){
+ if(groveBadges(r).shown.some(b=>b.kind==='bring'))return '';  // a bring action's day is its 明天带 chip, not a work span
  const info=groveSpanInfo(r);if(!info)return '';
  if(!info.end)return '';
  const late=info.remaining!==null&&info.remaining<0;
@@ -663,7 +678,7 @@ function groveSpanSummary(r){
  return words.join(' · ');
 }
 function groveTimelineHTML(r){
- const info=groveSpanInfo(r);if(!info||groveIsCancelled(r))return '';
+ const info=groveSpanInfo(r,true);if(!info||groveIsCancelled(r))return '';
  const fmt=(d,t)=>d?groveShort(d)+' '+groveWeekWord(d)+(t?' '+t:''):'';
  const nodes=[];
  if(info.start)nodes.push(`<div class="grove-tl-node is-done"><b>布置</b><span>${esc(fmt(info.start.d,info.start.t))}</span></div>`);

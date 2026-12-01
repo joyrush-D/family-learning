@@ -367,6 +367,12 @@ class SchoolExpiryTests(unittest.TestCase):
         self.assertEqual({row['id'] for row in view['expired']}, {ref})
         mine = view['expired_by_child'][self.source['child_id']]
         self.assertEqual(([row['id'] for row in mine['items']], mine['count']), ([ref], 1))
+        # 860af9e kept these unread holds pending but only counted them; each child now reaches them as material gaps.
+        gaps = {g['id']: g for g in view['material_gaps_by_child'][self.source['child_id']]}
+        self.assertEqual(set(gaps), {hold, hold_past, hold_future}, 'unread holds are reachable as material gaps, not tasks')
+        self.assertEqual((gaps[hold_past]['due'], gaps[hold]['refs']), (yesterday, ['message:%s:%s' % (self.source['id'], hold)]))
+        self.assertEqual(set(view['material_gaps_by_child']), {self.source['child_id']})
+        self.assertFalse({hold, hold_past, hold_future} & listed, 'they are not listed as tasks to do')
 
     def test_restore_returns_a_card_and_keeps_it(self):
         ident = self.item('parked', tier='ref', created_hours=25)
