@@ -45,7 +45,7 @@ assert.doesNotMatch(run(`groveUpcomingCardHTML({id:'AGENT-F2',day:'unknown',titl
  assert.deepEqual(run('[groveDay,selected.join(),groveOpenNote]'),['2026-11-06','AGENT-F2',null]);
  run(`groveDay='';selected=[]`);await run(`groveOpenOn('AGENT-F1','2026-11-06')`);assert.equal(run('selected.join()'),'AGENT-F1');
  // A late reply after a child switch (or a later click) opens nothing and keeps the new child's day.
- run(`groveDay='';selected=[];let open;gate=new Promise(r=>open=r);globalThis.release=open`);
+ run(`groveDay='';selected=[];groveDays.clear();let open;gate=new Promise(r=>open=r);globalThis.release=open`);  // a real read in flight
  const pending=run(`groveOpenOn('AGENT-F2','2026-11-06')`);run(`child='child-2'`);run('release()');await pending;
  assert.deepEqual(run('[groveDay,selected.length,groveOpenNote]'),['',0,null]);
  console.log(JSON.stringify({passed:true,kind:'vm-logic-not-browser-click',model_calls:0}));
