@@ -1774,12 +1774,15 @@ extension AppDelegate {
                 script = "fetch('/api/parent/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Family-Login':'1'},body:'{}'}).then(r=>r.status)"
             }
             let start = Date()
-            // 等登录页真正载入完（地址在开始载入时就变了，表单还没出来）。
-            while Date().timeIntervalSince(start) < 10, step["native"] as? String == "web_login" {
+            // 测试：等已有登录页真正可用（地址已是 /login、载入完、readyState complete 且有 loginForm），有上限地让出等待最多 30 秒
+            // （冷启动实测读原有 cookie 约 10.8 秒，不是放宽产品时序）；没准备好就明确失败返回，不执行任何填表、提交或登录脚本。
+            var ready = step["native"] as? String != "web_login"
+            while !ready, Date().timeIntervalSince(start) < 30 {
                 if web.url?.path.hasSuffix("login") == true, !web.isLoading,
-                   (try? await web.evaluateJavaScript("document.readyState==='complete'&&document.getElementById('loginForm')?1:0")) as? Int == 1 { break }
+                   (try? await web.evaluateJavaScript("document.readyState==='complete'&&document.getElementById('loginForm')?1:0")) as? Int == 1 { ready = true; break }
                 await sleep(0.25)
             }
+            guard ready else { return ["ok": false, "error": "login page not ready", "url_path": web.url?.path ?? "", "loading": web.isLoading, "waited": Date().timeIntervalSince(start)] }
             let value = try? await web.callAsyncJavaScript(script.hasPrefix("fetch") ? "return await " + script : "return (()=>{" + script.replacingOccurrences(of: ";'submitted'", with: ";return 'submitted'") + "})()", contentWorld: .page)
             await sleep(1.5)
             return ["ok": value != nil, "result": value.map { "\($0)" } ?? "", "url_path": web.url?.path ?? ""]
