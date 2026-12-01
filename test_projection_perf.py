@@ -148,7 +148,10 @@ class HolderIndexTests(unittest.TestCase):
                 self.assertEqual(index.of(task, real(task['title']), task['agenda']), old[:2])
             old_reads = len(seen)
         self.assertLessEqual(new_reads, len(tasks))
-        self.assertEqual(old_reads, len(tasks) * len(tasks))
+        # The old scan read every same-child, same-subject open task (or itself) again for every notice.
+        self.assertEqual(old_reads, sum(1 for q in tasks.values() for t in tasks.values()
+                                        if t['child_ids'] == q['child_ids'] and (t is q or not t['closed']) and t['agenda'] == q['agenda']))
+        self.assertGreater(old_reads, 20 * new_reads)
         unique = [v for t, v in zip(tasks.values(), verdicts) if t['title'].startswith('完成《独有')]
         shared = [v for t, v in zip(tasks.values(), verdicts) if not t['title'].startswith('完成《独有')]
         self.assertTrue(all(unique)); self.assertFalse(any(shared))  # frozen: a shared object is ambiguous and refused
