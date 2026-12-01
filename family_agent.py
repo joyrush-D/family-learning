@@ -2024,10 +2024,15 @@ class Store:
                 view['pdf_material']=dict(pdf,documents=documents) if documents else None
             view['material_draft']=None
             view['nearby_materials']=[]
+            action=json.loads(original['plan']).get('school_original_action')
+            if not action:
+                # A verified legacy related row (it owns this ref; the file scope above was enforced) with no recorded action, e.g. an
+                # old same fold: its pure text only — explicitly no files, pages or read status — and never as a confirmed task scope.
+                view['attachments']=[];view['unavailable_attachment_ids']=[];view['pdf_material']=None
+                view['action_material']=dict(scoped=False,source_message_only=True,quotes=[])
+                return view
             view['action_material']=dict(scoped=True,quotes=[dict(text=a['quote'],upload_ids=a['upload_ids'],pages=a['pages'])
-                # A legacy accepted change/repeat/supplement (e.g. an old same fold) saved before original actions were recorded keeps
-                # its enforced file scope above; it simply has no recorded action quotes — never a KeyError or a widened scope.
-                for a in (json.loads(original['plan']).get('school_original_action') or {}).get('anchors') or [] if a['ref']==ref])
+                for a in action.get('anchors') or [] if a['ref']==ref])
             return view
 
     def school_messages(self, obj, upload_info):
