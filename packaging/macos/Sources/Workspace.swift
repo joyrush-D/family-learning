@@ -539,7 +539,7 @@ extension DayItem {
     func rowDayRoles(day: String) -> [DayFact] {
         dayRoles.filter { f in !(f.role == "due" && f.known && !day.isEmpty && f.value == day) }
     }
-    /// 清单行最多两条步骤；第 3 条起折成一行「还有 N 条 · 查看详情」，完整要求在详情页。
+    /// 清单行写出全部步骤：每条完整要求各占一行并带 ①②… 序号，rest 恒为 0，不再折成「还有 N 条」。
     var rowPoints: (shown: [String], rest: Int) {
         let all = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return (all, 0)
