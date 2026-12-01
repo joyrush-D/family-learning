@@ -337,7 +337,13 @@ class SchoolExpiryTests(unittest.TestCase):
             return [dict(r) for r in c.execute('SELECT * FROM agent_item_events WHERE item_id=? ORDER BY id', (ident,))]
 
     def test_stale_cards_park_while_due_or_kept_ones_stay(self):
+        # Exact main 30077a6 parked 'stale' (undated mandatory, 49h) and 'hold' (undated unread, 25h) by age alone; age is
+        # not cancellation, so only a reference card or a card whose own explicit date has passed is parked now.
+        yesterday = (NOW - dt.timedelta(days=1)).date().isoformat()
         stale = self.item('stale', tier='confirm', created_hours=49)
+        stale_past = self.item('stale-past', tier='confirm', created_hours=49, due=yesterday)
+        hold_past = self.item('hold-past', tier='hold', created_hours=25, due=yesterday)
+        hold_future = self.item('hold-future', tier='hold', created_hours=25, due=(NOW + dt.timedelta(days=4)).date().isoformat())
         due = self.item('due', tier='confirm', created_hours=49,
                         due=(NOW + dt.timedelta(days=1)).date().isoformat())
         ref = self.item('ref', tier='ref', created_hours=25)
@@ -347,24 +353,27 @@ class SchoolExpiryTests(unittest.TestCase):
         kept = self.item('kept', tier='confirm', created_hours=49, keep=True)
         folded = self.item('folded', tier='confirm', created_hours=60, folded_hours=30)
         agent._expire_school_pending(self.store, NOW)
-        self.assertEqual(self.state(stale)['state'], 'expired')
-        self.assertEqual([e['note'] for e in self.events(stale)], ['confirm'])
+        self.assertEqual(self.state(stale_past)['state'], 'expired')
+        self.assertEqual([e['note'] for e in self.events(stale_past)], ['confirm'])
         self.assertEqual(self.state(ref)['state'], 'expired')
         self.assertEqual([e['note'] for e in self.events(ref)], ['ref'])
-        self.assertEqual(self.state(hold)['state'], 'expired')
-        self.assertEqual([e['note'] for e in self.events(hold)], ['hold'])
-        for ident in (due, todo, linked, kept, folded):
+        self.assertEqual(self.state(hold_past)['state'], 'expired')
+        self.assertEqual([e['note'] for e in self.events(hold_past)], ['hold'])
+        for ident in (stale, hold, hold_future, due, todo, linked, kept, folded):
             self.assertEqual(self.state(ident)['state'], 'pending', ident)
+            self.assertEqual(self.events(ident), [], ident)
         view = self.store.snapshot()
         listed = {row['id'] for row in view['items'] if row['state'] == 'pending'}
-        self.assertNotIn(stale, listed)
+        self.assertIn(stale, listed, 'an undated mandatory card stays in the pending list')
+        self.assertNotIn(stale_past, listed)
         self.assertIn(folded, listed)
+        self.assertEqual(view['hidden_count'], 2, 'the unread holds stay pending and counted while their originals are read')
         self.assertEqual(view['expired_count'], 3)
-        self.assertEqual({row['id'] for row in view['expired']}, {stale, ref, hold})
-        self.assertEqual({row['id']: row['tier'] for row in view['expired']}[stale], 'confirm')
+        self.assertEqual({row['id'] for row in view['expired']}, {stale_past, ref, hold_past})
+        self.assertEqual({row['id']: row['tier'] for row in view['expired']}[stale_past], 'confirm')
 
     def test_restore_returns_a_card_and_keeps_it(self):
-        ident = self.item('parked', tier='confirm', created_hours=49)
+        ident = self.item('parked', tier='confirm', created_hours=49, due=(NOW - dt.timedelta(days=1)).date().isoformat())
         agent._expire_school_pending(self.store, NOW)
         self.assertEqual(self.store.act(dict(id=ident, action='restore'))['state'], 'pending')
         row = self.state(ident)
@@ -379,23 +388,45 @@ class SchoolExpiryTests(unittest.TestCase):
             self.store.act(dict(id=ident, action='restore'))
 
     def test_hidden_cards_are_counted_and_can_be_restored_after_they_expire(self):
-        hold = self.item('hidden-hold', tier='hold', created_hours=25)
+        # Exact main 30077a6 answered restore with ok/pending and then showed the card in neither the pending list nor the
+        # archive (a second restore said 409). The invariant now: an explicitly restored card is visible and still pending.
+        hold = self.item('hidden-hold', tier='hold', created_hours=25, due=(NOW - dt.timedelta(days=1)).date().isoformat())
+        undated = self.item('hidden-undated', tier='hold', created_hours=25)
         ref = self.item('hidden-ref', tier='ref', created_hours=25)
         fresh = self.item('hidden-fresh', tier='hold', created_hours=1)
         folded_now = self.item('folded-now', tier='confirm', created_hours=72, folded_hours=0.02)
         view = self.store.snapshot()
-        self.assertEqual(view['hidden_count'], 3, 'pending hold/ref cards stay counted while hidden')
-        self.assertEqual({row['id'] for row in view['items']} & {hold, ref, fresh}, set())
+        self.assertEqual(view['hidden_count'], 4, 'pending hold/ref cards stay counted while hidden')
+        self.assertEqual({row['id'] for row in view['items']} & {hold, undated, ref, fresh}, set())
         agent._expire_school_pending(self.store, NOW)
         view = self.store.snapshot()
-        self.assertEqual({row['id'] for row in view['expired']} & {hold, ref}, {hold, ref})
-        self.assertEqual(view['hidden_count'], 1, 'only the fresh hold is still pending and hidden')
+        self.assertEqual({row['id'] for row in view['expired']}, {hold, ref})
+        self.assertEqual(view['hidden_count'], 2, 'the undated and the fresh hold stay pending, hidden and counted')
         self.assertEqual(self.state(folded_now)['state'], 'pending', 'a just-folded card is not expired by age alone')
         for ident in (hold, ref):
             self.assertEqual(self.store.act(dict(id=ident, action='restore'))['state'], 'pending')
         view = self.store.snapshot()
-        self.assertEqual(view['hidden_count'], 3, 'restored hold/ref cards are pending again')
-        self.assertEqual({row['id'] for row in view['items']} & {hold, ref}, set())
+        listed = {row['id']: row for row in view['items']}
+        self.assertEqual(set(listed) & {hold, ref}, {hold, ref}, 'a restored card is visible again')
+        self.assertTrue(all(listed[i]['state'] == 'pending' and not listed[i]['task_id'] for i in (hold, ref)),
+                        'restoring never turns a card into an accepted task')
+        self.assertEqual({row['id'] for row in view['expired']} & {hold, ref}, set())
+        self.assertEqual(view['hidden_count'], 2)
+
+    def test_archive_reaches_every_parked_card_page_by_page(self):
+        # Exact main 30077a6 counted 52 parked cards and returned only the newest 50, with no way to read the rest.
+        idents = {self.item('parked-%02d' % i, tier='ref', created_hours=25) for i in range(52)}
+        agent._expire_school_pending(self.store, NOW)
+        view = self.store.snapshot()
+        self.assertEqual((view['expired_count'], len(view['expired'])), (52, 50))
+        page = self.store.expired_page(len(view['expired']))
+        first, second = {row['id'] for row in view['expired']}, {row['id'] for row in page['expired']}
+        self.assertEqual(page['expired_count'], 52)
+        self.assertEqual(first & second, set())
+        self.assertEqual(first | second, idents)
+        self.assertEqual(self.store.expired_page(52)['expired'], [])
+        with self.assertRaises(agent.AgentError):
+            self.store.expired_page('x')
 
     def test_the_event_table_and_source_columns_migrate_and_read_only_works(self):
         with self.store._db() as c:
@@ -405,6 +436,48 @@ class SchoolExpiryTests(unittest.TestCase):
         self.assertTrue({'error_code', 'fail_count'} <= columns)
         read_only = agent.Store(self.app.connect, self.app.profiles, self.store.data, initialize=False)
         self.assertIsInstance(read_only.snapshot(), dict)
+
+
+
+class RegisteredTeacherInstructionTests(unittest.TestCase):
+    """A registered coach's one-line instruction goes through the actual run_once to the reader; the model is a fixed mock."""
+    def setUp(self):
+        from test_agent import AgentTests
+        self.fixture = AgentTests(methodName='runTest')
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+
+    def test_short_registered_teacher_instruction_is_never_dropped_as_chatter(self):
+        import family_cleanup_pending
+        import family_teachers
+        f = self.fixture
+        family_teachers.Store(f.app).save_teacher(dict(display_name='虚构林教练', subject='体育', child_ids=['child-1'],
+            source_ids=[f.source['id']], request_key='fiction_teacher_regression_1'))
+        stamp = f.now.isoformat()
+        message = dict(id='uniform-1', time=stamp, kind='text', sender='虚构林教练', sender_id='fiction-coach',
+                       unread=False, message_order='1', text='请穿校服。')
+        # Exact main 30077a6: prescreen said 'chatter', processed=1, model_calls=0, items=0 -- the instruction vanished.
+        self.assertEqual(agent._school_noise(message, teacher=False), '')
+        for text in ('收到', '👍'):
+            self.assertNotEqual(agent._school_noise(dict(message, text=text)), '', 'a genuine ack/emote is still noise')
+        f.store.ingest(dict(source_id=f.source['id'], expected_cursor='10', cursor='11', checked_at=stamp,
+                            last_message_time=stamp, error='', messages=[message]))
+        ref = 'message:%s:uniform-1' % f.source['id']
+        answer = dict(proposals=[dict(title_quote='请穿校服。', focus='school', due='', evidence=[dict(ref=ref)],
+            learning_subject='体育', learning_goal_id='', task_title='体育：穿校服', task_goal='按教练要求穿校服。',
+            task_advice='', task_state='review', task_reason='虚构固定回执：教练要求穿校服，日期未写。', task_change='new',
+            task_target_id='', task_purpose='admin', task_submission='')])
+        with patch.object(agent.family_llm, '_chat_json', return_value=answer) as llm:
+            agent.run_once(f.app, f.now)
+        self.assertGreaterEqual(llm.call_count, 1, 'the instruction reaches the reader')
+        self.assertIn('请穿校服', str(llm.call_args_list))
+        with f.store._db() as c:
+            skipped = c.execute("SELECT COUNT(*) FROM agent_item_events WHERE item_id=? AND kind='prescreen'", (ref,)).fetchone()[0]
+            processed = c.execute("SELECT processed FROM agent_messages WHERE id='uniform-1'").fetchone()[0]
+            items = [dict(r) for r in c.execute("SELECT id,state FROM agent_items WHERE evidence LIKE ?", ('%uniform-1%',))]
+            self.assertEqual(family_cleanup_pending._teacher_names(c), {'虚构林教练'}, 'teachers are read from their data JSON')
+        self.assertEqual(skipped, 0)
+        self.assertTrue(items or not processed, 'a processed instruction leaves a card; otherwise it waits for retry')
 
 
 if __name__ == '__main__':

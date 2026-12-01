@@ -110,10 +110,8 @@ def _has_upload(c, ref):
 def _teacher_names(c):
     if not _table(c, 'teachers'):
         return set()
-    try:
-        return {str(row[0]).strip() for row in c.execute('SELECT display_name FROM teachers') if str(row[0]).strip()}
-    except sqlite3.Error:
-        return set()
+    import family_teachers  # the teachers' canonical record is the data JSON; there is no display_name column
+    return family_teachers.registered_teacher_names(c)
 
 
 def _school_noise(c, ref, teacher_names):
@@ -135,11 +133,7 @@ def _school_noise(c, ref, teacher_names):
         return 'emote'
     if _ACK_LINE.fullmatch(bare):
         return 'ack'
-    sender = str(entry.get('sender') or '')
-    teacher = bool(family_agent._SCHOOL_TEACHER_NAME.search(sender)) or sender in teacher_names
-    if (not teacher and len(bare) <= 20 and not family_agent._SCHOOL_SPLIT_REQUIREMENT.search(bare)
-            and not family_agent._SCHOOL_DATE_MENTION.search(bare) and not re.search(r'[0-9？?《]', bare)):
-        return 'chatter'
+    # As in the collector: a short line without a listed verb or date is not proof that it asks nothing, whoever sent it.
     return ''
 
 
@@ -161,10 +155,12 @@ def _decide(c, row, plan, now, teacher_names):
     created = _time(row['created'])
     due = str(row['due'] or '').strip()[:10]
     today = now.date().isoformat()
-    if tier == 'hold' and created is not None and created < now - dt.timedelta(hours=24):
+    # The same shared gate as the automatic expiry: age alone never parks an undated or future card.
+    if tier == 'hold' and created is not None and created < now - dt.timedelta(hours=24) \
+            and family_agent.school_pending_may_park(row, plan, tier, now):
         return 'R3', REASONS['R3']
     if tier == 'confirm' and created is not None and created < now - dt.timedelta(hours=48) \
-            and (not due or due < today):
+            and family_agent.school_pending_may_park(row, plan, tier, now):
         return 'R4', REASONS['R4']
     return '', ''
 

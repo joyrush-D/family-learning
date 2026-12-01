@@ -338,7 +338,20 @@ function groveArchivedLineHTML(){const st=groveArchivedState();if(!st.n)return '
 function groveArchivedItemHTML(x){const day=String(x.updated||'').slice(5,10);
  return `<li class="grove-archived-item" data-archived-item="${esc(x.id)}"><div class="grove-archived-main"><p class="grove-archived-title">${esc(x.title||'（没有标题）')}</p><p class="grove-archived-meta">${x.subject?esc(x.subject)+' · ':''}收起于 ${esc(day||'日期不明')}</p></div><button type="button" class="grove-quiet grove-archived-restore" data-archived-restore="${esc(x.id)}">放回待确认</button></li>`}
 function groveArchivedPanelHTML(){const st=groveArchivedState();
- return `<header class="grove-archived-head"><div><h2>已自动收起的旧消息</h2><p>共 ${st.n} 条</p></div><button type="button" class="grove-checkup-close" data-archived-close aria-label="关闭">✕</button></header><div class="grove-archived-body"><p class="grove-archived-note">超过时限、没写日期或只是闲聊的旧消息先收在这里，免得挡住今天要做的事。放回后它回到待确认，不会自己变成任务。</p><ul class="grove-archived-list">${st.items.length?st.items.map(groveArchivedItemHTML).join(''):'<li class="grove-empty">没有可以显示的旧消息。</li>'}</ul><p class="grove-archived-note">显示最近 ${st.items.length} 条${st.n>st.items.length?`，共 ${st.n} 条`:''}。</p></div>`}
+ return `<header class="grove-archived-head"><div><h2>已自动收起的旧消息</h2><p>共 ${st.n} 条</p></div><button type="button" class="grove-checkup-close" data-archived-close aria-label="关闭">✕</button></header><div class="grove-archived-body"><p class="grove-archived-note">超过时限、没写日期或只是闲聊的旧消息先收在这里，免得挡住今天要做的事。放回后它回到待确认，不会自己变成任务。</p><ul class="grove-archived-list">${st.items.length?st.items.map(groveArchivedItemHTML).join(''):'<li class="grove-empty">没有可以显示的旧消息。</li>'}</ul><p class="grove-archived-note">显示最近 ${st.items.length} 条${st.n>st.items.length?`，共 ${st.n} 条`:''}。</p>${st.n>st.items.length?`<p class="grove-archived-more-row"><button type="button" class="grove-quiet" data-archived-more>再显示 ${Math.min(50,st.n-st.items.length)} 条</button></p>`:''}</div>`}
+// Every parked record stays reachable page by page in the same panel; nothing is restored or re-sorted by reading more.
+async function groveArchivedMore(btn){
+ if(btn.dataset.busy)return;btn.dataset.busy='1';btn.disabled=true;const old=btn.textContent;btn.textContent='正在读取…';
+ try{
+  const a=data.agent||{};const have=Array.isArray(a.expired)?a.expired:[];
+  const r=await fetch('/api/agent/expired?offset='+have.length,{headers:{'X-Family-Token':data.token}});
+  const result=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error(result.error||'没能读取更多，请稍后再试');
+  const seen=new Set(have.map(x=>x.id));a.expired=have.concat((Array.isArray(result.expired)?result.expired:[]).filter(x=>x&&!seen.has(x.id)));
+  a.expired_count=Math.max(Number(result.expired_count||0),a.expired.length);data.agent=a;render();
+ }catch(err){btn.disabled=false;delete btn.dataset.busy;btn.textContent=old;
+  const p=document.createElement('p');p.className='grove-archived-error';p.setAttribute('role','alert');p.textContent=err.message;btn.insertAdjacentElement('afterend',p)}
+}
 async function groveArchivedRestore(id,btn){
  if(btn.dataset.busy)return;btn.dataset.busy='1';btn.disabled=true;const old=btn.textContent;btn.textContent='正在放回…';
  try{
@@ -348,6 +361,8 @@ async function groveArchivedRestore(id,btn){
   const a=data.agent||{};a.expired_count=Math.max(0,Number(a.expired_count||1)-1);a.expired=(a.expired||[]).filter(x=>x.id!==id);
   if(!Number(a.expired_count))groveArchivedOpen=false;
   render();
+  // The restored card is pending again: reread so it shows in the list instead of only leaving the archive.
+  try{await load(false)}catch(e){}
  }catch(err){btn.disabled=false;delete btn.dataset.busy;btn.textContent=old;
   const p=document.createElement('p');p.className='grove-archived-error';p.setAttribute('role','alert');p.textContent=err.message;
   (btn.closest('li')||btn.parentNode).appendChild(p)}
@@ -1268,6 +1283,7 @@ document.addEventListener('click',e=>{
  const cStart=e.target.closest('[data-checkup-start]');if(cStart){e.preventDefault();e.stopPropagation();checkupOpen(cStart.dataset.checkupStart);return}
  if(e.target.closest('[data-checkup-close]')){e.preventDefault();checkupClose();return}
  if(e.target.closest('[data-checkup-run]')){e.preventDefault();checkupRun();return}
+ if(e.target.closest('[data-checkup-save-unlinked]')){e.preventDefault();checkupSave(1);return}
  if(e.target.closest('[data-checkup-save]')){e.preventDefault();checkupSave(0);return}
  if(e.target.closest('[data-checkup-again]')){e.preventDefault();checkupReset();return}
  if(e.target.closest('[data-checkup-feedback]')){e.preventDefault();checkupClose();const fb=document.querySelector('#groveDetail [data-feedback-new]');if(fb)fb.click();return}
@@ -1275,6 +1291,7 @@ document.addEventListener('click',e=>{
  const cRemove=e.target.closest('[data-checkup-remove]');if(cRemove&&checkup){e.preventDefault();checkup.photos=checkup.photos.filter(p=>p.id!==cRemove.dataset.checkupRemove);checkupPaint();return}
  if(e.target.closest('[data-archived-open]')){e.preventDefault();groveArchivedOpen=true;render();return}
  if(e.target.closest('[data-archived-close]')){e.preventDefault();groveArchivedOpen=false;render();return}
+ const aMore=e.target.closest('[data-archived-more]');if(aMore){e.preventDefault();groveArchivedMore(aMore);return}
  const aRestore=e.target.closest('[data-archived-restore]');if(aRestore){e.preventDefault();groveArchivedRestore(aRestore.dataset.archivedRestore,aRestore);return}
  const groveRoot=document.querySelector('.grove3');
  if(groveRoot?.classList.contains('is-detail')&&e.target.closest('.grove-board')&&!e.target.closest('#groveDetail')&&!e.target.closest('[data-grove-open]')&&!e.target.closest('[data-grove-detail-close]')){groveCloseDetail();if(history.state?.grove)history.back()}
@@ -1342,7 +1359,7 @@ function checkupShow(on){
 function checkupClose(){checkupShow(false)}
 function checkupReset(){
  if(!checkup)return;
- checkup.photos=[];checkup.uploading='';checkup.error='';checkup.errorKind='';checkup.draft=null;checkup.items={};checkup.saving=false;checkup.savedCount=0;checkup.notSaved=false;checkup.requestKey='';checkup.step='photos';
+ checkup.gen=(checkup.gen||0)+1;checkup.photos=[];checkup.uploading='';checkup.error='';checkup.taskConflict=false;checkup.savedUnlinked=false;checkup.errorKind='';checkup.draft=null;checkup.items={};checkup.saving=false;checkup.savedCount=0;checkup.notSaved=false;checkup.requestKey='';checkup.step='photos';
  checkupPaint();
 }
 function checkupPhotoThumb(p){return `<li class="grove-checkup-thumb"><img src="${esc(p.url||'')}" alt="${esc(p.name||'作业照片')}"><button type="button" data-checkup-remove="${esc(p.id)}" aria-label="移除这张照片">✕</button></li>`}
@@ -1391,11 +1408,11 @@ function checkupStepReview(){
   <h3>逐题核对</h3>${warn}<ul class="grove-checkup-list">${rows}</ul>
   <p class="grove-checkup-count small muted" data-checkup-count>已选 ${sel} 条</p>
   ${checkup.error?`<p class="grove-checkup-error" data-checkup-error>${esc(checkup.error)}</p>`:''}
-  <div class="grove-checkup-actions"><button type="button" class="primary" data-checkup-save ${(!sel||checkup.saving)?'disabled':''}>${checkup.saving?'正在保存…':'存入错题本'}</button><button type="button" data-checkup-close>取消</button></div>
+  <div class="grove-checkup-actions"><button type="button" class="primary" data-checkup-save ${(!sel||checkup.saving)?'disabled':''}>${checkup.saving?'正在保存…':'存入错题本'}</button>${checkup.taskConflict?`<button type="button" data-checkup-save-unlinked ${(!sel||checkup.saving)?'disabled':''}>不关联这件作业，单独存入</button>`:''}<button type="button" data-checkup-close>取消</button></div>
  </section>`;
 }
 function checkupStepSaved(){
- return `<section class="grove-checkup-step" data-checkup-saved><h3>已存入错题本 ${checkup.savedCount} 条</h3><p>这些会出现在错题本和学习进展里；这件作业的完成状态没有改变。</p><div class="grove-checkup-actions"><button type="button" class="primary" data-checkup-goto-wrong>看错题本</button><button type="button" data-checkup-again>继续核对这件</button><button type="button" data-checkup-close>关闭</button></div></section>`;
+ return `<section class="grove-checkup-step" data-checkup-saved><h3>已存入错题本 ${checkup.savedCount} 条</h3><p>这些会出现在错题本和学习进展里；这件作业的完成状态没有改变。</p>${checkup.savedUnlinked?'<p data-checkup-unlinked>按你的选择单独存入，没有关联这件作业。</p>':''}<div class="grove-checkup-actions"><button type="button" class="primary" data-checkup-goto-wrong>看错题本</button><button type="button" data-checkup-again>继续核对这件</button><button type="button" data-checkup-close>关闭</button></div></section>`;
 }
 function checkupPaint(){
  const panel=document.getElementById('groveCheckup');
@@ -1407,75 +1424,100 @@ function checkupPaint(){
 }
 async function checkupUploadFiles(files){
  if(!checkup)return;
- const room=3-checkup.photos.length;
+ const own=checkupOwner(),c=own.c;
+ const room=3-c.photos.length;
  const list=[...files].slice(0,room);
  for(const f of list){
-  if(!/^image\/(jpeg|png|webp)$/.test(f.type)){checkup.error='只支持 JPG/PNG/WebP 照片';checkupPaint();continue}
-  if(f.size>20*1024*1024){checkup.error='单张照片不能超过 20MB';checkupPaint();continue}
-  checkup.uploading=checkup.photos.length+1;checkup.error='';checkup.errorKind='';checkupPaint();
+  if(!checkupOwns(own)){checkupStale(own);return}
+  if(!/^image\/(jpeg|png|webp)$/.test(f.type)){c.error='只支持 JPG/PNG/WebP 照片';checkupPaint();continue}
+  if(f.size>20*1024*1024){c.error='单张照片不能超过 20MB';checkupPaint();continue}
+  c.uploading=c.photos.length+1;c.error='';c.errorKind='';checkupPaint();
   try{
    const r=await apiFetch('/api/upload',{method:'POST',signal:AbortSignal.timeout(120000),headers:{'X-Family-Token':data.token,'X-File-Name':encodeURIComponent(f.name),'Content-Type':'application/octet-stream'},body:f});
    const j=await r.json().catch(()=>({}));
+   if(!checkupOwns(own)){checkupStale(own);return}
    if(!r.ok||!j.attachment)throw Error(j.error||('照片保存失败（'+r.status+'）'));
-   if(checkup.photos.length<3)checkup.photos.push(j.attachment);
-  }catch(err){checkup.error=(err.message||'照片保存失败')+'（已保存的照片还在，可以重试）'}
-  checkup.uploading='';checkupPaint();
+   if(c.photos.length<3)c.photos.push(j.attachment);
+  }catch(err){if(!checkupOwns(own)){checkupStale(own);return}c.error=(err.message||'照片保存失败')+'（已保存的照片还在，可以重试）'}
+  c.uploading='';checkupPaint();
  }
- checkup.uploading='';checkupPaint();
+ c.uploading='';checkupPaint();
 }
 async function checkupRun(){
  if(!checkup||checkup.step!=='photos'||!checkup.photos.length)return;
- checkup.step='busy';checkup.error='';checkup.errorKind='';checkupPaint();
- const req={attachments:checkup.photos.map(p=>p.id),subject_hint:String(checkup.row&&checkup.row.subject||''),child};
+ const own=checkupOwner(),c=own.c;
+ c.step='busy';c.error='';c.errorKind='';checkupPaint();
+ const req={attachments:c.photos.map(p=>p.id),subject_hint:String(c.row&&c.row.subject||''),child:own.child};
  try{
   const r=await apiFetch('/api/wrong/annotate',{method:'POST',signal:AbortSignal.timeout(180000),headers:{'Content-Type':'application/json','X-Family-Token':data.token},body:JSON.stringify(req)});
   const j=await r.json().catch(()=>({}));
-  if(!checkup)return;
+  if(!checkupOwns(own)){checkupStale(own);return}
   if(!r.ok){
    const llm=r.status===503||j.code==='llm_unavailable'||/模型|LLM|连不上|不可用/i.test(String(j.error||''));
-   checkup.step='photos';checkup.errorKind=llm?'llm':'error';
-   checkup.error=llm?'现在没连上模型，稍后再核对；照片已保存，可先写反馈。':(j.error||j.message||('核对失败（'+r.status+'）'));
+   c.step='photos';c.errorKind=llm?'llm':'error';
+   c.error=llm?'现在没连上模型，稍后再核对；照片已保存，可先写反馈。':(j.error||j.message||('核对失败（'+r.status+'）'));
    checkupPaint();return;
   }
-  checkup.draft=j;checkup.items={};checkupFlatten().forEach((x,i)=>{checkup.items[i]=true});checkup.step='review';checkupPaint();
+  c.draft=j;c.items={};checkupFlatten().forEach((x,i)=>{c.items[i]=true});c.step='review';checkupPaint();
  }catch(err){
-  if(!checkup)return;
-  checkup.step='photos';checkup.errorKind='error';
-  checkup.error=(err&&err.name==='TimeoutError')?'核对等了太久没有结果，照片还在；可以稍后再试，或先写反馈。':('核对失败：'+((err&&err.message)||'网络错误')+'（照片已保存）');
+  if(!checkupOwns(own)){checkupStale(own);return}
+  c.step='photos';c.errorKind='error';
+  c.error=(err&&err.name==='TimeoutError')?'核对等了太久没有结果，照片还在；可以稍后再试，或先写反馈。':('核对失败：'+((err&&err.message)||'网络错误')+'（照片已保存）');
   checkupPaint();
  }
 }
+// One checkup context owns its upload, model and save replies. A reply that returns after the parent switched child or
+// task, opened another checkup or restarted this one is dropped, error and cleanup paths included, so an older operation
+// can never write into the newer context or issue a dependent write for it.
+function checkupOwner(){const c=checkup;return c?{c:c,gen:c.gen,child:child,task:String(c.row&&c.row.task_id||'')}:null}
+function checkupOwns(o){return !!o&&checkup===o.c&&o.c.gen===o.gen&&child===o.child&&String(o.c.row&&o.c.row.task_id||'')===o.task}
+function checkupStale(o){
+ // Only the very same context (same object and generation, e.g. the child filter moved under it) clears its own busy marks.
+ if(!o||checkup!==o.c||o.c.gen!==o.gen)return;const c=o.c;let changed=false;
+ if(c.step==='busy'){c.step='photos';changed=true}
+ if(c.uploading){c.uploading='';changed=true}
+ if(c.saving){c.saving=false;c.notSaved=true;changed=true}
+ if(changed){c.error='孩子或作业已切换，这次结果没有采用；照片和草稿还在，回到原作业可重试（同一份不会重复写）。';checkupPaint()}
+}
 async function checkupSave(attempt){
- if(!checkup||checkup.step!=='review')return;
+ if(!checkup||checkup.step!=='review'||checkup.saving)return;
+ const own=checkupOwner(),c=own.c;
  const flat=checkupFlatten();
- const items=flat.map((x,i)=>({x:x,i:i})).filter(o=>checkup.items[o.i]!==false).map(o=>{
+ const items=flat.map((x,i)=>({x:x,i:i})).filter(o=>c.items[o.i]!==false).map(o=>{
   const rg=o.x.rg||{};
   return {attachment:(o.x.att&&o.x.att.id)||'',label:String(rg.label||''),text:String(rg.text||''),answer:String(rg.answer||''),correction:String(rg.correction||''),topic_hint:String(rg.topic_hint||''),error_hint:String(rg.error_hint||'')};
  });
  if(!items.length)return;
  if(attempt===undefined)attempt=0;
- if(!checkup.requestKey)checkup.requestKey=checkupHex32();
- checkup.saving=true;checkup.error='';checkupPaint();
- const payload={child:child,day:groveDay||data.today,subject:String(checkup.row&&checkup.row.subject||''),request_key:checkup.requestKey,items:items};
- if(attempt===0&&checkup.row&&checkup.row.task_id)payload.task_id=checkup.row.task_id;
+ if(!c.requestKey)c.requestKey=checkupHex32();
+ c.saving=true;c.error='';checkupPaint();
+ const payload={child:own.child,day:groveDay||data.today,subject:String(c.row&&c.row.subject||''),request_key:c.requestKey,items:items};
+ if(attempt===0&&c.row&&c.row.task_id)payload.task_id=c.row.task_id;
  try{
   const r=await apiFetch('/api/wrong/save',{method:'POST',signal:AbortSignal.timeout(60000),headers:{'Content-Type':'application/json','X-Family-Token':data.token},body:JSON.stringify(payload)});
   const j=await r.json().catch(()=>({}));
-  if(!checkup)return;
-  if(r.status===409&&j.code==='wrong_task_changed'&&attempt===0){checkup.saving=false;return checkupSave(1)}
-  if(!r.ok){
-   checkup.saving=false;checkup.notSaved=!!j.not_saved;
-   checkup.error=(j.error||('保存失败（'+r.status+'）'))+(j.not_saved?'（未保存）':'');
+  if(!checkupOwns(own)){checkupStale(own);return}
+  if(r.status===409&&j.code==='wrong_task_changed'){
+   // The task this checkup belongs to changed: keep the draft, selection, link and request key, and let the parent decide.
+   // Never fall back to an unlinked save on its own.
+   c.saving=false;c.notSaved=true;c.taskConflict=true;
+   c.error=(j.error||'这件作业刚有变化')+'：错题还没有保存，草稿和勾选都还在。可关闭后重新打开这件作业再存，或明确选择不关联这件作业、单独存入。';
    checkupPaint();return;
   }
-  checkup.saving=false;checkup.notSaved=false;
-  checkup.savedCount=Number(j.count||items.length);
-  checkup.step='saved';checkupPaint();
+  if(!r.ok){
+   c.saving=false;c.notSaved=!!j.not_saved;
+   c.error=(j.error||('保存失败（'+r.status+'）'))+(j.not_saved?'（未保存）':'');
+   checkupPaint();return;
+  }
+  c.saving=false;c.notSaved=false;c.taskConflict=false;c.savedUnlinked=attempt===1;
+  c.savedCount=Number(j.count||items.length);
+  c.step='saved';checkupPaint();
   try{await load(false)}catch(err){}
  }catch(err){
-  if(!checkup)return;
-  checkup.saving=false;checkup.notSaved=true;
-  checkup.error=(err&&err.name==='TimeoutError')?'保存等了太久，结果未确认；可以重试（同一份不会重复写）。':('保存失败：'+((err&&err.message)||'网络错误')+'（未保存）');
+  if(!checkupOwns(own)){checkupStale(own);return}
+  if(!checkupOwns(own)){checkupStale(own);return}
+  c.saving=false;c.notSaved=true;
+  c.error=(err&&err.name==='TimeoutError')?'保存等了太久，结果未确认；可以重试（同一份不会重复写）。':('保存失败：'+((err&&err.message)||'网络错误')+'（未保存）');
   checkupPaint();
  }
 }
