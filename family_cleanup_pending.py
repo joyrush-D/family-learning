@@ -140,7 +140,8 @@ def _school_noise(c, ref, teacher_names):
 def _r0(row, plan):
     if row['task_id'] or row['record_id'] is not None or row['care_id']:
         return True
-    return any(plan.get(key) for key in _OBJECT_KEYS)
+    # A parent's explicit keep (restore) protects the card from every rule, reference/noise/duplicate included.
+    return any(plan.get(key) for key in _OBJECT_KEYS) or bool(plan.get('school_keep'))
 
 
 def _decide(c, row, plan, now, teacher_names):
@@ -155,7 +156,7 @@ def _decide(c, row, plan, now, teacher_names):
     created = _time(row['created'])
     due = str(row['due'] or '').strip()[:10]
     today = now.date().isoformat()
-    # The same shared gate as the automatic expiry: age alone never parks an undated or future card.
+    # The same shared gate as the automatic expiry: age or a passed date never parks a required card.
     if tier == 'hold' and created is not None and created < now - dt.timedelta(hours=24) \
             and family_agent.school_pending_may_park(row, plan, tier, now):
         return 'R3', REASONS['R3']

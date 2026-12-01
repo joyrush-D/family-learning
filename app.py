@@ -11,6 +11,7 @@ import secrets
 import hashlib
 import gzip
 import time
+import traceback
 from collections import OrderedDict
 from functools import lru_cache
 import sqlite3
@@ -3007,7 +3008,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/agent/expired':
                 query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
                 if any(len(values)!=1 for values in query.values()): raise family_agent.AgentError('页码不正确')
-                return self.reply(200,agent_store(read_only=True).expired_page((query.get('offset') or ['0'])[0]))
+                return self.reply(200,agent_store(read_only=True).expired_page((query.get('child_id') or [''])[0],(query.get('offset') or ['0'])[0]))
             if path=='/api/agent/messages':
                 query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
                 if any(len(values)!=1 for values in query.values()):

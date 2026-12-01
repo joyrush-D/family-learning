@@ -49,15 +49,23 @@ const BORROWED=['Unit','第3至10','第3–10','10个','今晚','范围'],NOTE='
   // The main card without any original/detail block: the 503 original does say 跟读, that detail is not this item's requirement.
   const main=id=>row(id).evaluate(r=>{const c=r.cloneNode(true);c.querySelectorAll('details,blockquote,[data-original],.original,.origin').forEach(n=>n.remove());return c.textContent});
   await p.goto(server.url);await ready();
-  {const t=await p.locator('#content').innerText();assert(!/明早交|以后交/.test(t),width+' no invented morning or handback words');assert(/以后安排/.test(t),width+' future items are 以后安排')}
+  {const t=await p.locator('#content').innerText();assert(!/明早交|以后交/.test(t),width+' no invented morning or handback words');assert(/即将\/待补/.test(t),width+' future classroom items have their preview');
+   const expectedFuture=['英语课听写','单词听写本'].map(q=>task(q).id),expectedToday=ids.filter(id=>!expectedFuture.includes(id));
+   const view=(await state()).today_view[a.id];assert.deepEqual(new Set(view.groups.flatMap(g=>g.items.map(r=>r.task_id))),new Set(expectedToday));
+   assert.deepEqual(new Set(view.upcoming.map(r=>r.task_id)),new Set(expectedFuture));assert.equal(view.counts.today,5);assert.equal(view.counts.later,0);assert.equal(view.counts.upcoming,2);
+   for(const id of expectedFuture)assert.equal(await p.locator(`[data-query-target="task:${id}"]`).count(),0,'future event is not today main work');}
+  const atDay=async day=>{if(await p.locator(`[data-grove-day="${day}"]`).first().getAttribute('aria-pressed')!=='true')await p.locator(`[data-grove-day="${day}"]`).first().click();const expected=day==='2026-11-05'?task('英语课听写').id:read.id;await until(async()=>await p.locator(`[data-query-target="task:${expected}"]`).count()>0,'requested day full cards')};
   for(const [anchor,keep,subject,day] of ITEMS){
+   await atDay(['英语课听写','单词听写本'].includes(anchor)?'2026-11-05':'2026-11-04');
    const id=task(anchor).id,text=await row(id).innerText();assert(await row(id).isVisible(),anchor+' is listed');
    for(const word of keep)assert(text.includes(word),`${width} ${anchor} keeps ${word}: ${text}`);
    if(subject)assert(text.includes(subject),`${width} ${anchor} shows ${subject}`);
    if(day)assert.match(text,day,`${width} ${anchor} shows its day`);
    if(anchor!=='订正课堂练习第5、6题')assert.match(text,/虚构\S{0,4}(老师|班主任)|16:0[0-5]/,`${width} ${anchor} shows its own teacher original`);
   }
+  await atDay('2026-11-05');
   const card=await main(dictation.id);for(const word of BORROWED)assert(!card.includes(word),`${width} the dictation card borrows ${word}: ${card}`);
+  await atDay('2026-11-04');
   assert.equal(await p.locator('[data-query-target^="task:"]').filter({hasText:'海边小记'}).count(),0,'the reference reading is no task');
   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),width+' no horizontal overflow');await proof(p,`actual-scope-list-${tag}-${width}`);
   // The date-role wording must remain truthful in the selected detail too, not just the list summary.

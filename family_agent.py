@@ -2244,12 +2244,15 @@ class Store:
             failed = c.execute('SELECT COUNT(*) FROM agent_jobs WHERE done=0 AND attempts>=?', (MAX_ATTEMPTS,)).fetchone()[0]
             pending = sum(1 for r in items if r['state'] == 'pending')
             expired_count = c.execute("SELECT COUNT(*) FROM agent_items WHERE state='expired'").fetchone()[0]
+            # The archive a parent sees is always one child's: each child's own count and newest page.
+            expired_by_child = {cid: self._expired_rows(c, cid) for (cid,) in
+                                c.execute("SELECT DISTINCT child_id FROM agent_items WHERE state='expired'").fetchall()}
         state = runtime['state'] if runtime else 'waiting'
         if state == 'running' and runtime['last_run'] < (_now() - dt.timedelta(minutes=10)).isoformat(): state = 'interrupted'
         return dict(enabled=config['enabled'], state=state if config['enabled'] else 'disabled',
                     last_run=runtime['last_run'] if runtime else '', last_error=runtime['last_error'] if runtime else '',
                     failed_jobs=failed, pending_count=pending, hidden_count=hidden, items=items, sources=sources,
-                    expired_count=expired_count, expired=expired,
+                    expired_count=expired_count, expired=expired, expired_by_child=expired_by_child,
                     file_messages=file_messages,
                     collection_interval_minutes=collection_interval_minutes(),
                     linked_upload_ids=sorted(linked_upload_ids))
@@ -2337,18 +2340,28 @@ class Store:
         c.execute('UPDATE agent_items SET state=?,task_id=?,plan=?,updated=? WHERE id=?', ('accepted', owner['task_id'], _json(plan), _now().isoformat(), row['id']))
         return dict(ok=True, state='accepted', task_id=owner['task_id'], deduplicated=True)
 
-    def expired_page(self, offset=0, limit=50):
-        """Every automatically parked card stays reachable: the snapshot carries the newest page, this reads the next ones
-        in the same order. Read only; nothing is restored, re-expired or counted twice."""
-        try: offset = max(0, int(offset)); limit = min(50, max(1, int(limit)))
-        except (TypeError, ValueError): raise AgentError('页码不正确') from None
-        with self._db() as c:
-            total = c.execute("SELECT COUNT(*) FROM agent_items WHERE state='expired'").fetchone()[0]
-            rows = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='expired' ORDER BY updated DESC,id LIMIT ? OFFSET ?", (limit, offset))]
+    def _expired_rows(self, c, child, offset=0, limit=50):
+        count = c.execute("SELECT COUNT(*) FROM agent_items WHERE state='expired' AND child_id=?", (child,)).fetchone()[0]
+        rows = [dict(row) for row in c.execute("SELECT * FROM agent_items WHERE state='expired' AND child_id=? ORDER BY updated DESC,id LIMIT ? OFFSET ?",
+                                              (child, limit, offset))]
         for row in rows:
             row['evidence'] = json.loads(row['evidence']); row['plan'] = json.loads(row['plan']); row.pop('job_id')
             row['tier'] = school_tier(row, row['plan'])
-        return dict(expired=rows, expired_count=total, offset=offset, limit=limit)
+        return dict(count=count, items=rows)
+
+    def expired_page(self, child_id, offset=0, limit=50):
+        """One child's parked cards, page by page in the snapshot's order. Read only; never another child's card."""
+        child = child_id.strip() if isinstance(child_id, str) else ''
+        if not child or len(child) > 80: raise AgentError('请选择孩子')
+        try: offset = max(0, int(offset)); limit = min(50, max(1, int(limit)))
+        except (TypeError, ValueError): raise AgentError('页码不正确') from None
+        try: known = {s.get('child_id') for s in self._config()['sources']}
+        except (AgentError, KeyError, TypeError): known = set()
+        with self._db() as c:
+            if child not in known and not c.execute('SELECT 1 FROM agent_items WHERE child_id=? LIMIT 1', (child,)).fetchone():
+                raise AgentError('孩子不存在，请刷新', 404)
+            page = self._expired_rows(c, child, offset, limit)
+        return dict(child_id=child, expired=page['items'], expired_count=page['count'], offset=offset, limit=limit)
 
     def act(self, obj, *, school_auto=False):
         if not isinstance(obj, dict) or set(obj) - {'id', 'action', 'title', 'due', 'body', 'action_text',
@@ -2386,6 +2399,12 @@ class Store:
             if row is None: raise AgentError('建议不存在，请刷新', 404)
             if action not in {'accept', 'dismiss', 'defer', 'restore'}: raise AgentError('操作不正确')
             if action == 'restore':
+                if row['kind'] == 'school' and row['state'] == 'pending' and json.loads(row['plan'] or '{}').get('school_keep'):
+                    # A lost reply's replay of the very same restore confirms it without a new write; any later decision on
+                    # the card (its newest event is no longer this restore) keeps the refusal.
+                    last = c.execute('SELECT kind,after FROM agent_item_events WHERE item_id=? ORDER BY id DESC LIMIT 1', (ident,)).fetchone()
+                    if last is not None and last['kind'] == 'restore' and last['after'] == 'pending':
+                        return {'ok': True, 'state': 'pending', 'replayed': True}
                 if row['kind'] != 'school' or row['state'] != 'expired':
                     raise AgentError('只有已过期收起的学校事项可以恢复', 409, 'school_restore_state')
                 plan = json.loads(row['plan'] or '{}')
@@ -6795,6 +6814,45 @@ def _school_ack_original(entry):
             state='review',reason='本条还有未读内容或原件，学校要求尚待整理。',policy=SCHOOL_TASK_POLICY)))
 
 
+_SCHOOL_RETIRED_PRESCREEN = frozenset({'chatter'})
+
+
+def _recover_school_prescreen_skips(store, config, now):
+    """Reopen one exact old batch the retired short-line prescreen emptied, for the ordinary intake; zero model calls here.
+
+    Known signature only: a finished 'messages:' job with no saved card, from an enabled source still bound to its child,
+    whose every message's newest event is the prescreen skip, at least one of them the retired 'chatter' reason and at
+    least one kept by today's prescreen. A saved card or task link citing these messages is a decision and blocks it.
+    The job keeps its key, fingerprint and attempts and the cursor is untouched: only the job's done flag and the
+    messages' processed flags reopen, so the same claimed batch takes the normal model path, budget and backoff. Original
+    messages and events stay; one 'reread' event per message marks it, so a later tick never reopens it again.
+    """
+    sources = {s['id']: s for s in config['sources'] if s.get('enabled')}
+    with store._db() as c:
+        eligible = {r['id']: (r['fingerprint'], (8,)) for r in c.execute("SELECT id,fingerprint FROM agent_jobs WHERE id LIKE 'messages:%' AND done=1")
+                    if not c.execute('SELECT 1 FROM agent_items WHERE job_id=? LIMIT 1', (r['id'],)).fetchone()}
+        matches = _history_batch_matches(store, c, sources, eligible) if eligible and sources else {}
+    for old_key, (source, values) in matches.items():
+        refs = ['message:' + source['id'] + ':' + v['id'] for v in values]
+        with store._db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            last = [c.execute('SELECT kind,after,note FROM agent_item_events WHERE item_id=? ORDER BY id DESC LIMIT 1', (ref,)).fetchone() for ref in refs]
+            if not all(e is not None and e['kind'] == 'prescreen' and e['after'] == 'skipped' for e in last): continue
+            if not any(e['note'] in _SCHOOL_RETIRED_PRESCREEN for e in last): continue
+            if all(_school_noise(dict(v, attachments=bool(c.execute('SELECT 1 FROM agent_message_attachments WHERE source_id=? AND message_id=? LIMIT 1',
+                                                                      (source['id'], v['id'])).fetchone()))) for v in values): continue
+            if any(set(refs) & {e.get('ref') for e in json.loads(r['evidence'] or '[]')}
+                   for r in c.execute("SELECT evidence FROM agent_items WHERE kind='school' AND child_id=?", (source['child_id'],))): continue
+            if store.app is not None and any(any(ref in (t['source'] or '') for ref in refs) for t in store.app.tasks(c)): continue
+            if c.execute('UPDATE agent_jobs SET done=0 WHERE id=? AND done=1 AND fingerprint=?', (old_key, eligible[old_key][0])).rowcount != 1: continue
+            ids = [v['id'] for v in values]
+            c.execute('UPDATE agent_messages SET processed=0 WHERE source_id=? AND processed=1 AND id IN (' + ','.join('?' * len(ids)) + ')',
+                      (source['id'], *ids))
+            for ref in refs: store._event(c, ref, 'prescreen', 'auto', 'skipped', 'reread', 'retired-chatter')
+        return dict(reopened=1)  # one exact batch per tick
+    return dict(reopened=0)
+
+
 def _recover_school_ack_originals(store,config,now):
     """Restore one proven empty acknowledgement batch; never reset intake or old decisions."""
     sources={s['id']:s for s in config['sources'] if s['enabled']};created=failed=0
@@ -10847,18 +10905,15 @@ def _photo_batches(app, now, budget):
 
 
 def school_pending_may_park(row, plan, tier, now):
-    """Plan §2, the one gate every automatic parking path shares: age alone never cancels or completes a school card.
+    """Plan §2, the one gate every automatic parking path shares: age and dates never cancel or complete a school card.
 
-    Only a reference card, or a card whose own explicit date has already passed, may be parked by age. An unread card
-    with a future date, an unresolved mandatory action without a known date, a linked card and a card the parent
-    restored stay pending (and keep reaching the original reader), whatever their age.
+    Only a reference card may be parked by age. A required card stays pending whether its date is unknown, in the
+    future or already past: an overdue obligation keeps its own date and stays reachable (AC03 旧未完保原日期). Noise
+    is never saved as a card and a superseded card is folded by its own change; linked and parent-restored cards stay.
     """
     plan = plan or {}
     if row['task_id'] or row['record_id'] is not None or row['care_id'] or plan.get('school_keep'): return False
-    if tier == 'ref': return True
-    if tier not in ('hold', 'confirm'): return False
-    due = str(row['due'] or '').strip()[:10]
-    return bool(re.fullmatch(r'\d{4}-\d{2}-\d{2}', due)) and due < now.date().isoformat()
+    return tier == 'ref'
 
 
 def _expire_school_pending(store, now):
@@ -11027,6 +11082,7 @@ def run_once(app, now=None):
             material = family_media.prepare_draft(store, now)
             budget -= material['used']; processed += material['used']; failed += material['failed']
             recovered=_recover_school_ack_originals(store,config,now)
+            _recover_school_prescreen_skips(store,config,now)  # the retired chatter skips, one exact batch per tick
             created+=recovered['created'];failed+=recovered['failed']
             _school_audit_boundary(store)  # before this round's intake; fixed once, zero model calls
             _school_read_gap_reconcile(store, config, now)  # a permanent read gap must stay visible and keep its retry
