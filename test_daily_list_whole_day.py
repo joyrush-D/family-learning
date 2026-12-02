@@ -1037,6 +1037,26 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
     # Phase 18: the two frozen actual parsed replies (exact fields; only task_target_id is remapped, asserted, to this store's task).
     FROZEN = {'01': {'title_quote': '再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，周五交。', 'due': '2026-11-06', 'task_title': '数学：完成《每日练习》第26页1—4题', 'task_goal': '完成数学《每日练习》第26页第1—4题。\n今晚完成并请家长签字。\n周五交给老师。', 'task_advice': '可先按题号逐题完成，做完后自查再请家长签字。', 'task_change': 'same', 'task_target_id': 'AGENT-161fd35f7650f98847b2b200', 'task_state': 'ready', 'task_reason': '本条为同一发布者对该已保存数学《每日练习》事项的再次提醒，发送时间早于已采用的更晚原消息，按较早提醒处理，不改变原事项。', 'task_purpose': 'learning', 'task_submission': '今晚完成并家长签字，周五交给老师。'}, '02': {'title_quote': '再提醒今天那份数学《每日练习》：第26页1—4题，今晚做、签字，周五交给组长。', 'due': '2026-11-06', 'task_title': '数学：完成《每日练习》第26页第1—4题', 'task_goal': '完成数学《每日练习》第26页第1—4题。\n今晚完成。\n请家长签字。\n周五交给组长。', 'task_advice': '可先按题号逐题完成，做完后请家长检查并签字，周五记得交给组长。', 'task_change': 'same', 'task_target_id': 'AGENT-161fd35f7650f98847b2b200', 'task_state': 'ready', 'task_reason': '本条为同一发布者对该已保存数学《每日练习》事项的再次提醒，对象、范围与提交方式一致，仅题号范围按本条原文归纳。', 'task_purpose': 'learning', 'task_submission': '周五交给组长，家长签字。'}}
 
+    # A public commit whose own _fold_school_follows folded every same-target reminder without the shared proof and wrote its
+    # words into the action (后到提醒原文): the legacy stored shape. Its real fold runs isolated on this fixture's own store.
+    OLD_FOLD = '04b83c81df6af56e8c3403350fa3e115d151b043'
+
+    def _old_public_fold(self, f):
+        import os, subprocess, sys, tarfile, io, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        subprocess.run(['git', '-C', here, 'cat-file', '-e', self.OLD_FOLD + '^{commit}'], check=True)
+        old = tempfile.TemporaryDirectory(prefix='synthetic-old-fold-'); self.addCleanup(old.cleanup)
+        archive = subprocess.run(['git', '-C', here, 'archive', self.OLD_FOLD], check=True, capture_output=True).stdout
+        tarfile.open(fileobj=io.BytesIO(archive)).extractall(old.name)
+        script = ('import sys,json,datetime as dt;from pathlib import Path;src,root,data,now=sys.argv[1:5];sys.path.insert(0,src)\n'
+                  'import family_review,family_agent as agent\n'
+                  'app=family_review.load_app(Path(root),Path(data));store=agent.Store(app.connect,app.profiles,Path(data),app=app)\n'
+                  'print(json.dumps(agent._fold_school_follows(app,store,dt.datetime.fromisoformat(now))))')
+        root = getattr(f, 'root', f.data.parent)
+        out = subprocess.run([sys.executable, '-I', '-c', script, old.name, str(root), str(f.data), f.now.isoformat()], check=True,
+                             capture_output=True, text=True, cwd=old.name, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1')).stdout
+        return json.loads(out.strip().splitlines()[-1])
+
     def _fold_case(self, key, legacy=False):
         import family_agent
         p = self.FROZEN[key]
@@ -1054,9 +1074,8 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
                              submission=p.get('task_submission', ''), quote=p['title_quote'])
         with f.app.connect() as c: before = [dict(t) for t in f.app.tasks(c) if t['id'] == task_id][0]
         store = self._app_store(f)
-        if legacy:  # c916's unconditional fold, reproduced through the real fold path with the old verdict
-            with _p8_patch.object(family_agent, '_school_same_proof', return_value='same'):
-                folded = family_agent._fold_school_follows(f.app, store, f.now)
+        if legacy:  # the old stored shape, written by a fixed old public source's own fold; everything below reads it with this code
+            folded = self._old_public_fold(f)
         else:
             folded = family_agent._fold_school_follows(f.app, store, f.now)
         with f.app.connect() as c: after = [dict(t) for t in f.app.tasks(c) if t['id'] == task_id][0]
@@ -1485,10 +1504,25 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         self.assertEqual(self._tick(r), ('accepted', r['task_id']))
         seen = self._read(r); before, after = self._state(r['before']), self._state(seen['after'])
         self.assertNotIn('version', seen['row'])
-        # The existing fold of a later proven same reminder keeps every original line and adds only its own dated original.
-        self.assertEqual(before[:1] + before[2:], after[:1] + after[2:])
-        self.assertTrue(after[1].startswith(before[1]), after[1])
-        self.assertIn('18:15', after[1][len(before[1]):]); self.assertIn('不用抄题', after[1][len(before[1]):])
+        # A later proven same reminder is provenance only (canonical requirements stay): title, action, status and every role
+        # date stay exactly, while its own original stays independently readable: its message ref and text in the task's
+        # sources, its own 18:15 sending time and text in its stored message, and its merge receipt on its own row.
+        self.assertEqual(before, after)
+        self.assertNotIn('18:15', after[1]); self.assertNotIn('再提醒一下', after[1])
+        f = r['f']; ref = 'message:%s:p-q2' % self.QQ['id']
+        with f.store._db() as c:
+            task = dict(c.execute('SELECT * FROM manual_tasks WHERE id=?', (r['task_id'],)).fetchone())
+            row = dict(c.execute('SELECT * FROM agent_items WHERE id=?', (r['pending'],)).fetchone())
+            sent = c.execute('SELECT time,text FROM agent_messages WHERE source_id=? AND id=?', (self.QQ['id'], 'p-q2')).fetchone()
+        self.assertIn(ref + '\n' + r['said'], task['source'])
+        self.assertEqual(tuple(sent), ('2026-11-04T18:15:00+08:00', r['said']))
+        plan = json.loads(row['plan'])
+        self.assertEqual((row['state'], row['task_id'], plan['school_same_receipt']['proof'], json.loads(row['evidence'])[0]['ref']),
+                         ('accepted', r['task_id'], 'same', ref))
+        # Reopened and ticked again: the same one task, no model call, nothing moves.
+        self.assertEqual(self._tick(r), ('accepted', r['task_id']))
+        again = self._read(r); self.assertEqual(self._state(again['after']), after); self.assertNotIn('version', again['row'])
+        with f.app.connect() as c: self.assertEqual(sum(1 for t in f.app.tasks(c) if t['id'] == r['task_id']), 1)
 
     def test_step_polarity_is_read_per_step_never_by_word_overlap(self):
         import family_agent
