@@ -2366,31 +2366,35 @@ def _affair_facts(c,task,pending=frozenset(),folded=frozenset()):
                                                          if r not in pending and r not in folded])
 
 
-def _restatement_covered(said,basis,facts=''):
+def _restatement_covered(said,basis,facts='',parse=None):
     """Every effective part of an older notice's own words (each action, range, count, standard and signer, clause by
     clause) already stands in the item's adopted originals (basis); anything not proven there is a new requirement.
 
     A same relation (facts: _affair_facts) reads its clauses as the saved task's own same contract does: a clause only
     excusing a step the affair never writes (family_agent._school_independent_excuse: 不用背诵, never 不用背诵但带笔) withdraws
     nothing and is set aside, as is its narration that the affair is still so (仍是), and 各 before a count the originals
-    distribute the same way (各读两遍 → 各两遍). Objects, counts, signers and recipients above read the whole notice."""
-    F=family_agent;flat=re.sub(r'\s+','',basis)
+    distribute the same way (各读两遍 → 各两遍). Objects, counts, signers and recipients above read the whole notice.
+
+    parse: one projection call's own reading (_Holders.parse): each pure reading of exact words (the notice's, the item's or
+    one clause's) is read once in that call and reused for every pair; every guard below still compares each pair as it
+    stands. None reads every reading afresh."""
+    F=family_agent;flat=re.sub(r'\s+','',basis);P=parse or (lambda fn,*words:fn(*words))
     # Counts are the requirement's, read in its own words: a proven relation clause's speech-act count (再提醒一次) is the
     # message's, as the save-side same contract (_school_same_brief) reads it; any count in a requirement clause stays.
-    own=re.sub(r'\s+','',F._school_relation_body(said)[0])
-    if not flat or not F._school_named_objects(said)<=F._school_named_objects(basis):return False
-    if not set(F._school_counts(own))<=set(F._school_counts(basis)):return False
+    own=re.sub(r'\s+','',P(F._school_relation_body,said)[0])
+    if not flat or not P(F._school_named_objects,said)<=P(F._school_named_objects,basis):return False
+    if not set(P(F._school_counts,own))<=set(P(F._school_counts,basis)):return False
     if any(n.group().lstrip('第') not in flat for n in re.finditer(_RESTATE_COUNT,own)):return False
     if re.search(F._SCHOOL_SIGN,said) and not re.search(F._SCHOOL_SIGN,basis):return False
     # Who signs is part of the requirement: a named signer (家长、老师、孩子自己) must sign in the adopted originals too; a
     # child's own signature never covers a parent's, and an unnamed signer there proves no named one here.
     # Each signature asked here must be the adopted originals' own, by signer and by polarity (_signers_covered).
-    if not _signers_covered(_sign_actors(said),_sign_actors(basis)):return False
+    if not _signers_covered(P(_sign_actors,said),P(_sign_actors,basis)):return False
     # Whom each handover goes to, proven before any stripping (the strip below drops 交给…老师/课代表/组长 and subject words).
-    if not _recipients_covered(_handover_recipients(said),_handover_recipients(basis)):return False
+    if not _recipients_covered(P(_handover_recipients,said),P(_handover_recipients,basis)):return False
     # Polarity kept apart: a required clause is proven only by the originals' required parts, an excused one only by their own
     # excused parts (要抄题 is never covered by 不用抄题's characters).
-    required,excused,_=F._school_polarity_parts(basis)
+    required,excused,_=P(F._school_polarity_parts,basis)
     # A scope the adopted originals themselves leave for later (family_agent._SCHOOL_SCOPE_DEFERRED: 范围由老师明天再说) is restated
     # by that same deferral in other words (范围还没定), read as the one contract on both sides, and a clause only saying more is
     # told later (等明天另行通知) restates it too. A scope the originals state, or one the notice states itself, stays literal.
@@ -2401,13 +2405,13 @@ def _restatement_covered(said,basis,facts=''):
     # one (family_agent._school_relation_body, the one contract a saved task's and a pending item's reminder read: 提醒一次、
     # 不另加题 while its 题 is restated) is set aside here as there. The whole notice still decides objects, counts, signers,
     # recipients and cancels above, and a clause also saying anything else stays a requirement.
-    body=F._school_relation_body(said)[0];text=F._school_literal_excuses_dropped(body,facts) if facts else body
+    body=P(F._school_relation_body,said)[0];text=P(F._school_literal_excuses_dropped,body,facts) if facts else body
     # Each concrete step keeps its polarity (family_agent._school_polarity_flipped, the saved and pending reminder's own reading):
     # 要抄题 never restates 不用抄题, however its characters stand in the originals below.
-    if F._school_polarity_flipped(text,facts or basis):return False
+    if F._school_polarity_flipped(text,facts or basis,parts=lambda words:P(F._school_polarity_parts,words)):return False
     # Every requirement unit of the notice (step, doer, count, object, day and polarity: 第4题也做) must be one of the effective
     # words' own units; a clause emptied by the strip below proves nothing a unit of it does not.
-    if F._school_units_differ(text,facts or basis):return False
+    if F._school_units_differ(text,facts or basis,units=lambda words,polar=False:P(F._school_units,words,polar)):return False
     own=re.sub(r'\s+','',text)
     def rest(clause):
         if facts:
@@ -2417,7 +2421,7 @@ def _restatement_covered(said,basis,facts=''):
     def covered(clause):
         words=rest(clause)
         if not words or deferred and not re.sub(F._SCHOOL_LATER_WORD,'',words):return True
-        return any(words in x for x in spared) if F._school_polarity_parts(clause)[1] else words in kept
+        return any(words in x for x in spared) if P(F._school_polarity_parts,clause)[1] else words in kept
     return all(covered(clause) for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
 
@@ -2425,9 +2429,16 @@ class _Holders:
     """One projection call's own reading of its tasks for _older_restatement, built on first use and dropped with that call
     (never kept across calls, requests or children): each task's child, subject and named objects are read once instead of
     every notice re-reading every task. The holders are exactly the scan's: the same predicate, read live (closed included),
-    in the saved task order; only the first two are returned, since only 'exactly this one task' is ever asked."""
+    in the saved task order; only the first two are returned, since only 'exactly this one task' is ever asked.
+
+    parse: this call's own pure readings of exact words for _restatement_covered (a notice's relation body, an item's units),
+    keyed by the words themselves, so changed words are read again; each pair is still compared in full."""
     def __init__(self,tasks):
-        self.tasks=tasks;self.index=None;self.named={}
+        self.tasks=tasks;self.index=None;self.named={};self.parsed={}
+    def parse(self,fn,*words):
+        key=(fn,)+words
+        if key not in self.parsed:self.parsed[key]=fn(*words)
+        return self.parsed[key]
     def _named(self,t):
         title,body=t.get('title'),t.get('body');seen=self.named.get(id(t))
         if seen is None or seen[0] is not t or seen[1] is not title or seen[2] is not body:
@@ -2509,15 +2520,15 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),fo
     # Its day words, read in the whole notice, must each be the item's own (as _pending_restated reads a pending item's
     # reminder): a 后天 the item never wrote stays for review, whatever its clauses restate.
     if facts and any(w not in facts for w in family_agent._SCHOOL_DATE_MENTION.findall(said)):return False
-    if shifts or not _restatement_covered(said,basis,facts):return False
+    index=holders if holders is not None else _Holders(tasks)
+    if shifts or not _restatement_covered(said,basis,facts,index.parse):return False
     named=family_agent._school_named_objects(said)
     # The explicitly bound target that passes this whole proof stays the one candidate after the parent completed it: a
     # parent's 已完成 never turns a proven old reminder into a new card. Other closed items are no competitors, as before.
     # A notice naming no object cannot be told apart by objects: another open item is then a competitor only when the notice's own
     # words restate it as well (its own words cover them). 周五课堂听写的范围还没定 restates the classroom item, never the home reading.
     def words(t):return str(t.get('title') or '')+'\n'+str(t.get('body') or '')
-    found=(holders if holders is not None else _Holders(tasks)).of(task,named,a,
-                                                                   restates=None if named else lambda t:_restatement_covered(said,words(t),words(t)))
+    found=index.of(task,named,a,restates=None if named else lambda t:_restatement_covered(said,words(t),words(t),index.parse))
     return len(found)==1 and found[0] is task
 
 
