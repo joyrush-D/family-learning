@@ -1410,6 +1410,7 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
     def test_every_real_change_or_unproven_identity_still_waits_for_the_parent(self):
         for name, kwargs in (
                 ('new count', dict(text='数学《计算小卡》第4页1—8题再提醒一下，今晚做完，明天交，不另加题。')),
+                ('excused copy now required', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，要抄题，明天交，不另加题。')),
                 ('relation words joined to a new action', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，明天交，不另加题但要订正。')),
                 ('extra round', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，明天交，不另加题，再做一轮。')),
                 ('handback moved', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，后天交，不另加题。')),
@@ -1426,6 +1427,78 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
                 self.assertEqual(seen['row']['title'], self.CURRENT[0])
                 snap = self._app_store(r['f']).snapshot()
                 self.assertNotIn('historical', next(x for x in snap['items'] if x['id'] == r['pending']))
+
+    NEW = '数学《计算小卡》第4页1—6题再提醒一下，今晚做完，要抄题，明天交，不另加题。'
+
+    def _later(self, text, state='review'):
+        # Root's polarity case: the same QQ publisher's 15:50 original adopted, its 18:15 notice saved after as a same card.
+        f = self._store('2026-11-04T18:30:00+08:00')
+        (f.data / 'agent.json').write_text(json.dumps({'enabled': True, 'sources': [self.QQ, self.WXS]}))
+        first = self._put(f, self.QQ, 'p-q1', '2026-11-04T15:50:00+08:00', self.Q1, 'synthetic-math-qq')
+        item = self._save(f, 'polarity-current', *self.CURRENT, '2026-11-05', [(first, self.Q1)], quote=self.Q1)
+        task_id = f.store.act(dict(id=item, action='accept'))['task_id']
+        with f.app.connect() as c: before = [t for t in f.app.tasks(c) if t['id'] == task_id][0]
+        late = self._put(f, self.QQ, 'p-q2', '2026-11-04T18:15:00+08:00', text, 'synthetic-math-qq')
+        pending = self._save(f, 'polarity-late', '数学：完成《计算小卡》第4页1—6题', text, '2026-11-05', [(late, text)], change='same',
+                             target=task_id, state=state, reason='虚构：模型认为是同一事项的再次提醒。', quote=text)
+        with f.store._db() as c: c.execute('UPDATE agent_messages SET processed=1 WHERE source_id IN (?,?)', (self.QQ['id'], self.WXS['id']))
+        return dict(f=f, task_id=task_id, before=before, late=late, first=first, pending=pending, said=text, source=self.QQ)
+
+    def _tick(self, r):
+        # The ordinary background: the school refresh, then two run_once rounds; never a model call.
+        import family_agent
+        f = r['f']
+        with _p8_patch.object(family_agent.family_llm, '_chat_json', side_effect=AssertionError('no model call')) as model:
+            family_agent._refresh_school(f.app, self._app_store(f), f.now, 0)
+            for minutes in (7, 14):
+                result = family_agent.run_once(f.app, f.now + _p8_dt.timedelta(minutes=minutes))
+                self.assertEqual((result.get('failed', 0), result.get('created', 0)), (0, 0), result)
+        model.assert_not_called()
+        with f.store._db() as c: return tuple(c.execute('SELECT state,task_id FROM agent_items WHERE id=?', (r['pending'],)).fetchone())
+
+    def test_a_later_reminder_reversing_a_step_stays_a_visible_review_through_refresh_and_run_once(self):
+        for name, text in (
+                ('excused copy now required', self.NEW),
+                ('excused copy required without a modal', '数学《计算小卡》第4页1—6题再提醒一下，今晚做完，抄题，明天交，不另加题。'),
+                ('required handback now excused', '数学《计算小卡》第4页1—6题再提醒一下，今晚做完，不用交，不另加题。'),
+                ('relation words and a reversed step in one clause', '数学《计算小卡》第4页1—6题再提醒一下，今晚做完，明天交，不另加题要抄题。')):
+            for state in ('review', 'ready'):
+                with self.subTest(name, state=state):
+                    r = self._later(text, state)
+                    for turn in ('saved', 'ticked'):
+                        seen = self._read(r)
+                        self.assertEqual(self._state(r['before']), self._state(seen['after']))
+                        self.assertEqual((seen['row'].get('version') or {}).get('state'), 'review', turn)
+                        self.assertEqual(seen['row']['title'], self.CURRENT[0])
+                        self.assertIn('不用抄题', seen['row']['body'])
+                        shown = json.dumps(seen['row'], ensure_ascii=False)
+                        self.assertIn(r['first'], shown); self.assertIn(r['late'], shown)
+                        snap = self._app_store(r['f']).snapshot()
+                        card = next(x for x in snap['items'] if x['id'] == r['pending'])
+                        self.assertNotIn('historical', card); self.assertEqual(snap['pending_count'], 1)
+                        if turn == 'saved': self.assertEqual(self._tick(r)[0], 'pending')
+
+    def test_a_later_reminder_restating_the_same_exemption_is_still_the_same_affair(self):
+        r = self._later('数学《计算小卡》第4页1—6题再提醒一下，今晚做完，不用抄题，明天交，不另加题。')
+        seen = self._read(r)
+        self.assertNotIn('version', seen['row']); self.assertEqual(self._state(r['before']), self._state(seen['after']))
+        self.assertEqual(self._tick(r), ('accepted', r['task_id']))
+        seen = self._read(r)
+        self.assertNotIn('version', seen['row']); self.assertEqual(self._state(r['before']), self._state(seen['after']))
+
+    def test_step_polarity_is_read_per_step_never_by_word_overlap(self):
+        import family_agent
+        flipped = family_agent._school_polarity_flipped
+        for said, facts in (('要抄题', '不用抄题'), ('抄题', '不用抄题'), ('要录音', '不用录音'), ('不用上传', '拍照上传'),
+                            ('不需要再打印', '打印出来'), ('打印出来', '无需打印'), ('请家长签字', '不用家长签字'),
+                            ('别忘了交', '明天交'), ('不另加题要抄题', '不用抄题'), ('抄写生字', '抄写生字，不用抄题')):
+            with self.subTest(said=said, facts=facts): self.assertTrue(flipped(said, facts))
+        for said, facts in (('不用抄题', '不用抄题，直接写得数'), ('明天交', '明天交'), ('家长不用签字', '不用家长签字'),
+                            ('今晚做完', '不用抄题'), ('不用背诵', '朗读两遍')):
+            with self.subTest(said=said, facts=facts): self.assertFalse(flipped(said, facts))
+        facts = self.CURRENT[0] + '\n' + self.CURRENT[1] + '\n' + self.Q1
+        self.assertTrue(family_agent._school_restated_reason(family_agent._school_relation_body(self.NEW)[0], facts, self.CURRENT[0]))
+        self.assertFalse(family_agent._school_restated_reason(family_agent._school_relation_body(self.WX)[0], facts + '\n' + self.Q2, self.CURRENT[0]))
 
     def test_the_relation_unit_reads_only_a_restated_denied_count_unit(self):
         import family_agent, family_agenda
