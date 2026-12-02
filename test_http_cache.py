@@ -1,4 +1,7 @@
 """python3 test_http_cache.py: synthetic HTTP cache and fresh-data checks."""
+from collections import OrderedDict
+from contextlib import contextmanager
+import copy
 import gzip
 from http.client import HTTPConnection
 import json
@@ -6,6 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 import app
@@ -158,6 +162,183 @@ def check_listen_queue():
     print('Listen queue keeps a held burst of 24 asset connections: OK')
 
 
+def _wait_until(condition, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, 'synthetic barrier was not reached'
+        time.sleep(0.002)
+
+
+class _Gate:
+    """A fictional expensive projection: counts every computation and holds it until released."""
+
+    def __init__(self, value):
+        self.value, self.calls, self.lock = value, 0, threading.Lock()
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def __call__(self):
+        with self.lock:
+            self.calls += 1
+        self.entered.set()
+        assert self.release.wait(5), 'synthetic computation was never released'
+        if isinstance(self.value, Exception):
+            raise self.value
+        return copy.deepcopy(self.value)
+
+
+def _readers(count, call):
+    results, threads = [None] * count, []
+
+    def run(index):
+        try:
+            results[index] = ('ok', call())
+        except Exception as error:
+            results[index] = ('error', error)
+    for index in range(count):
+        threads.append(threading.Thread(target=run, args=(index,), daemon=True))
+        threads[-1].start()
+    return threads, results
+
+
+def _join(threads):
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive(), 'a synthetic reader is still waiting'
+
+
+@contextmanager
+def _isolated_projection_cache():
+    before = set(threading.enumerate())
+    with tempfile.TemporaryDirectory(prefix='synthetic-cold-projection-') as folder, \
+            patch.multiple(app, DB=Path(folder) / 'family.sqlite3', _PROJ_CACHE=OrderedDict(), _PROJ_INFLIGHT={},
+                           _PROJ_REFRESHING=set(), _PROJ_GENERATION=0,
+                           _PROJ_STATS={'hits': 0, 'misses': 0, 'stale': 0, 'refreshes': 0, 'refresh_ms_last': 0.0}):
+        try:
+            yield
+        finally:
+            _join(set(threading.enumerate()) - before)   # every warm/refresh/reader this check started has ended
+
+
+def check_cold_projection_coalesce():
+    value = {'records': [{'title': '虚构记录', 'tags': ['示例']}], 'nested': {'items': [1, 2]}}
+    body = json.dumps(value, ensure_ascii=False).encode()
+    same = ('synthetic', '示例甲', '2026-09-08')
+    for serialize in (False, True):
+        with _isolated_projection_cache():
+            compute = _Gate(value)
+            threads, results = _readers(6, lambda: app._cached_projection(*same, compute, serialize=serialize))
+            _wait_until(lambda: app._PROJ_STATS['misses'] == 6)
+            compute.release.set()
+            _join(threads)
+            assert compute.calls == 1 and [kind for kind, _ in results] == ['ok'] * 6
+            payloads = [payload for _, payload in results]
+            if serialize:
+                assert payloads == [body] * 6
+            else:
+                assert payloads == [value] * 6 and len({id(p['nested']['items']) for p in payloads}) == 6
+                payloads[0]['nested']['items'].append('changed by one caller')
+                payloads[1]['records'][0]['tags'].clear()
+                assert payloads[2:] == [value] * 4
+            assert len(app._PROJ_CACHE) == 1 and not app._PROJ_INFLIGHT
+            assert app._cached_projection(*same, compute, serialize=serialize) == (body if serialize else value)
+            assert compute.calls == 1
+
+    with _isolated_projection_cache():   # the warm rebuild a clear starts is shared by the reads that follow it
+        warm = _Gate(value)
+        with patch.object(app, 'snapshot', warm):
+            app._clear_projection_cache()
+            assert warm.entered.wait(5)
+            threads, results = _readers(6, lambda: app._cached_projection('state', None, None, app.snapshot, serialize=True))
+            _wait_until(lambda: app._PROJ_STATS['misses'] == 7)
+            warm.release.set()
+            _join(threads)
+            _wait_until(lambda: not app._PROJ_INFLIGHT)
+            assert warm.calls == 1 and results == [('ok', body)] * 6 and len(app._PROJ_CACHE) == 1
+
+    with _isolated_projection_cache():   # other keys never wait for a held one
+        held = _Gate(value)
+        first, first_results = _readers(1, lambda: app._cached_projection(*same, held))
+        assert held.entered.wait(5)
+        others = []
+        for key, write in ((('synthetic', '示例乙', '2026-09-08'), False), (('synthetic', '示例甲', '2026-09-09'), False),
+                           (same, True)):
+            if write:
+                app.DB.write_bytes(b'synthetic committed write')   # a new database signature
+            free = _Gate({'key': list(key)})
+            free.release.set()
+            threads, results = _readers(1, lambda: app._cached_projection(*key, free))
+            _join(threads)
+            assert results == [('ok', {'key': list(key)})] and free.calls == 1
+            others.append(free)
+        assert not held.release.is_set() and held.calls == 1
+        held.release.set()
+        _join(first)
+        assert first_results == [('ok', value)]
+        assert app._cached_projection(*same, others[-1]) == {'key': list(same)} and others[-1].calls == 1
+
+    with _isolated_projection_cache():   # a failure reaches every waiter and leaves nothing behind to retry against
+        failing = _Gate(ValueError('synthetic projection failure'))
+        threads, results = _readers(6, lambda: app._cached_projection(*same, failing, serialize=True))
+        _wait_until(lambda: app._PROJ_STATS['misses'] == 6)
+        failing.release.set()
+        _join(threads)
+        assert failing.calls == 1 and all(kind == 'error' and isinstance(error, ValueError) for kind, error in results)
+        assert not app._PROJ_INFLIGHT and not app._PROJ_CACHE
+        retry = _Gate(value)
+        retry.release.set()
+        threads, results = _readers(1, lambda: app._cached_projection(*same, retry, serialize=True))
+        _join(threads)
+        assert results == [('ok', body)] and retry.calls == 1 and failing.calls == 1 and len(app._PROJ_CACHE) == 1
+
+    with _isolated_projection_cache(), patch.object(app, 'snapshot', lambda: {'warm': True}):
+        old = _Gate({'version': 'before clear'})   # a computation from before a clear neither serves nor overwrites a later read
+        first, first_results = _readers(1, lambda: app._cached_projection(*same, old, serialize=True))
+        assert old.entered.wait(5)
+        app._clear_projection_cache()
+        new = _Gate({'version': 'after clear'})
+        second, second_results = _readers(1, lambda: app._cached_projection(*same, new, serialize=True))
+        assert new.entered.wait(5)
+        new.release.set()
+        _join(second)
+        old.release.set()
+        _join(first)
+        assert first_results == [('ok', b'{"version": "before clear"}')]
+        assert second_results == [('ok', b'{"version": "after clear"}')]
+        assert app._cached_projection(*same, new, serialize=True) == b'{"version": "after clear"}' and new.calls == 1
+
+    with _isolated_projection_cache():   # an older warm rebuild that finishes last does not replace the newer one
+        warms = [_Gate({'warm': 1}), _Gate({'warm': 2})]
+        order = iter(warms)
+        with patch.object(app, 'snapshot', lambda: next(order)()):
+            app._clear_projection_cache()
+            assert warms[0].entered.wait(5)
+            app._clear_projection_cache()
+            assert warms[1].entered.wait(5)
+            warms[1].release.set()
+            _wait_until(lambda: len(app._PROJ_CACHE) == 1)
+            warms[0].release.set()
+            _wait_until(lambda: not app._PROJ_INFLIGHT)
+        assert [entry[1] for entry in app._PROJ_CACHE.values()] == [b'{"warm": 2}'] and app._PROJ_GENERATION == 2
+
+    with _isolated_projection_cache():   # the 8-entry bound and the stale-while-revalidate TTL path are unchanged
+        for index in range(9):
+            fill = _Gate({'day': index})
+            fill.release.set()
+            app._cached_projection('synthetic', '示例甲', f'2026-09-{index + 1:02d}', fill, serialize=True)
+        assert [key[2] for key in app._PROJ_CACHE] == [f'2026-09-{index:02d}' for index in range(2, 10)]
+        refresh = _Gate({'day': 'refreshed'})
+        with patch.object(app, '_PROJ_TTL', -1.0):
+            stale = [app._cached_projection('synthetic', '示例甲', '2026-09-09', refresh, serialize=True) for _ in range(3)]
+            assert stale == [b'{"day": 8}'] * 3 and refresh.entered.wait(5) and app._PROJ_STATS['stale'] == 3
+            refresh.release.set()
+            _wait_until(lambda: not app._PROJ_REFRESHING)
+        assert refresh.calls == 1 and app._PROJ_STATS['refreshes'] == 1 and len(app._PROJ_CACHE) == 8
+        assert app._cached_projection('synthetic', '示例甲', '2026-09-09', refresh, serialize=True) == b'{"day": "refreshed"}'
+        assert refresh.calls == 1
+    print('Cold projection reads share one computation; clears, signatures, failures, TTL and bound hold: OK')
+
+
 if __name__ == '__main__':
+    check_cold_projection_coalesce()
     check()
     check_listen_queue()

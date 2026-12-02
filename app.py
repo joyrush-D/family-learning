@@ -97,6 +97,17 @@ _PROJ_TTL = 60.0   # soft ceiling: a cache entry is served immediately; past it 
 _PROJ_STATS = {'hits': 0, 'misses': 0, 'stale': 0, 'refreshes': 0, 'refresh_ms_last': 0.0}
 _PROJ_REFRESHING = set()
 _PROJ_GENERATION = 0
+_PROJ_INFLIGHT = {}   # (key, serialize, generation) -> the one cold computation its concurrent readers share
+
+
+class _ProjectionFlight:
+    """One cold computation; every reader that joined it gets its payload or its error."""
+    __slots__ = ('done', 'payload', 'error')
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.payload = None
+        self.error = None
 
 
 def _db_signature():
@@ -141,15 +152,19 @@ def _projection_stats():
     return stats
 
 
-def _store_projection(key, signature, payload):
+def _store_projection(key, signature, payload, generation=None):
+    """Keep a computed projection, unless a clear began after its computation did: that write owns a newer one."""
     with _PROJ_CACHE_LOCK:
+        if generation is not None and generation != _PROJ_GENERATION:
+            return False
         _PROJ_CACHE[key] = (time.monotonic(), payload)
         _PROJ_CACHE.move_to_end(key)
         while len(_PROJ_CACHE) > _PROJ_CACHE_MAX:
             _PROJ_CACHE.popitem(last=False)
+    return True
 
 
-def _refresh_projection(prefix, signature, compute, serialize):
+def _refresh_projection(prefix, signature, compute, serialize, generation=None):
     """Recompute one projection off the request path; a failure keeps the previous bytes."""
     with _PROJ_CACHE_LOCK:
         if prefix in _PROJ_REFRESHING:
@@ -160,8 +175,7 @@ def _refresh_projection(prefix, signature, compute, serialize):
         result = compute()
         payload = json.dumps(result, ensure_ascii=False).encode() if serialize else copy.deepcopy(result)
         # A write that raced this refresh owns the newer projection: do not store this older one.
-        if _db_signature() == signature:
-            _store_projection((*prefix, signature), signature, payload)
+        if _db_signature() == signature and _store_projection((*prefix, signature), signature, payload, generation):
             with _PROJ_CACHE_LOCK:
                 _PROJ_STATS['refreshes'] += 1
                 _PROJ_STATS['refresh_ms_last'] = round((time.monotonic() - started) * 1000, 1)
@@ -178,7 +192,11 @@ def _cached_projection(kind, child, day, compute, serialize=False):
     A read never waits for a rebuild: the newest bytes for this projection are returned at once, and when they are older
     than _PROJ_TTL (or the database changed under them) one background refresh is started for the current database
     signature. Only a read with no bytes at all for this projection computes synchronously. With serialize=True the value
-    is the exact response body bytes; otherwise a deep copy is returned so a caller cannot change what the next hit sees."""
+    is the exact response body bytes; otherwise a deep copy is returned so a caller cannot change what the next hit sees.
+
+    Concurrent reads with no bytes for the same key share one computation: the first computes, the others wait for its
+    payload (or its error) and each gets its own copy. A clear starts a new generation, so a read after it never joins a
+    computation that began before it, and that older computation is not stored over the newer one."""
     child, day = child or '', day or ''
     signature = _db_signature()
     prefix = (kind, child, day, str(DB))
@@ -196,15 +214,39 @@ def _cached_projection(kind, child, day, compute, serialize=False):
             if older[:4] == prefix:
                 stale = _PROJ_CACHE[older][1]
                 break
+        generation = _PROJ_GENERATION
+        if stale is None:
+            _PROJ_STATS['misses'] += 1
+            flight_key = (*key, serialize, generation)
+            flight = _PROJ_INFLIGHT.get(flight_key)
+            owner = flight is None
+            if owner:
+                flight = _PROJ_INFLIGHT[flight_key] = _ProjectionFlight()
     if stale is not None:
         _PROJ_STATS['stale'] += 1
-        threading.Thread(target=_refresh_projection, args=(prefix, signature, compute, serialize), daemon=True).start()
+        threading.Thread(target=_refresh_projection, args=(prefix, signature, compute, serialize, generation),
+                         daemon=True).start()
         return stale if serialize else copy.deepcopy(stale)
-    _PROJ_STATS['misses'] += 1
-    result = compute()
-    payload = json.dumps(result, ensure_ascii=False).encode() if serialize else copy.deepcopy(result)
-    if _db_signature() == signature:
-        _store_projection(key, signature, payload)
+    if not owner:
+        flight.done.wait()
+        if flight.error is not None:
+            raise flight.error
+        return flight.payload if serialize else copy.deepcopy(flight.payload)
+    try:
+        result = compute()
+        payload = json.dumps(result, ensure_ascii=False).encode() if serialize else copy.deepcopy(result)
+        if _db_signature() == signature:
+            _store_projection(key, signature, payload, generation)
+        flight.payload = payload
+    except BaseException as error:
+        flight.error = error
+        raise
+    finally:
+        # Stored first, then released: a later read finds either this flight or the stored bytes, never neither.
+        with _PROJ_CACHE_LOCK:
+            if _PROJ_INFLIGHT.get(flight_key) is flight:
+                del _PROJ_INFLIGHT[flight_key]
+        flight.done.set()
     return payload if serialize else result
 
 
