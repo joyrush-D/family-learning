@@ -406,18 +406,11 @@ function groveTitleText(r){
 }
 function groveDayDiff(value,today){const a=Date.parse(String(value||'')+'T12:00:00'),b=Date.parse(String(today||'')+'T12:00:00');return Number.isFinite(a)&&Number.isFinite(b)?Math.round((a-b)/86400000):null}
 function groveRelativeDay(value,today){const n=groveDayDiff(value,today);if(n===null)return '';if(n===0)return '今天';if(n===1)return '明天';if(n===2)return '后天';return '周'+'日一二三四五六'[new Date(String(value)+'T12:00:00').getDay()]}
-// 卡片正文第一行常把标题原样再说一遍：只裁「整段标题原文」前缀（前面允许今晚/今天/明早这类时间词），
-// 裁完为空或裁不到就原样显示，不做相似度匹配、不改写正文。
-const groveTimeLead=/^(?:今晚|今天|明早|明天|今早|本周末|周末)?\s*/;
+// 卡片正文第一行常把标题原样再说一遍：只在这一行以「整段标题原文」开头时裁掉这段标题。标题前另有任何字（今晚、明早、
+// 上午、周末、“下雨的话”这类时段或条件，也包括今天/明天）就整行原样显示，不按词表猜哪些可删——连标题一起裁会把这些
+// 限定丢掉，存下的日期也替代不了“今晚”。裁完为空或裁不到也原样显示，不做相似度匹配、不改写正文。
 function groveStripTitlePrefix(line,title){
  const text=String(line||'').trim(),t=String(title||'').trim();if(!text||!t)return text;
- const lead=(text.match(groveTimeLead)||[''])[0];
- for(const head of [lead,lead.replace(/\s+$/,'')]){
-  if(head&&text.startsWith(head)){
-   const rest=text.slice(head.length);
-   if(rest.startsWith(t)){const out=rest.slice(t.length).replace(/^[\s，,。.；;：:、]+/,'');if(out)return out}
-  }
- }
  if(text.startsWith(t)){const out=text.slice(t.length).replace(/^[\s，,。.；;：:、]+/,'');if(out)return out}
  return text.replace(/^[一二三四五六七八九十]+、\s*/,'');
 }
