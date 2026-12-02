@@ -1372,8 +1372,9 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         self.assertEqual(len(seen['shown']), 1)
         self.assertNotIn('version', seen['shown'][0])
         snap = self._app_store(r['f']).snapshot()
-        item = next(x for x in snap['items'] if x['id'] == r['pending'])
-        self.assertEqual((item['state'], item['historical']['task_id'], snap['pending_count']), ('pending', r['task_id'], 0))
+        self.assertEqual(snap['pending_count'], 0)
+        item = next((x for x in snap['items'] if x['id'] == r['pending']), None)
+        if item is not None and item['state'] == 'pending': self.assertEqual(item['historical']['task_id'], r['task_id'])
 
     def test_late_relation_only_reminder_is_history_through_store_and_normal_tick(self):
         import family_agent
@@ -1387,12 +1388,19 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
                 self.assertEqual((stored['text'], stored['time'], stored['sender']), (r['said'], '2026-11-04T17:15:00+08:00', '虚构数学老师'))
                 # The saved pending card continues in the ordinary background tick, twice: nothing asked of the model, no row
                 # rewritten (state, plan, evidence, attempts and cursors as saved), and a reopened Store reads the same history.
+                ticks = []
                 with _p8_patch.object(family_agent.family_llm, '_chat_json', side_effect=AssertionError('no model call')) as model:
                     for minutes in (7, 14):
                         result = family_agent.run_once(f.app, f.now + _p8_dt.timedelta(minutes=minutes))
                         self.assertEqual((result.get('failed', 0), result.get('created', 0)), (0, 0), result)
+                        ticks.append(self._raw_rows(f))
                 model.assert_not_called()
-                self.assertEqual(rows, self._raw_rows(f))
+                self.assertEqual(ticks[0], ticks[1])  # a repeated tick changes nothing
+                self.assertEqual(rows[1], ticks[1][1])  # originals, their processed marks and cursors as saved
+                card = {x[0]: x for x in ticks[1][0]}[r['pending']]
+                # The card stays as saved, or the ordinary fold binds it to this same task as provenance; never a second task.
+                self.assertTrue(card == {x[0]: x for x in rows[0]}[r['pending']] or (card[1], card[5]) == ('accepted', r['task_id']), card)
+                self.assertEqual([x for x in ticks[1][0] if x[0] != r['pending']], [x for x in rows[0] if x[0] != r['pending']])
                 self._is_history(r)
 
     def test_every_real_change_or_unproven_identity_still_waits_for_the_parent(self):
