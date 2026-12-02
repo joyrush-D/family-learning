@@ -1686,8 +1686,12 @@ def _wholly_read(c,store,child,ref):
     return all(not d.get('uncertainties') for d in value['draft'].get('originals') or [value['draft']])
 
 
+# Every action a negation may excuse (不用填写、免带); the saved task's excuse proof reads the same (family_agent._school_independent_excuse).
+_NEGATABLE=r'('+_COMPLETION_VERB+r'|填写|填|上交|提交|交|检查|带|准备|签字|签名)'
+
+
 def _negated_actions(text):
-    verbs=r'('+_COMPLETION_VERB+r'|填写|填|上交|提交|交|检查|带|准备|签字|签名)'
+    verbs=_NEGATABLE
     text=_titles_read_as_objects(text or '')
     return {m[1] for m in re.finditer(_NEGATED_LEAD+verbs,text) if not _negation_negated(text[:m.start()])}
 
@@ -2243,9 +2247,26 @@ def _recipients_covered(said,basis):
     return True
 
 
-def _restatement_covered(said,basis):
+_RESTATE_STILL=re.compile(r'(?:仍(?:然|旧)?|依(?:然|旧))是?')  # a same notice's narration that the affair is still so (仍是)
+
+
+def _affair_facts(c,task,pending=frozenset(),folded=frozenset()):
+    """The item's own words a same notice's excuse is read against: its title, its lines (folded-out lines aside) and its
+    adopted originals, never a notice still related to it nor an original folded onto it (the very reminder being proven)."""
+    lines=[l for l in str(task.get('body') or '').splitlines() if l.strip() and l.strip() not in (task.get('folded_out') or ())]
+    refs=[str(p.get('ref','')) for p in (task.get('agenda') or {}).get('publications') or [] if str(p.get('ref','')).startswith('message:')]
+    return '\n'.join([str(task.get('title') or '')]+lines+[str((_message(c,r)[0] or {}).get('text') or '') for r in refs
+                                                         if r not in pending and r not in folded])
+
+
+def _restatement_covered(said,basis,facts=''):
     """Every effective part of an older notice's own words (each action, range, count, standard and signer, clause by
-    clause) already stands in the item's adopted originals (basis); anything not proven there is a new requirement."""
+    clause) already stands in the item's adopted originals (basis); anything not proven there is a new requirement.
+
+    A same relation (facts: _affair_facts) reads its clauses as the saved task's own same contract does: a clause only
+    excusing a step the affair never writes (family_agent._school_independent_excuse: 不用背诵, never 不用背诵但带笔) withdraws
+    nothing and is set aside, as is its narration that the affair is still so (仍是), and 各 before a count the originals
+    distribute the same way (各读两遍 → 各两遍). Objects, counts, signers and recipients above read the whole notice."""
     F=family_agent;flat=re.sub(r'\s+','',basis);own=re.sub(r'\s+','',said)
     if not flat or not F._school_named_objects(said)<=F._school_named_objects(basis):return False
     if not set(F._school_counts(said))<=set(F._school_counts(basis)):return False
@@ -2258,7 +2279,13 @@ def _restatement_covered(said,basis):
     # Whom each handover goes to, proven before any stripping (the strip below drops 交给…老师/课代表/组长 and subject words).
     if not _recipients_covered(_handover_recipients(said),_handover_recipients(basis)):return False
     kept=_RESTATE_STRIP.sub('',flat)
-    return all(not (rest:=_RESTATE_STRIP.sub('',clause)) or rest in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
+    if facts:own=re.sub(r'\s+','',F._school_literal_excuses_dropped(said,facts))
+    def rest(clause):
+        if facts:
+            clause=re.sub('各(?=('+_RESTATE_COUNT+'))',lambda m:'' if re.search('各[^，,。；;！!？?\n]{0,2}?'+re.escape(m[1]),flat) else m[0],clause)
+        words=_RESTATE_STRIP.sub('',clause)
+        return _RESTATE_STILL.sub('',words) if facts else words
+    return all(not (words:=rest(clause)) or words in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
 
 class _Holders:
@@ -2333,7 +2360,12 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),fo
     # Proof is the item's own adopted originals only, never this notice or another notice still waiting for review: every
     # action, range, count, standard and day role of this one must already stand there, or it stays for review.
     basis='\n'.join(str((_message(c,r)[0] or {}).get('text') or '') for r in adopted if r not in pending)
-    if shifts or not _restatement_covered(said,basis):return False
+    # A same relation reads its clauses as the saved task's own same contract does; a late older reminder keeps the literal proof.
+    facts='' if older or rel.get('change')!='same' else _affair_facts(c,task,pending,folded)
+    # Its day words, read in the whole notice, must each be the item's own (as _pending_restated reads a pending item's
+    # reminder): a 后天 the item never wrote stays for review, whatever its clauses restate.
+    if facts and any(w not in facts for w in family_agent._SCHOOL_DATE_MENTION.findall(said)):return False
+    if shifts or not _restatement_covered(said,basis,facts):return False
     named=family_agent._school_named_objects(said)
     # The explicitly bound target that passes this whole proof stays the one candidate after the parent completed it: a
     # parent's 已完成 never turns a proven old reminder into a new card. Other closed items are no competitors, as before.
@@ -2414,7 +2446,11 @@ def _one_affair_versions(c,items,store,proved=None):
         basis=max(times+[str(a.get('published_at') or '')])
         if not all(times):why.append('原要求有原消息的发送时间未能核实，不能确认这条通知更晚')
         elif not (m.get('published_at') and basis and m['published_at']>basis):why.append('不是原发布者之后的通知')
-        if re.search(_VERSION_CANCEL,said) or not _negated_actions(said)<=_negated_actions(original):why.append('含取消或停止原要求')
+        # A same notice's clause only excusing a step the affair never writes (不用背诵 beside a reading) is no cancel: the saved
+        # task's own same contract sets it aside (family_agent._school_literal_excuses_dropped), read against the item's own
+        # words without this notice (_affair_facts). A literal conflict (不用读了), a mixed excuse and every cancel word count.
+        heard=family_agent._school_literal_excuses_dropped(said,_affair_facts(c,task,pending_refs,folded_refs)) if rel['change']=='same' else said
+        if re.search(_VERSION_CANCEL,said) or not _negated_actions(heard)<=_negated_actions(original):why.append('含取消或停止原要求')
         # The latest is a whole requirement: every unchanged original unit kept, or only a proven count change put in.
         old_lines=[l.strip() for l in str(task.get('body') or '').splitlines() if l.strip()];lines=list(rel['lines']);composed=False
         own_words=_notice_own_words(_saved_quote(c,item_id=x['id']),said) or said

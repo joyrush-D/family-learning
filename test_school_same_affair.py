@@ -860,3 +860,128 @@ class SchoolSameAffairTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+EXEMPT_ORIGINAL = '今晚朗读《风经过小巷》第2、3自然段，各读两遍，读给家长听；不用录音，也不用上传，明早我抽听。'
+EXEMPT_REMINDER = '朗读仍是《风经过小巷》第2、3自然段各两遍，不用背诵，明早抽听。'
+EXEMPT_TITLE = '语文：朗读《风经过小巷》第2、3自然段'
+
+
+class SameReminderIndependentExemptionTests(unittest.TestCase):
+    """ROOT same-proof exemption (fictional 2026-11-04): a same reminder only excusing a step the reading never asks for
+    (不用背诵) is the one affair's reminder in both stages, through the normal Store, refresh tick, shared same proof, write
+    path and day view; every change of the affair, or an excuse carrying a new requirement, stays for the parent."""
+    setUp = SchoolSameAffairTests.setUp
+    config = SchoolSameAffairTests.config
+    _candidate = SchoolSameAffairTests._candidate
+    _original = SchoolSameAffairTests._original
+    _refresh = SchoolSameAffairTests._refresh
+    _rows = SchoolSameAffairTests._rows
+    _child_tasks = SchoolSameAffairTests._child_tasks
+    TABLES = ('manual_tasks', 'agent_items', 'task_updates', 'records')
+
+    def _adopted_reading(self):
+        self.now = dt.datetime(2026, 11, 4, 15, 45, tzinfo=agent.TZ)
+        original, task_id = self._original(11, EXEMPT_ORIGINAL, publisher='synthetic-teacher-a', due='2026-11-04',
+                                           title=EXEMPT_TITLE, goal=EXEMPT_ORIGINAL, subject='语文')
+        with self.app.connect() as c: focus = next(t for t in self.app.tasks(c) if t['id'] == task_id)['focus']
+        agent.family_task_focus.save(self.app, dict(id=task_id, version=focus['version'], request_key='synthetic-exempt-arranged', mode='waiting',
+            next_action='保留家长安排：晚饭后读给家长听', waiting_for='等虚构家长回家', review_on='2026-11-04', scheduled_on='2026-11-04', box='inbox'))
+        record = self.app.save_task_feedback(dict(task_id=task_id, child='示例甲', day='2026-11-04', note='虚构家长记录：第2自然段已读一遍。',
+                                                  request_key='synthetic-exempt-feedback'))['record_id']
+        self.now = dt.datetime(2026, 11, 4, 18, 15, tzinfo=agent.TZ)
+        return original, task_id, record
+
+    def _saved(self, task_id):
+        with self.app.connect() as c:
+            return next(t for t in self.app.tasks(c) if t['id'] == task_id), {name: self._rows(c, name) for name in self.TABLES}
+
+    def _remind(self, task_id, text, **values):
+        values = dict(dict(source='synthetic-qq', platform='qq', publisher='synthetic-teacher-a'), **values)
+        return self._candidate(12, text, change='same', target=task_id, due='', title=EXEMPT_TITLE, goal=text, subject='语文', **values)
+
+    def _read(self):
+        with patch.object(agent, '_now', return_value=self.now):
+            return self.store.snapshot(), self.app.day_view('child-1', '2026-11-04')
+
+    def _kept(self, before, after):
+        for key in ('title', 'due', 'focus', 'status'): self.assertEqual(after.get(key), before.get(key), key)
+        for key in ('due_on', 'due_kind', 'complete_on'): self.assertEqual(after['agenda'].get(key), before['agenda'].get(key), key)
+
+    def test_an_independent_excuse_restates_the_one_affair_keeping_every_original_requirement(self):
+        original, task_id, record = self._adopted_reading()
+        before, rows = self._saved(task_id)
+        row = self._remind(task_id, EXEMPT_REMINDER)
+        brief = json.loads(row['plan'])['school_task']
+        self.assertEqual((brief['state'], brief['change'], brief['target_id']), ('ready', 'same', task_id))
+        with self.app.connect() as c, patch.object(agent, '_now', return_value=self.now):
+            self.assertEqual(agent._school_same_proof(self.app, c, row['id']), 'same')
+        self.assertEqual(self._refresh()['created'], 0)
+        after, later = self._saved(task_id)
+        # The adopted requirement stays whole: methods, counts, parent listening, 今晚/明早 and both original excuses.
+        self.assertTrue(after['action'].startswith(before['action']))
+        for words in ('今晚朗读', '各读两遍', '读给家长听', '不用录音', '不用上传', '明早我抽听'): self.assertIn(words, after['action'])
+        self.assertFalse([line for line in after['action'].split('\n') if '背诵' in line and '提醒' not in line])
+        self._kept(before, after)
+        self.assertEqual((later['task_updates'], later['records']), (rows['task_updates'], rows['records']))
+        self.assertIn(record, [r['id'] for r in later['records']])
+        # Both originals stay: the reminder's whole text is provenance of the one task, its row keeps the model's reply.
+        self.assertIn('message:synthetic-qq:11', after['source']); self.assertIn(EXEMPT_REMINDER, after['source'])
+        self.assertIn('message:synthetic-qq:12', json.dumps(after['agenda'], ensure_ascii=False))
+        linked = next(r for r in later['agent_items'] if r['id'] == row['id']); plan = json.loads(linked['plan'])
+        self.assertEqual((linked['state'], linked['task_id'], plan['school_duplicate_of']), ('accepted', task_id, original['id']))
+        self.assertEqual((plan['school_same_receipt']['proof'], plan['school_task']['change'], plan['school_task']['target_id']), ('same', 'same', task_id))
+        self.assertEqual(json.loads(linked['evidence'])[0]['ref'], 'message:synthetic-qq:12')
+        # No extra review on the day, and reading it writes nothing.
+        snapshot, view = self._read()
+        self.assertEqual(snapshot['pending_count'], 0); self.assertFalse(view.get('school_pending'))
+        cards = [i for g in view['groups'] for i in g['items'] if i.get('task_id') == task_id]
+        self.assertEqual(len(cards), 1); self.assertNotEqual((cards[0].get('version') or {}).get('state'), 'review')
+        with self.app.connect() as c:
+            self.assertEqual(len(self._child_tasks(c)), 1)
+            self.assertEqual({name: self._rows(c, name) for name in self.TABLES}, later)
+        # A lost reply replayed and the next tick keep one relation and one task.
+        replay = agent.apply_school_same(self.app, self.store, row['id'], row['updated'])
+        self.assertEqual((replay['task_id'], replay['replayed']), (task_id, True))
+        self.assertEqual(self._refresh()['created'], 0)
+        self.assertEqual(self._saved(task_id)[1], later)
+
+    def _stays_for_the_parent(self, text, **values):
+        original, task_id, record = self._adopted_reading()
+        before, rows = self._saved(task_id)
+        row = self._remind(task_id, text, **values)
+        self.assertEqual(self._refresh()['created'], 0)
+        after, later = self._saved(task_id)
+        self.assertEqual((after['action'], after['source']), (before['action'], before['source'])); self._kept(before, after)
+        for name in ('manual_tasks', 'task_updates', 'records'): self.assertEqual(later[name], rows[name], name)
+        live = next(r for r in later['agent_items'] if r['id'] == row['id'])
+        self.assertEqual(live['state'], 'pending'); self.assertFalse(live['task_id'])
+        self.assertNotIn('school_same_receipt', json.loads(live['plan']))
+        with self.app.connect() as c, patch.object(agent, '_now', return_value=self.now):
+            self.assertEqual(agent._school_same_proof(self.app, c, row['id']), '')
+            self.assertEqual(len(self._child_tasks(c)), 1)
+        snapshot, view = self._read()
+        self.assertNotIn('historical', next(x for x in snapshot['items'] if x['id'] == row['id']))
+        self.assertGreaterEqual(snapshot['pending_count'], 1)
+        return json.loads(live['plan'])['school_task']
+
+    def test_a_true_cancel_of_the_reading_stays_for_the_parent(self):
+        self._stays_for_the_parent('《风经过小巷》第2、3自然段不用读了，不用背诵，明早不抽听。')
+
+    def test_a_new_listener_stays_for_the_parent(self):
+        self._stays_for_the_parent('朗读仍是《风经过小巷》第2、3自然段各两遍，读给组长听，不用背诵，明早抽听。')
+
+    def test_a_new_signer_stays_for_the_parent(self):
+        self._stays_for_the_parent('朗读仍是《风经过小巷》第2、3自然段各两遍，读完请组长签字，不用背诵，明早抽听。')
+
+    def test_a_changed_count_stays_for_the_parent(self):
+        self._stays_for_the_parent('朗读仍是《风经过小巷》第2、3自然段各三遍，不用背诵，明早抽听。')
+
+    def test_a_moved_day_stays_for_the_parent(self):
+        self._stays_for_the_parent('朗读仍是《风经过小巷》第2、3自然段各两遍，不用背诵，后天早上抽听。')
+
+    def test_another_channels_unproven_publisher_stays_for_the_parent(self):
+        self._stays_for_the_parent(EXEMPT_REMINDER, source='synthetic-group', platform='wechat', publisher='synthetic-unbound-teacher')
+
+    def test_an_excuse_carrying_a_new_requirement_stays_for_the_parent(self):
+        self.assertEqual(self._stays_for_the_parent('朗读仍原两遍，不用背诵但带笔，明早抽听。')['state'], 'review')
