@@ -5241,8 +5241,9 @@ def _school_first_cancel_conflict(store,c,source,refs,name):
 
     A school item of this child (any state: a task, a pending card, a parent's edit or decision, done or not) built on one
     of its originals, or on another message of this source whose own words name the same withdrawn thing; or a record of
-    this child (an observation, feedback or other family action) whose source is exactly one of its originals. Another
-    child's records or items, and the same teacher's items about other things, prove nothing of it.
+    this child (an observation, feedback or other family action) or a task the parent made by hand for this child whose
+    source is exactly one of its originals. Another child's records, tasks or items, and the same teacher's items about
+    other things, prove nothing of it.
     """
     child=source['child_id'];prefix='message:'+source['id']+':'
     for row in c.execute("SELECT evidence FROM agent_items WHERE kind='school' AND child_id=?",(child,)).fetchall():
@@ -5253,9 +5254,10 @@ def _school_first_cancel_conflict(store,c,source,refs,name):
     if app is not None and hasattr(app,'profiles') and hasattr(app,'child_names'):
         own={p['name'] for p in app.profiles(c) if p['id']==child}
         names=own|{child}|{alias for alias,known in app.child_names(c).items() if known in own}
-    for row in c.execute('SELECT child,source FROM records').fetchall():
-        # Without the profile, any child's record of the original keeps the review: never history on an unread owner.
-        if set(str(row['source'] or '').splitlines())&set(refs) and (names is None or row['child'] in names):return 'record'
+    for table,kind in (('records','record'),('manual_tasks','task')):
+        for row in c.execute('SELECT child,source FROM '+table).fetchall():
+            # Without the profile, any child's record or task of the original keeps the review: never history on an unread owner.
+            if set(str(row['source'] or '').splitlines())&set(refs) and (names is None or row['child'] in names):return kind
     return ''
 
 
