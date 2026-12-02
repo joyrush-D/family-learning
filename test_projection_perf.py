@@ -303,5 +303,31 @@ class RestatementReadTests(unittest.TestCase):
         self.assertIsNot(A._Holders({}).parsed, A._Holders({}).parsed)  # never shared across calls
 
 
+    def test_retained_readings_are_one_sided_and_grow_with_distinct_words(self):
+        # _school_literal_excuses_dropped(body, facts) is one pair's own reading: it still runs for every pair that reaches it,
+        # exactly as e62f674 runs it, and is never retained; each retained reading is one side's own words, so the call's
+        # readings grow with distinct words (N + K), never with pairs (N x K).
+        real = family_agent._school_literal_excuses_dropped; calls = [0]
+        def spy(*a, **k): calls[0] += 1; return real(*a, **k)
+        items = restate_items(48)
+        with mock.patch.object(family_agent, '_school_literal_excuses_dropped', spy):
+            index = A._Holders({})
+            new = [[A._restatement_covered(s, w, w, index.parse) for w in items] for s in NOTICES]; pair_calls = calls[0]; calls[0] = 0
+            old = [[old_restatement_covered(s, w, w) for w in items] for s in NOTICES]; old_calls = calls[0]
+            half = A._Holders({}); [A._restatement_covered(s, w, w, half.parse) for s in NOTICES for w in items[:24]]
+            doubled = A._Holders({}); [A._restatement_covered(s, w, w, doubled.parse) for s in NOTICES for w in items + items]
+        self.assertEqual(new, old)
+        self.assertEqual(pair_calls, old_calls)  # every needed pair still reads its own literal excuses, as e62f674 did
+        self.assertGreaterEqual(pair_calls, 7 * len(items))  # >= 336 pairs: a pair memo would have kept every one of them
+        for key in index.parsed:
+            self.assertNotIn(key[0], (spy, real))
+            self.assertEqual(sum(isinstance(x, str) for x in key[1:]), 1, key)  # one side's own words, never a (body, facts) pair
+        self.assertEqual(set(doubled.parsed), set(index.parsed))  # repeated words keep no further reading
+        self.assertLessEqual(len(index.parsed), 6 * len(set(items)) + 20 * len(set(NOTICES)))
+        self.assertLessEqual(len(index.parsed) - len(half.parsed), 6 * 24 + 4 * len(NOTICES))  # 24 more items: their own readings
+        self.assertLess(len(index.parsed) + pair_calls, len(index.parsed) * 2 + pair_calls)
+        self.assertLess(len(index.parsed), len(half.parsed) + pair_calls // 2)  # growth stays below the added pairs
+
+
 if __name__ == '__main__':
     unittest.main()

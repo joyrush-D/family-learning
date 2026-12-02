@@ -2405,7 +2405,8 @@ def _restatement_covered(said,basis,facts='',parse=None):
     # one (family_agent._school_relation_body, the one contract a saved task's and a pending item's reminder read: 提醒一次、
     # 不另加题 while its 题 is restated) is set aside here as there. The whole notice still decides objects, counts, signers,
     # recipients and cancels above, and a clause also saying anything else stays a requirement.
-    body=P(F._school_relation_body,said)[0];text=P(F._school_literal_excuses_dropped,body,facts) if facts else body
+    # The literal-excuse reading is this pair's own (notice body × item facts): read afresh for every pair, never kept by parse.
+    body=P(F._school_relation_body,said)[0];text=F._school_literal_excuses_dropped(body,facts) if facts else body
     # Each concrete step keeps its polarity (family_agent._school_polarity_flipped, the saved and pending reminder's own reading):
     # 要抄题 never restates 不用抄题, however its characters stand in the originals below.
     if F._school_polarity_flipped(text,facts or basis,parts=lambda words:P(F._school_polarity_parts,words)):return False
