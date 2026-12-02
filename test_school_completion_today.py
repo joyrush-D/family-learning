@@ -1438,6 +1438,8 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
         reply = dict(proposals=[native.fixtures.school_proposal(**dict(p, evidence=[dict(ref=refs[n - 1]) for n in p['evidence']])) for p in proposals])
         def model(*args, **kwargs):
             if during:during(refs)  # a real store change after the batch was read and before it is written
+            # A saved family record has its own (non-school) reading in the same tick: it gets no school reply.
+            if 'school_tasks' not in json.loads(args[0][-1]['content']):return dict(proposals=[])
             return copy.deepcopy(reply)
         self.model.side_effect = model
         return agent.run_once(self.app, self.now), payload
