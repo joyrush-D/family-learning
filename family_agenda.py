@@ -324,7 +324,8 @@ def _event_named(event,whole=False):
     own=sorted({name[i:] for name in names for i in range(len(name)-min(3,len(name))+1)},key=len,reverse=True)
     lead=r'(?:^\s*|'+_EVENT_POINTER+'|'+_EVENT_STATE_ON+r'\s*)' if whole else ''
     end=_EVENT_NAME_END if whole else ''
-    return '|'.join([re.escape(x) if x in names else lead+re.escape(x)+end for x in own]+[_EVENT_POINTER+r'(?:活动|会议)'])
+    # In another sentence (whole) the full name is the event only as a whole object too: 亲子阅读会筹备会议 is another event.
+    return '|'.join([re.escape(x)+end if x in names else lead+re.escape(x)+end for x in own]+[_EVENT_POINTER+r'(?:活动|会议)'])
 
 
 def _modifies_event(part,mention):
@@ -2436,10 +2437,10 @@ class _Holders:
     def _key(t):
         ids=t.get('child_ids')
         return (tuple(ids),subject_key(t.get('agenda'))) if type(ids) is list else None
-    def of(self,task,named,a):
+    def of(self,task,named,a,restates=None):
         def holds(t):
             return (t.get('child_ids')==task['child_ids'] and (t is task or not t.get('closed')) and subject_key(t.get('agenda'))==subject_key(a)
-                    and named<=self._named(t))
+                    and named<=self._named(t) and (restates is None or t is task or restates(t)))
         key=self._key(task);found=[]
         if key is None:pool=list(self.tasks.values())
         else:
@@ -2512,7 +2513,11 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),fo
     named=family_agent._school_named_objects(said)
     # The explicitly bound target that passes this whole proof stays the one candidate after the parent completed it: a
     # parent's 已完成 never turns a proven old reminder into a new card. Other closed items are no competitors, as before.
-    found=(holders if holders is not None else _Holders(tasks)).of(task,named,a)
+    # A notice naming no object cannot be told apart by objects: another open item is then a competitor only when the notice's own
+    # words restate it as well (its own words cover them). 周五课堂听写的范围还没定 restates the classroom item, never the home reading.
+    def words(t):return str(t.get('title') or '')+'\n'+str(t.get('body') or '')
+    found=(holders if holders is not None else _Holders(tasks)).of(task,named,a,
+                                                                   restates=None if named else lambda t:_restatement_covered(said,words(t),words(t)))
     return len(found)==1 and found[0] is task
 
 
