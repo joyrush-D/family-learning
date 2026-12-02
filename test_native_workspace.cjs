@@ -82,6 +82,12 @@ function loginProxy(appPort,user,password){
    {name:'row',click:'row-'+item.id},{name:'detail',until:'detail-title',contains:item.title.slice(0,4)},...fits(item),
    // Each unique source message opens in place from the item (the server's own message and its attachments) and returns to the same item.
    ...((item.publications||[]).length?[{name:'source open',click:'source-open-'+item.publications[0].ref},{name:'source text',until:'source-text',timeout:15},{name:'source item',until:'source-item',contains:item.id},{name:'source attachments read',until:'source-attachments',contains:'raw=ok',timeout:15},{name:'source back',click:'source-back'},{name:'same detail',until:'detail-title',contains:item.title.slice(0,4)}]:[]),
+   // Every listed ordinary source row reads its own message's time from the server's own Publication.time (unknown: 发送时间待核对);
+   // one whose own time differs never shows the item's first published clock in its place.
+   ...(item.publications||[]).filter(p=>p&&p.ref&&p.pending!==true).flatMap((p,i)=>{
+     const clock=t=>String(t||'').trim()?String(t).trim().slice(0,16).replace('T',' '):'发送时间待核对',own=clock(p.time),first=clock(item.published_at);
+     return [{name:'source own time #'+(i+1),until:'detail-source-'+p.ref,contains:own,timeout:8},
+             ...(String(item.published_at||'').trim()&&own!==first?[{name:'source not item time #'+(i+1),until:'detail-source-'+p.ref,contains:first,absent:true,timeout:2}]:[])]}),
    {name:'wide',width:1440,native:'snapshot'},
    // Geometry, not text: at 1440 every requirement line of the open item, of the other tomorrow item and of the longest item is laid out whole in the detail.
    ...fits(item),...(math&&math.id!==item.id?[{name:'1440 math',click:'row-'+math.id},...fits(math)]:[]),
