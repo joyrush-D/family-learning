@@ -219,5 +219,89 @@ AppReadReuseTests.test_second_read_after_recipient_changed_proves_again = lambda
     self, lambda p: p.update(text=whole_day.Phase8WholeDayStoreTests.RECIPIENT_NOTICE.format('英语老师')))
 
 
+def old_restatement_covered(said, basis, facts=''):  # e62f674's _restatement_covered, verbatim but for the module prefix
+    F=family_agent;re=A.re;flat=re.sub(r'\s+','',basis)
+    own=re.sub(r'\s+','',F._school_relation_body(said)[0])
+    if not flat or not F._school_named_objects(said)<=F._school_named_objects(basis):return False
+    if not set(F._school_counts(own))<=set(F._school_counts(basis)):return False
+    if any(n.group().lstrip('第') not in flat for n in re.finditer(A._RESTATE_COUNT,own)):return False
+    if re.search(F._SCHOOL_SIGN,said) and not re.search(F._SCHOOL_SIGN,basis):return False
+    if not A._signers_covered(A._sign_actors(said),A._sign_actors(basis)):return False
+    if not A._recipients_covered(A._handover_recipients(said),A._handover_recipients(basis)):return False
+    required,excused,_=F._school_polarity_parts(basis)
+    deferred=bool(re.search(F._SCHOOL_SCOPE_DEFERRED,basis))
+    def scoped(value):return re.sub(F._SCHOOL_SCOPE_DEFERRED,'范围待定',value) if deferred else value
+    kept=A._RESTATE_STRIP.sub('',''.join(scoped(x) for x in required));spared=[A._RESTATE_STRIP.sub('',x) for x in excused]
+    body=F._school_relation_body(said)[0];text=F._school_literal_excuses_dropped(body,facts) if facts else body
+    if F._school_polarity_flipped(text,facts or basis):return False
+    if F._school_units_differ(text,facts or basis):return False
+    own=re.sub(r'\s+','',text)
+    def rest(clause):
+        if facts:
+            clause=re.sub('各(?=('+A._RESTATE_COUNT+'))',lambda m:'' if re.search('各[^，,。；;！!？?\n]{0,2}?'+re.escape(m[1]),flat) else m[0],clause)
+        words=A._RESTATE_STRIP.sub('',scoped(clause))
+        return A._RESTATE_STILL.sub('',words) if facts else words
+    def covered(clause):
+        words=rest(clause)
+        if not words or deferred and not re.sub(F._SCHOOL_LATER_WORD,'',words):return True
+        return any(words in x for x in spared) if F._school_polarity_parts(clause)[1] else words in kept
+    return all(covered(clause) for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
+
+
+VERBS = ['朗读课文', '背诵古诗', '听写生字', '口算练习', '抄写词语', '预习新课', '复习旧课', '订正错题', '阅读短文', '练习书写', '整理笔记', '完成小练笔']
+MANNERS = ['认真完成', '字迹工整', '不会的圈出来', '做完自己检查', '注意坐姿', '先读后写', '边读边想', '不懂的问家长']
+
+
+def restate_items(n):  # n object-less open items of one fictional child and subject: 854edd8's competitor pool
+    return ['语文：%s\n今晚%s，%s，明早检查。' % (VERBS[i % 12], VERBS[i % 12], MANNERS[i // 12 % 8]) for i in range(n)]
+
+
+NOTICES = ['提醒：今晚朗读课文，认真完成，明早检查。', '再提醒一次：今晚背诵古诗，字迹工整，明早检查。', '提醒：今晚朗读课文，请家长签字，明早检查。',
+           '提醒：今晚朗读课文两遍，明早检查。', '提醒：今晚不用朗读课文，明早检查。', '提醒：家长今晚朗读课文，明早检查。', '提醒：后天朗读课文。',
+           '提醒：今晚朗读课文，明早交给数学老师。', '提醒：今晚完成，明早检查。', '不用背诵。今晚听写生字，明早检查。']
+
+
+class RestatementReadTests(unittest.TestCase):
+    """One projection call reads each notice's and each item's own words once for the object-less competitor proofs
+    (854edd8's restates); every pair is still proven in full, with e62f674's proof (copied above) as the oracle."""
+
+    def counted(self):
+        counts = dict(units=0, body=0, parts=0); stack = contextlib.ExitStack()
+        for key, name in (('units', '_school_units'), ('body', '_school_relation_body'), ('parts', '_school_polarity_parts')):
+            def spy(*a, _real=getattr(family_agent, name), _key=key, **k): counts[_key] += 1; return _real(*a, **k)
+            stack.enter_context(mock.patch.object(family_agent, name, spy))
+        return counts, stack
+
+    def test_each_words_read_once_per_call_with_the_same_verdicts(self):
+        items = restate_items(48); counts, stack = self.counted()
+        with stack:
+            index = A._Holders({})
+            new = [[A._restatement_covered(s, w, w, index.parse) for w in items] for s in NOTICES]
+            reused = dict(counts); counts.update(units=0, body=0, parts=0)
+            old = [[old_restatement_covered(s, w, w) for w in items] for s in NOTICES]
+            fresh = dict(counts)
+        self.assertEqual(new, old)
+        pairs = len(items) * len(NOTICES)
+        self.assertLessEqual(reused['body'], len(NOTICES))  # each notice's relation body once per call, never per pair
+        self.assertLessEqual(reused['units'], len(items) + 2 * len(NOTICES))  # each item's and each notice's units once
+        self.assertGreaterEqual(fresh['body'], pairs)  # e62f674 read the notice again for every pair
+        self.assertGreater(fresh['units'], 4 * reused['units'])
+        self.assertGreater(fresh['parts'], 4 * reused['parts'])
+        # Frozen truths: the restated item is proven; a signer, a count and a recipient the items never state prove nothing;
+        # a generic notice restates several items, so the unique-holder rule still refuses it.
+        self.assertTrue(new[0][0])
+        for guarded in (2, 3, 7): self.assertFalse(any(new[guarded]), NOTICES[guarded])
+        self.assertGreater(sum(new[8]), 1)
+
+    def test_changed_words_are_read_again_and_each_call_reads_its_own(self):
+        items = restate_items(2); index = A._Holders({})
+        self.assertTrue(A._restatement_covered(NOTICES[0], items[0], items[0], index.parse))
+        changed = items[0].replace('认真完成', '请家长签字')  # the same task's words changed within this call
+        self.assertFalse(A._restatement_covered(NOTICES[0], changed, changed, index.parse))
+        self.assertFalse(old_restatement_covered(NOTICES[0], changed, changed))
+        self.assertTrue(A._restatement_covered(NOTICES[0], items[0], items[0], index.parse))
+        self.assertIsNot(A._Holders({}).parsed, A._Holders({}).parsed)  # never shared across calls
+
+
 if __name__ == '__main__':
     unittest.main()

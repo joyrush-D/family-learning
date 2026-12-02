@@ -3390,14 +3390,16 @@ def _school_unit_polarity(lead):
     return None if re.search(_SCHOOL_EXEMPT,lead) else True
 
 
-def _school_units_differ(text, facts):
+def _school_units_differ(text, facts, units=None):
     """Whether a step both texts state is, in the reminder, done by another actor or with another object, count or day.
 
     Each reminder unit of such a step must be one whole unit the task gives that same step: its actor, counts (2 = 两, an
     unwritten unit matches), named objects and days all within that one task unit. A value the reminder leaves out is no
     difference (reordered, shortened or omitted units stay the same affair); the same characters bound to another unit are
-    another requirement, however equal their unions."""
-    said,own=_school_units(text,True),_school_units(facts,True)  # each unit with its own polarity
+    another requirement, however equal their unions. units: one projection call's own reading of _school_units for these
+    exact words (family_agenda._Holders.parse), read once there and dropped with it; None reads them afresh."""
+    units=units or _school_units
+    said,own=units(text,True),units(facts,True)  # each unit with its own polarity
     def counted(value,values):n,u=value;return any(n==m and (u==v or not u or not v) for m,v in values)
     def fits(unit,other):
         (actor,counts,objects,days,polarity),(o_actor,o_counts,o_objects,o_days,o_polarity)=unit,other
@@ -3435,7 +3437,7 @@ def _school_polarity_parts(text):
     return required,excused,contents
 
 
-def _school_polarity_flipped(said, facts):
+def _school_polarity_flipped(said, facts, parts=None):
     """Whether one side's excused content is stated in the other side's required part: an excused step now required, or a
     required one now excused, whatever its action word. One reading for a saved task's same reminder, a pending item's
     reminder and an adopted affair's older or same notice; unrelated contents prove nothing either way.
@@ -3445,18 +3447,19 @@ def _school_polarity_flipped(said, facts):
     (请孩子参加、请准时参加); a required part naming only other doers (请一位家长参加) is another person's step, no reversal.
     The reminder restating an exemption the facts themselves state (same content, same doers), or a required part the facts
     state word for word beside their own exemption (11月5日19:30参加亲子阅读会 … 孩子不用参加), reverses nothing of them."""
+    parts=parts or _school_polarity_parts  # one projection call's own reading of these exact words (_school_units_differ)
     def actors(lead):return {_SCHOOL_UNIT_ACTORS[m.lastindex-1][0] for m in _SCHOOL_UNIT_ACTOR.finditer(lead)}
     def excused(text):
         out=[]
-        for p in _school_polarity_parts(text)[1]:
+        for p in parts(text)[1]:
             m=re.search(r'(?:'+_SCHOOL_EXEMPT+r')(?:再|另外|另行|另|又|都|也|就|还)*(?:把|将)?(.*)$',p)
             content=re.sub(r'(?:了|啦|吧|呢)+$','',m[1]) if m else ''
             if content:out.append((content,actors(p[:m.start()])))
         return out
     def reversed_in(spared,required):
         return any(x in p and not (who and actors(p[:p.index(x)]) and not who&actors(p[:p.index(x)])) for x,who in spared for p in required)
-    own=excused(facts);required=_school_polarity_parts(facts)[0]
-    return (reversed_in(own,[p for p in _school_polarity_parts(said)[0] if p not in required])
+    own=excused(facts);required=parts(facts)[0]
+    return (reversed_in(own,[p for p in parts(said)[0] if p not in required])
             or reversed_in([x for x in excused(said) if x not in own],required))
 
 
