@@ -1513,9 +1513,9 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         with f.store._db() as c:
             task = dict(c.execute('SELECT * FROM manual_tasks WHERE id=?', (r['task_id'],)).fetchone())
             row = dict(c.execute('SELECT * FROM agent_items WHERE id=?', (r['pending'],)).fetchone())
-            sent = c.execute('SELECT time,text FROM agent_messages WHERE source_id=? AND id=?', (self.QQ['id'], 'p-q2')).fetchone()
+            sent = json.loads(c.execute('SELECT payload FROM agent_messages WHERE source_id=? AND id=?', (self.QQ['id'], 'p-q2')).fetchone()[0])
         self.assertIn(ref + '\n' + r['said'], task['source'])
-        self.assertEqual(tuple(sent), ('2026-11-04T18:15:00+08:00', r['said']))
+        self.assertEqual((sent['time'], sent['text']), ('2026-11-04T18:15:00+08:00', r['said']))
         plan = json.loads(row['plan'])
         self.assertEqual((row['state'], row['task_id'], plan['school_same_receipt']['proof'], json.loads(row['evidence'])[0]['ref']),
                          ('accepted', r['task_id'], 'same', ref))
