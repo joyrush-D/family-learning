@@ -4082,7 +4082,7 @@ struct DayDetail: View {
         if !publication.source_name.isEmpty { parts.append(publication.source_name) }
         if !publication.sender.isEmpty { parts.append(publication.sender) }
         if parts.isEmpty { parts.append("原消息") }
-        // 每条来源自己的发送时刻（Publication.time），未知写待核对；不借事项 published_at 或另一条。
+        // 每条来源自己的发送时刻（Publication.time），未知写待核对；不借事项发布时间或另一条。
         parts.append(publication.sentWords)
         return parts.joined(separator: " · ")
     }
