@@ -197,6 +197,10 @@ class NativeSourceTimeProbe(unittest.TestCase):
         inspector = inspector[:inspector.index('.probe("detail-sources"')]
         self.assertIn(': [p.source_name, p.sender, p.sentWords]', inspector)
         self.assertIn('[p.label ?? "待核提醒（未采用）", p.sender, p.sentWords]', inspector)
+        # The rendered ordinary row's own words are what its test-only probe reads (same id as DayDetail's row).
+        self.assertIn('Text(words)', inspector)
+        self.assertIn('.probe("detail-source-" + p.ref, text: words)', inspector)
+        self.assertIn('.probe("detail-source-" + publication.ref, text: sourceWords(publication))', work)
         detail = work[work.index('private func sourceWords(_ publication: Publication) -> String'):]
         detail = detail[:detail.index('\n    }\n')]
         self.assertEqual(detail.count('parts.append(publication.sentWords)'), 2)

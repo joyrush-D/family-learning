@@ -2316,10 +2316,12 @@ struct Inspector: View {
     func sources(_ item: DayItem) -> some View {
         section("来源消息\(item.sourceRefs.count)条", "text.bubble") {
             ForEach(item.sourceRefs, id: \.ref) { p in
+                let words = (p.isPendingReminder ? [p.label ?? "待核提醒（未采用）", p.sender, p.sentWords]
+                             : [p.source_name, p.sender, p.sentWords]).filter { !$0.isEmpty }.joined(separator: " · ")
                 HStack(alignment: .center, spacing: 10) {
-                    Text((p.isPendingReminder ? [p.label ?? "待核提醒（未采用）", p.sender, p.sentWords]
-                          : [p.source_name, p.sender, p.sentWords]).filter { !$0.isEmpty }.joined(separator: " · ")).font(Palette.body).foregroundStyle(Palette.ink)
+                    Text(words).font(Palette.body).foregroundStyle(Palette.ink)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                        .probe("detail-source-" + p.ref, text: words)
                     Button { store.sheetDirty = false; store.sheet = .source(item, p, store.childID) } label: { Label("看原消息", systemImage: "text.bubble") }
                         .buttonStyle(GroveButtonStyle(kind: .quiet)).help("在这一项里看原文、发布人、时刻与附件").probe("source-open-" + p.ref, text: p.ref)
                 }
