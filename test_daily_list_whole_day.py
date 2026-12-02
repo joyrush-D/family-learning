@@ -1584,7 +1584,7 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
 
     def test_unit_polarity_is_bound_to_its_own_step(self):
         import family_agent
-        pol = lambda text, g=-1: [u[4] for u in family_agent._school_units(text).get(len(family_agent._SCHOOL_UNIT_STEPS) + g if g < 0 else g, [])]
+        pol = lambda text, g=-1: [u[4] for u in family_agent._school_units(text, True).get(len(family_agent._SCHOOL_UNIT_STEPS) + g if g < 0 else g, [])]
         self.assertEqual(pol('第4题不做'), [False]); self.assertEqual(pol('第4题也做'), [True]); self.assertEqual(pol('只做第1—3题'), [True])
         self.assertEqual(pol('《不必赶路》今晚读两遍', 1), [True]); self.assertEqual(pol('秋游回执参加、不参加都交', 0), [True])
         self.assertEqual(pol('周五别忘交', 0), [True]); self.assertEqual(pol('不用把题目抄下来', 9), [None])
