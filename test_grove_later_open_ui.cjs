@@ -99,3 +99,40 @@ assert.doesNotMatch(run(`groveUpcomingCardHTML({id:'AGENT-F2',day:'unknown',titl
  assert.equal(ctx.pending.length,0);
  console.log(JSON.stringify({passed:true,kind:'vm-logic-not-browser-click',model_calls:0}));
 })().catch(e=>{console.error(e);process.exit(1)});
+
+// Real renderer in a VM (not a browser click; 360/1440 clicks run separately): the actual groveDetailHTML → agendaItemHTML →
+// agentItemHTML → requirementHTML render a pending unknown-material card (fictional) from the same shared day_view row lines the
+// list shows. The saved goal keeps its own 提交要求 line; another child's row, another id or no row is never borrowed.
+{
+ const app=fs.readFileSync(path.join(__dirname,'app.js'),'utf8');
+ const real=(src,name)=>{const i=src.indexOf('\nfunction '+name+'(');assert(i>=0,'real '+name);const eol=src.indexOf('\n',i+1),line=src.slice(i+1,eol);
+  return line.trimEnd().endsWith('{')?src.slice(i+1,src.indexOf('\n}\n',i)+2):line};
+ const ID='agent-97848c8dbb417b0de8170677173c72c6',title='语文：完成《识字小卡》练习并家长签名';
+ const shared=['完成附件《识字小卡》上的练习。','完成后请家长在卡片下方签名。','明早交给语文老师。','附件具体题目、页题范围、数量和题内完成标准尚未取得。'];
+ const goal=[...shared,'提交要求：明早交给语文老师，卡片下方需家长签名'].join('\n');
+ const stored={id:ID,kind:'school',child_id:'child-2',title,body:goal,state:'pending',evidence:[{ref:'message:qa-qq-b2:h18-m08',text:'今晚完成附件这张《识字小卡》上的练习，明早交给我。'}],
+  plan:{school_task:{change:'new',goal,state:'review',title,submission:'明早交给语文老师，卡片下方需家长签名',reason:'附件原件尚未读取，具体题目、页题范围、数量和题内完成标准未知。'}}};
+ const row={id:ID,kind:'school',task_id:'',title,lines:shared,pending_review:true};
+ const world={today:'2026-11-04',children:[{id:'child-1',name:'甲'},{id:'child-2',name:'乙'}],tasks:[],records:[],care:{items:[]},agent:{items:[stored]},
+  today_calendar:{inbox:[{id:ID,kind:'school',title,child_ids:['child-2'],agenda:{category:'homework',complete_on:'2026-11-04',due_on:'2026-11-05',due_kind:'handback'}}]},
+  today_view:{'child-2':{groups:[{items:[row]}]},'child-1':{groups:[{items:[{id:ID,title,lines:['另一孩子的行']}]}]}}};
+ const before=JSON.stringify(world),box={};vm.createContext(box);
+ vm.runInContext(`var kid='child-2';const groveDays=new Map();var data=${before};function currentChild(){return {id:kid}}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}function schoolOriginalButtons(refs){return '<span data-originals="'+refs.join(' ')+'"></span>'}
+function agendaDateHTML(m){return '<p class="agenda-dates">'+[m.complete_on,m.due_on].join(' ')+'</p>'}function schoolReviewGap(item){return item.plan.school_task.reason}
+`+['groveRows','taskInboxItems','agendaSharedLines','agendaItemHTML','groveDetailHTML'].map(n=>real(cal,n)).concat(['requirementHTML','schoolKnownBrief','agentItemHTML'].map(n=>real(app,n))).join('\n'),box);
+ const reqs=html=>{const m=html.match(/<ul class="school-requirements">([\s\S]*?)<\/ul>/);assert(m,'requirements list');return [...m[1].matchAll(/<li>([\s\S]*?)<\/li>/g)].map(x=>x[1])};
+ const detail=box.groveDetailHTML(row),listed=reqs(detail),said=listed.join('');
+ assert.deepEqual(listed,shared,'the detail reads the same four shared lines the list shows');
+ assert.equal(said.match(/家长/g).length,1);assert.equal(said.match(/交给语文老师/g).length,1);assert(!said.includes('提交要求'));
+ assert.match(detail,new RegExp('data-agent-item="'+ID+'"'));assert.match(detail,/有信息待补充/);assert.doesNotMatch(detail,/已整理|加入事项/);
+ assert.match(detail,/尚未取得/);assert.match(detail,/附件原件尚未读取/);
+ assert.equal(box.groveDetailHTML(row),detail,'closing and reopening reads the same card');
+ assert.deepEqual(reqs(box.agendaItemHTML(box.data.today_calendar.inbox[0])),shared,'the same calendar entry reads the same row by exact id');
+ assert.equal(box.agendaSharedLines({id:'agent-same-title-other',title,child_ids:['child-2']}),null,'a same-title other id is never read');
+ box.kid='child-1';assert.equal(box.agendaSharedLines(box.data.today_calendar.inbox[0]),null,'another child never lends its row');
+ box.kid='child-2';box.data.today_view={};
+ assert.equal(reqs(box.agendaItemHTML(box.data.today_calendar.inbox[0])).length,5,'with no shared row the saved goal reads as saved, not re-parsed in JS');
+ box.data.today_view=JSON.parse(before).today_view;assert.equal(JSON.stringify(box.data),before,'goal, body, state, dates and evidence stay as saved');
+ console.log('ok real renderer: pending detail, calendar entry and reopen read the shared row once');
+}

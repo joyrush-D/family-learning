@@ -32,12 +32,20 @@ function agendaDueLabel(m){return m?.due_kind==='event'?'活动日期':m?.due_ki
 // noDeadline: the item's saved date words are the stored contract for "none given" (无明确截止), shown on its own line, so there is
 // no teacher day left to check. Any other missing day (unread, ambiguous, an old cache without those words) keeps 截止待核对.
 function agendaDateHTML(m,day=data.today,family=false,noDeadline=false){return `<p class="agenda-dates">${m.published_at||m.published_on||!family?`<span>发布：${esc(m.published_at?m.published_at.slice(0,16).replace('T',' '):m.published_on||'待核对')}</span>`:''}${m.complete_on&&(m.complete_on!==m.due_on||m.due_kind==='handback')?`<span data-complete-on="${esc(m.complete_on)}">${m.complete_on===day?'今天':''}完成：${esc(m.complete_on)}</span>`:''}${m.due_on||!noDeadline?`<span>${m.due_on?`${m.due_on<day?(['event','inspection','arranged'].includes(m.due_kind)?'已过 · ':'逾期 · '):''}${agendaDueLabel(m)}：${esc(m.due_on)}`:'截止待核对'}</span>`:''}${m.scheduled_on?`<span>计划：${esc(m.scheduled_on)}</span>`:''}</p>`}
-function agendaItemHTML(item){
+// The shared day projection's own lines (the day_view row the list shows) for this exact item of the current child. A pending
+// school card's detail and calendar entry read them; the saved goal, its 提交要求 and every date/state stay saved as written.
+function agendaSharedLines(item){
+ const id=currentChild()?.id;if(!id||!(item?.child_ids||[]).includes(id))return null;
+ const views=[data.today_view?.[id],...(typeof groveDays==='undefined'?[]:[...groveDays.values()].filter(v=>v?.child_id===id))];
+ for(const v of views){const r=groveRows(v).find(r=>r.id===item.id);if(Array.isArray(r?.lines)&&r.lines.length)return r.lines}
+ return null;
+}
+function agendaItemHTML(item,rowLines){
  if(item.kind==='event')return calendarEventHTML(item.event);
  if(item.kind==='study')return agendaStudyHTML(item);
  if(item.kind==='task'){const t=data.tasks.find(t=>t.id===item.task_id);if(t?.focus?.box==='wish')return wishTaskHTML(t);return t?`<div class="agenda-task">${taskHTML(t,{compact:true})}</div>`:''}
  const source=(data.agent?.items||[]).find(x=>x.id===item.id);
- return `<div class="agenda-school" id="school-review-${esc(item.id)}" data-query-target="school-review:${esc(item.id)}" tabindex="-1">${source?agentItemHTML(source,{compact:true,agenda:item.agenda}):`<h3>${esc(item.title)}</h3><p>此条尚未载入详情，请在学校信息中核对。</p><button data-page="agent">查看学校信息</button>`}</div>`;
+ return `<div class="agenda-school" id="school-review-${esc(item.id)}" data-query-target="school-review:${esc(item.id)}" tabindex="-1">${source?agentItemHTML(source,{compact:true,agenda:item.agenda,lines:Array.isArray(rowLines)?rowLines:agendaSharedLines(item)}):`<h3>${esc(item.title)}</h3><p>此条尚未载入详情，请在学校信息中核对。</p><button data-page="agent">查看学校信息</button>`}</div>`;
 }
 function calendarStudyStatus(item){return (item.result||(item.status==='running'?'正在计时':item.status==='paused'?'已暂停':'待开始'))+(item.result_actor==='child'?' · 孩子自述待核对':'')}
 function agendaStudyHTML(item){return `<article class="task agenda-study"><span class="chip">${esc(calendarNames(item.child_ids))}</span><h3>${esc(item.title)}</h3><p>${esc(calendarStudyStatus(item))}</p><button data-agenda-study="${esc(item.child_ids[0])}" data-agenda-day="${item.day}">打开作业执行</button></article>`}
@@ -804,7 +812,7 @@ function groveDetailHTML(r){
  const back='<div class="grove-back"><button type="button" data-grove-back>‹ 返回清单</button></div>';
  if(!r)return `${back}<div class="grove-empty"><p>从清单里选一项，看要做什么、资料和反馈。</p></div>`;
  const item=taskInboxItems().find(x=>x.id===r.id),t=r.task_id&&data.tasks.find(t=>t.id===r.task_id);
- if(!t)return back+(item?agendaItemHTML(item):'<p class="small muted">此条尚未载入详情，请刷新记录。</p>');
+ if(!t)return back+(item?agendaItemHTML(item,r.lines):'<p class="small muted">此条尚未载入详情，请刷新记录。</p>');
  const uncertain=r.same_affair?.state==='uncertain'&&!r.closed;
  const open=uncertain||!taskClosed(t),done=!uncertain&&status(t)==='已完成',homework=t.agenda?.category==='homework',reportPending=open&&homework&&t.homework_report?.needs_review;
  const childID=data.children.find(c=>c.name===t.child)?.id;
