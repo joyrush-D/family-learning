@@ -1495,16 +1495,84 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         flipped = family_agent._school_polarity_flipped
         for said, facts in (('要抄题', '不用抄题'), ('抄题', '不用抄题'), ('要录音', '不用录音'), ('不用上传', '拍照上传'),
                             ('不需要再打印', '打印出来'), ('打印出来', '无需打印'), ('请家长签字', '不用家长签字'),
-                            ('暂不要求家长签字', '家长签字'), ('不另加题要抄题', '不用抄题'), ('抄写生字', '抄写生字，不用抄题'),
+                            ('暂不要求家长签字', '家长签字'), ('不另加题要抄题', '不用抄题'), ('要贴红标', '不用贴红标'),
                             ('别忘了交', '不用交')):
             with self.subTest(said=said, facts=facts): self.assertTrue(flipped(said, facts))
         for said, facts in (('不用抄题', '不用抄题，直接写得数'), ('明天交', '明天交'), ('家长不用签字', '不用家长签字'),
                             ('今晚做完', '不用抄题'), ('不用背诵', '朗读两遍'), ('回执参加、不参加都交', '回执周五交班主任'),
-                            ('不会的题抄三遍', '不会的题抄三遍'), ('别忘了交', '明天交'), ('周五别忘交签好字的回执', '周五交回执，家长签字')):
+                            ('不会的题抄三遍', '不会的题抄三遍'), ('别忘了交', '明天交'), ('周五别忘交签好字的回执', '周五交回执，家长签字'),
+                            ('抄写生字', '抄写生字，不用抄题'), ('无需上传', '无需上传，明天带来原卡'), ('明天带来原卡', '无需上传，明天带来原卡')):
             with self.subTest(said=said, facts=facts): self.assertFalse(flipped(said, facts))
         facts = self.CURRENT[0] + '\n' + self.CURRENT[1] + '\n' + self.Q1
         self.assertTrue(family_agent._school_restated_reason(family_agent._school_relation_body(self.NEW)[0], facts, self.CURRENT[0]))
         self.assertFalse(family_agent._school_restated_reason(family_agent._school_relation_body(self.WX)[0], facts + '\n' + self.Q2, self.CURRENT[0]))
+
+    # Root's units round, fictional only: an unlisted step reversed, an effective version superseding a range, an unchanged one.
+    ART = ('美术《色彩观察卡》今晚完成A栏，不用贴红标，明天带来。', '美术《色彩观察卡》今晚完成A栏，要贴红标，明天带来。再提醒一下，不另加作业。',
+           ('美术：完成《色彩观察卡》A栏', '今晚完成美术《色彩观察卡》A栏。\n不用贴红标。\n明天带来。'))
+    SCI = ('科学《观察卡》今晚填写三项观察记录，无需上传，明天带来原卡。', '科学《观察卡》今晚填写三项观察记录，无需上传，明天带来原卡。再提醒一下，不另加任务。',
+           ('科学：填写《观察卡》三项观察记录', '今晚填写科学《观察卡》三项观察记录。\n无需上传。\n明天带来原卡。'))
+    M0 = '数学《计算小卡》第4页第1—4题，今晚做完。不用抄题，直接写得数，明天交。'
+    MFIX = '只做第1—3题，第4题不做。今晚做完，不用抄题、直接写得数、明天交都不变。'
+    MREM = '数学《计算小卡》第4页第1—4题，今晚做完，不用抄题，直接写得数，明天交。再提醒一下，不另加题。'
+    MCUR = ('数学：完成《计算小卡》第4页第1—3题', '今晚完成数学《计算小卡》第4页第1—3题；第4题不做。\n不用抄题，直接写得数。\n明天交。')
+
+    def _units(self, original, current, reminder, sent, fix=False):
+        import family_agent
+        f = self._store('2026-11-04T18:30:00+08:00')
+        (f.data / 'agent.json').write_text(json.dumps({'enabled': True, 'sources': [self.QQ, self.WXS]}))
+        first = self._put(f, self.QQ, 'u-1', '2026-11-04T15:40:00+08:00' if fix else '2026-11-04T15:50:00+08:00', original, 'synthetic-math-qq')
+        start = ('数学：完成《计算小卡》第4页第1—4题', '今晚完成数学《计算小卡》第4页第1—4题。\n不用抄题，直接写得数。\n明天交。') if fix else current
+        item = self._save(f, 'u-current', *start, '2026-11-05', [(first, original)], quote=original)
+        task_id = f.store.act(dict(id=item, action='accept'))['task_id']
+        refs = [first]
+        if fix:  # the teacher's 17:00 correction, accepted through the parent's ordinary school change
+            fixed = self._put(f, self.QQ, 'u-2', '2026-11-04T17:00:00+08:00', self.MFIX, 'synthetic-math-qq'); refs.append(fixed)
+            change = self._save(f, 'u-fix', current[0], self.MFIX, '2026-11-05', [(fixed, self.MFIX)], change='update', target=task_id, state='review', quote=self.MFIX)
+            with f.app.connect() as c:
+                task = next(t for t in f.app.tasks(c) if t['id'] == task_id); up = c.execute('SELECT updated FROM task_updates WHERE id=?', (task_id,)).fetchone()
+                row = c.execute('SELECT updated FROM agent_items WHERE id=?', (change,)).fetchone()
+            family_agent.apply_school_change(f.app, f.store, dict(action='school_change', id=change, target_id=task_id, change='update', title=current[0], body=current[1],
+                                             due='2026-11-05', expected_updated=row['updated'], target_version=task['focus']['version'],
+                                             target_updated=up['updated'] if up else ''), school_auto=False)
+        with f.app.connect() as c: before = [t for t in f.app.tasks(c) if t['id'] == task_id][0]
+        late = self._put(f, self.QQ, 'u-3', sent, reminder, 'synthetic-math-qq')
+        # The reply restates the reminder's own title, as a model reply does (第1—4题 for the math reminder).
+        title = '数学：完成《计算小卡》第4页第1—4题' if fix else current[0]
+        pending = self._save(f, 'u-late', title, reminder, '2026-11-05', [(late, reminder)], change='same', target=task_id, state='review', quote=reminder)
+        with f.store._db() as c: c.execute('UPDATE agent_messages SET processed=1 WHERE source_id IN (?,?)', (self.QQ['id'], self.WXS['id']))
+        return dict(f=f, task_id=task_id, before=before, late=late, first=first, refs=refs, pending=pending, said=reminder, source=self.QQ)
+
+    def test_units_effective_version_and_content_polarity_through_store_refresh_and_run_once(self):
+        cases = (('unlisted step reversed', (self.ART[0], self.ART[2], self.ART[1], '2026-11-04T18:15:00+08:00'), {}, 'review'),
+                 ('newer reminder of the superseded range', (self.M0, self.MCUR, self.MREM, '2026-11-04T18:00:00+08:00'), dict(fix=True), 'review'),
+                 ('older reminder of the superseded range', (self.M0, self.MCUR, self.MREM, '2026-11-04T16:00:00+08:00'), dict(fix=True), 'history'),
+                 ('unchanged with its own exemption', (self.SCI[0], self.SCI[2], self.SCI[1], '2026-11-04T18:15:00+08:00'), {}, 'same'))
+        for name, args, kwargs, expected in cases:
+            with self.subTest(name):
+                r = self._units(*args, **kwargs); before = self._state(r['before'])
+                for turn in ('saved', 'ticked'):
+                    seen = self._read(r); row = seen['row']; after = self._state(seen['after'])
+                    snap = self._app_store(r['f']).snapshot()
+                    card = next((x for x in snap['items'] if x['id'] == r['pending']), None)
+                    if expected == 'review':
+                        self.assertEqual(before, after)
+                        self.assertEqual((row.get('version') or {}).get('state'), 'review', turn)
+                        self.assertEqual(snap['pending_count'], 1); self.assertNotIn('historical', card)
+                        shown = json.dumps(row, ensure_ascii=False)
+                        for ref in r['refs'] + [r['late']]: self.assertIn(ref, shown)
+                    else:
+                        self.assertNotIn('version', row, turn); self.assertEqual(snap['pending_count'], 0)
+                        self.assertEqual(before[:1] + before[2:], after[:1] + after[2:])
+                        self.assertTrue(after[1].startswith(before[1]), after[1])
+                        if expected == 'history': self.assertEqual(before, after)
+                        self.assertIn(r['late'], [p['ref'] for p in row['agenda']['publications']])
+                    if kwargs.get('fix'): self.assertIn('第1—3题', after[1]); self.assertIn('第4题不做', after[1])
+                    if name.startswith('unchanged'): self.assertIn('无需上传', after[1])
+                    if turn == 'saved':
+                        state = self._tick(r)
+                        if expected == 'review': self.assertEqual(state[0], 'pending')
+                        else: self.assertEqual(state, ('accepted', r['task_id']))
 
     def test_the_relation_unit_reads_only_a_restated_denied_count_unit(self):
         import family_agent, family_agenda
