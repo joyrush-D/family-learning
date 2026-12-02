@@ -193,6 +193,8 @@ _LEARNING_MATERIAL = re.compile(r'(?:带(?:来|上|好)?|携带|准备|打印|�
 # A named administrative form is an object, not an instruction to study it.
 # Keep an actual reading/exercise clause outside the name intact.
 _LEARNING_EVENT_NAME = re.compile(r'《[^《》\n]{1,38}?(?:会|活动|比赛|大赛|讲座|典礼|仪式|展览|展演)》')
+_LEARNING_EVENT_OBJECT = re.compile(r'(?:举行|召开|举办|参加|出席|参与|组织|开展)(?:的)?'
+                                    r'(《[^《》\n]{1,38}》|[^\s，,。；;！!？?\n、：:《》_]{1,16}?(?:(?<!参)会|活动|比赛|大赛|讲座|典礼|仪式|展览|展演|开放日))')
 _LEARNING_FORM = re.compile(r'(?:朗读|背诵|抄写|默写|听写|跟读|练习|作业|订正|预习|复习|阅读|口算|习作|作文|单词|课文)(?:活动|课程|比赛)?(?:回执|登记表|报名表|同意书|确认单|通知书)')
 _LEARNING_QUESTIONS = r'(?:第)?[一二两三四五六七八九十\d]+(?:\s*(?:[–—~\-]|至|到)\s*(?:第)?[一二两三四五六七八九十\d]+)?\s*题'
 # Both verb-first and question-first requirements count after material-only explanations are removed.
@@ -282,6 +284,9 @@ def _school_learning_text(parts, originals=None):
         # An event's own name (《亲子阅读会》) is what is held or attended, not a learning step of its own: its words are read
         # as an object's, while every reading or exercise written outside the name stays (会前阅读《…》 is still learning).
         text=_LEARNING_EVENT_NAME.sub(lambda m:_titles_read_as_objects(m[0]),text)
+        # The same for the object an attendance or organization verb names, quoted or not (举行亲子阅读会、参加《小小朗读者》):
+        # only that object's own words up to its event noun are blanked, never the verb, a learning step before or after it.
+        text=_LEARNING_EVENT_OBJECT.sub(lambda m:m[0][:m.start(1)-m.start(0)]+(_titles_read_as_objects(m[1]) if m[1].startswith('《') else '_'*len(m[1])),text)
         for inner in carried:
             text=text.replace('《'+inner+'》',_titles_read_as_objects('《'+inner+'》'))
             text=re.sub('('+held+r')'+re.escape(inner),lambda m:m[1]+'_'*len(inner),text)
@@ -3486,7 +3491,9 @@ _SCHOOL_RELATION_UNCHANGED=re.compile(r'(?:(?:其[他它余]|原来?|以上|上�
 
 def _school_relation_body(text):
     """The reminder's requirement words with its proven relation clauses set aside, and those clauses verbatim."""
-    parts=re.split(r'([，,。；;！!？?\n])',text);clauses=[(parts[i],parts[i+1] if i+1<len(parts) else '') for i in range(0,len(parts),2)]
+    # A colon also ends a clause (再提醒一次：科学今晚填写…): the speech act before it is the message's, never the task's, while
+    # a clock (19:30) is no boundary. Every non-relation clause is rejoined with its own mark, so the body keeps its words.
+    parts=re.split(r'([，,。；;！!？?\n]|(?<!\d)[：:]|[：:](?!\d))',text);clauses=[(parts[i],parts[i+1] if i+1<len(parts) else '') for i in range(0,len(parts),2)]
     judged=[(c,mark)+((True,'') if mark in '。；;！!\n' and _SCHOOL_RELATION_UNCHANGED.fullmatch(re.sub(r'\s+','',c)) else
                       _school_relation_clause(c) if _school_relation_clause(c)[0] or not _school_relation_unit(c) else (True,'')) for c,mark in clauses]
     body=''.join(c+mark for c,mark,meta,_ in judged if not meta)

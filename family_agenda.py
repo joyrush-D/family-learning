@@ -389,8 +389,12 @@ def _held_events(text,published):
         clauses=[c for c in re.split(r'[，,]',sentence) if c.strip()]
         # A long place or gathering note between the day and 举行 is still the same clause; another day is not.
         # The event is held on its day (…举行/召开), or its day is fixed (家长会定在10月24日14:20).
+        # Or its day is bound to attending the named event itself (11月5日19:30参加亲子阅读会), never through a negated attending
+        # (孩子不用参加…), and only with an attendance request below, as every held event needs.
         held=[n for n,c in enumerate(clauses) if re.search(r'(?:'+_EVENT_DAY+r')(?:(?!'+_EVENT_DAY+r').)*?(?:举行|召开|举办)'
-                                                           r'|^\s*[^，,]{2,12}?(?:定在|定于)\s*(?:'+_EVENT_DAY+r')',c)]
+                                                           r'|^\s*[^，,]{2,12}?(?:定在|定于)\s*(?:'+_EVENT_DAY+r')'
+                                                           r'|(?:'+_EVENT_DAY+r')(?:(?!'+_EVENT_DAY+r')[^不没未免别勿无])*?(?:参加|出席)'
+                                                           r'[^，,]{0,16}?(?:(?<!参)会|讲座|活动|典礼|仪式|比赛|开放日)',c)]
         # Who attends may be asked in the very next sentence when it names no day (…学校报告厅。每家一位家长参加，孩子不用来。).
         following=sentences[at+1] if at+1<len(sentences) else ''
         if (not re.search(_ATTEND_REQUEST,sentence) and re.search(_ATTEND_REQUEST,following) and not re.search(_DAY_WORDS,following)
@@ -2356,9 +2360,12 @@ def _restatement_covered(said,basis,facts=''):
     excusing a step the affair never writes (family_agent._school_independent_excuse: 不用背诵, never 不用背诵但带笔) withdraws
     nothing and is set aside, as is its narration that the affair is still so (仍是), and 各 before a count the originals
     distribute the same way (各读两遍 → 各两遍). Objects, counts, signers and recipients above read the whole notice."""
-    F=family_agent;flat=re.sub(r'\s+','',basis);own=re.sub(r'\s+','',said)
+    F=family_agent;flat=re.sub(r'\s+','',basis)
+    # Counts are the requirement's, read in its own words: a proven relation clause's speech-act count (再提醒一次) is the
+    # message's, as the save-side same contract (_school_same_brief) reads it; any count in a requirement clause stays.
+    own=re.sub(r'\s+','',F._school_relation_body(said)[0])
     if not flat or not F._school_named_objects(said)<=F._school_named_objects(basis):return False
-    if not set(F._school_counts(said))<=set(F._school_counts(basis)):return False
+    if not set(F._school_counts(own))<=set(F._school_counts(basis)):return False
     if any(n.group().lstrip('第') not in flat for n in re.finditer(_RESTATE_COUNT,own)):return False
     if re.search(F._SCHOOL_SIGN,said) and not re.search(F._SCHOOL_SIGN,basis):return False
     # Who signs is part of the requirement: a named signer (家长、老师、孩子自己) must sign in the adopted originals too; a
