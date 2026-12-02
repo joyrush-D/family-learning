@@ -10646,16 +10646,11 @@ def _fold_school_follows(app, store, now):
                 for line in str(row['body'] or '').split('\n'):
                     line=line.strip()
                     if line and line not in lines: lines.append(line)
-            # Every line of the later original stays visible in the action, and its message stays readable in the sources.
-            # Both paths write the same convention: a reminder/addition is cited (its message is part of the affair's own
-            # day), while a replacement/cancellation is a readable note with its words and sending time, never a cited
-            # message line: the agenda reads one day's roles from every cited message. A reminder's own words are listed
-            # as a follow-up (后到提醒原文) instead of repeating the requirement the card already carries: the saved card
-            # keeps today's requirement, and the reminder reads as its own later notice.
-            folded_plan={'school_folded':[dict(change=stored_change,originals=[
-                dict(ref=e.get('ref'),text=e.get('text'),time=e.get('time')) for e in evidence])]}
-            for line in (_school_folded_lines(folded_plan) if verdict!='history' else []):  # history is provenance, never a new line
-                if line not in lines: lines.append(line)
+            # A proven verdict states no new requirement (_school_same_proof: every requirement already adopted, or a late older
+            # restatement), so no reminder words join the action. A same reminder is provenance only, written as apply_school_same
+            # writes it: its original joins the task's sources and its own row keeps the merge receipt, while the task's action,
+            # day and the canonical row with its plan and version stay byte for byte (no 后到提醒原文 copy, no school_folded).
+            same=verdict=='same'
             source=str(task['source'] or '')
             cited=[e for e in evidence if e.get('ref') and str(e.get('text') or '').strip()]
             extra=[str(e.get('ref'))+'\n'+str(e.get('text')).strip() for e in cited
@@ -10671,8 +10666,9 @@ def _fold_school_follows(app, store, now):
             elif change in ('update','append') and stored_change!='earlier':
                 # An earlier reminder never moves the day: it is older than the wording the task already carries.
                 due=_school_late_due(evidence) or task['due']
-            c.execute('UPDATE manual_tasks SET action=?,source=?,due=? WHERE id=?',
-                      ('\n'.join(lines),source,due,task['id']))
+            if same:c.execute('UPDATE manual_tasks SET source=? WHERE id=?',(source,task['id']))
+            else:c.execute('UPDATE manual_tasks SET action=?,source=?,due=? WHERE id=?',
+                           ('\n'.join(lines),source,due,task['id']))
             if change=='cancel': c.execute("UPDATE agent_items SET due='' WHERE id=?",(target['id'],))
             elif due!=task['due']: c.execute('UPDATE agent_items SET due=? WHERE id=?',(due,target['id']))
             plan.update(school_duplicate_of=target['id'],
@@ -10680,6 +10676,8 @@ def _fold_school_follows(app, store, now):
                                                  input_basis=_school_message_basis(evidence),folded_at=now.isoformat(),proof=verdict))
             c.execute("UPDATE agent_items SET state='accepted',task_id=?,plan=?,updated=? WHERE id=?",
                       (task['id'],_json(plan),now.isoformat(),row['id']))
+            if same:
+                used+=1;continue
             target_plan=json.loads(target['plan'] or '{}')
             target_plan.setdefault('school_folded',[]).append(dict(item_id=row['id'],refs=[e.get('ref') for e in evidence],at=now.isoformat(),
                                                                      change=stored_change,

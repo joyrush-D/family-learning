@@ -1199,3 +1199,114 @@ D04_ORIGINAL = '班务：11月5日19:30在教室举行亲子阅读会，请一�
 D04_TITLE = '班务：参加亲子阅读会'
 P05_ATTEND = '班务：11月5日19:30参加亲子阅读会，地点是教室，请一位家长参加，孩子不用参加。'
 P05_NO_ROLE = '班务：11月5日19:30参加亲子阅读会，地点是教室。'
+
+
+class NaturalCallerSameReminderTests(unittest.TestCase):
+    """ROOT followup-05 (fictional P05/P06): two real Store.ingest -> agent.run_once batches. The first run's normal refresh
+    adopts both originals; the parent's plans and incomplete feedback are saved through the public writers; the second run's
+    normal fold (_fold_school_follows, before its refresh) proves both reminders same. A proven same reminder only adds its
+    original to the task's sources and keeps its own merge receipt: the task's action, day, status, parent plan and feedback,
+    and the canonical original row with its plan and version, stay byte for byte. Only the deterministic selection transport
+    and the public SEED seams (QQ capture, public teacher, media, goals) are replaced; no business function is patched."""
+    setUp = SchoolSameAffairTests.setUp
+    config = SchoolSameAffairTests.config
+    _rows = SchoolSameAffairTests._rows
+    SOURCE = 'synthetic-qq'
+    ORIGINALS = (('11', '2026-11-04T15:50:00+08:00', P05_ORIGINAL), ('12', '2026-11-04T15:55:00+08:00', P06_ORIGINAL))
+    REMINDERS = (('21', '2026-11-04T18:15:00+08:00', P05_ORIGINAL + '再提醒一下，不另加活动。'),
+                 ('22', '2026-11-04T18:20:00+08:00', P06_ORIGINAL + '再提醒一下，不另加表格。'))
+    AFFAIRS = ((P05_TITLE, '2026-11-05'), (P06_TITLE, '2026-11-04'))
+    TABLES = ('manual_tasks', 'agent_items', 'task_updates', 'records', 'task_focus', 'task_focus_history', 'agent_messages', 'agent_jobs')
+
+    def _ingest(self, messages, expected, cursor, checked):
+        config = json.loads((self.data / 'agent.json').read_text())
+        if not any(s['id'] == self.SOURCE for s in config['sources']):
+            config['sources'].append(dict(self.source, id=self.SOURCE, platform='qq', child_id='child-1', name='虚构' + self.SOURCE))
+            (self.data / 'agent.json').write_text(json.dumps(config))
+        self.store.ingest(dict(source_id=self.SOURCE, expected_cursor=expected, cursor=cursor, checked_at=checked, last_message_time=messages[-1][1],
+                               error='', messages=[dict(id=i, time=t, sender='虚构显示名', sender_id='synthetic-teacher-a', text=x, unread=False,
+                                                        kind='text') for i, t, x in messages]))
+
+    def _reply(self, messages, targets=('', '')):
+        return dict(proposals=[school_proposal(title_quote=text, focus='school', due=due, evidence=[dict(ref='message:%s:%s' % (self.SOURCE, i))],
+                                               learning_subject='', task_title=title, task_goal=text, task_state='ready', task_reason='虚构原文明确。',
+                                               task_change='same' if target else 'new', task_target_id=target, task_purpose='admin')
+                               for (i, _, text), (title, due), target in zip(messages, self.AFFAIRS, targets)])
+
+    def _run(self, now, reply):
+        import family_media
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch('family_qq_capture.run_one', return_value=dict(state='disabled')))
+            stack.enter_context(patch.object(agent.family_teacher_public, 'run_one', return_value=dict(state='disabled')))
+            stack.enter_context(patch.object(family_media, 'run_one', return_value=dict(state='ready')))
+            stack.enter_context(patch.object(family_media, 'prepare_draft', return_value=dict(used=0, failed=0)))
+            stack.enter_context(patch('family_goals.Store.run', return_value=dict(used=0, failed=0, created=0, children={'child-1'})))
+            model = stack.enter_context(patch.object(agent.family_llm, '_chat_json', return_value=reply) if reply is not None else
+                                        patch.object(agent.family_llm, '_chat_json', side_effect=AssertionError('no model call expected')))
+            result = agent.run_once(self.app, now)
+            return result, model.call_count
+
+    def _state(self):
+        with self.app.connect() as c:
+            return {name: self._rows(c, name) for name in self.TABLES}
+
+    def test_two_normal_run_once_batches_fold_each_same_reminder_as_provenance_only(self):
+        first = dt.datetime(2026, 11, 4, 15, 55, tzinfo=agent.TZ)
+        self._ingest(self.ORIGINALS, '10', '12', first.isoformat())
+        self.assertEqual(self._run(first, self._reply(self.ORIGINALS))[1], 1)
+        with self.app.connect() as c:
+            tasks = {t['title']: t for t in self.app.tasks(c) if t['child'] == '示例甲'}
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM agent_items WHERE kind='school' AND state='pending'").fetchone()[0], 0)
+        self.assertEqual(set(tasks), {P05_TITLE, P06_TITLE})
+        self.assertEqual((tasks[P05_TITLE]['agenda']['due_on'], tasks[P05_TITLE]['agenda']['due_kind']), ('2026-11-05', 'event'))
+        self.assertEqual(tasks[P06_TITLE]['agenda']['due_on'], '2026-11-04')
+        ids = {title: tasks[title]['id'] for title in tasks}
+        for title, note, plan in (
+                (P05_TITLE, '虚构家长观察：已看到明晚活动通知，尚未参加，不表示完成。',
+                 dict(mode='waiting', next_action='虚构家长安排：明晚由一位家长参加，孩子不参加', waiting_for='等虚构家长明晚到场', review_on='2026-11-05',
+                      scheduled_on='2026-11-05', box='inbox')),
+                (P06_TITLE, '虚构家长观察：已找到回执，尚未签字，不表示完成。',
+                 dict(mode='waiting', next_action='虚构家长安排：今晚签字后留在家里', waiting_for='等虚构家长今晚签字', review_on='2026-11-04',
+                      scheduled_on='2026-11-04', box='inbox'))):
+            agent.family_task_focus.save(self.app, dict(plan, id=ids[title], version=tasks[title]['focus']['version'], request_key='synthetic-natural-' + ids[title]))
+            self.app.save_task_feedback(dict(task_id=ids[title], child='示例甲', day='2026-11-04', note=note, request_key='synthetic-natural-feedback-' + ids[title]))
+        before = self._state()
+        canonical = {r['task_id']: r for r in before['agent_items']}
+        self.assertEqual(set(canonical), set(ids.values()))
+
+        second = dt.datetime(2026, 11, 4, 18, 20, tzinfo=agent.TZ)
+        self._ingest(self.REMINDERS, '12', '22', second.isoformat())
+        self.assertEqual(self._run(second, self._reply(self.REMINDERS, (ids[P05_TITLE], ids[P06_TITLE])))[1], 1)
+        after = self._state()
+        # Each original task: every field but its sources byte for byte; its sources gain exactly the reminder's original.
+        old_tasks = {t['id']: t for t in before['manual_tasks']}
+        self.assertEqual(len(after['manual_tasks']), 2)
+        for (i, _, text), title in zip(self.REMINDERS, (P05_TITLE, P06_TITLE)):
+            row, old = next(t for t in after['manual_tasks'] if t['id'] == ids[title]), old_tasks[ids[title]]
+            self.assertEqual({k: v for k, v in row.items() if k != 'source'}, {k: v for k, v in old.items() if k != 'source'}, title)
+            self.assertNotIn('后到提醒原文', row['action'])
+            self.assertEqual(row['source'], old['source'] + '\n\n' + 'message:%s:%s' % (self.SOURCE, i) + '\n' + text)
+        # The canonical original rows (plan and version included) are untouched; each reminder row keeps its own merge receipt.
+        for row in before['agent_items']: self.assertIn(row, after['agent_items'])
+        reminders = [r for r in after['agent_items'] if r not in before['agent_items']]
+        self.assertEqual(len(reminders), 2)
+        for row in reminders:
+            plan = json.loads(row['plan'])
+            self.assertEqual((row['state'], plan['school_same_receipt']['proof'], plan['school_duplicate_of']), ('accepted', 'same', canonical[row['task_id']]['id']))
+        for name in ('task_updates', 'records', 'task_focus', 'task_focus_history'): self.assertEqual(after[name], before[name], name)
+        self.assertEqual(len(after['records']), 2)
+        self.assertEqual(sorted((m['id'], m['processed']) for m in after['agent_messages']), [('11', 1), ('12', 1), ('21', 1), ('22', 1)])
+        jobs = [j for j in after['agent_jobs'] if str(j['id']).startswith('messages:')]
+        self.assertEqual([(j['done'], j['attempts'], j['error']) for j in jobs], [(1, 1, ''), (1, 1, '')])
+        with self.app.connect() as c:
+            self.assertEqual(c.execute("SELECT cursor FROM agent_sources WHERE id=?", (self.SOURCE,)).fetchone()[0], '22')
+        # Replays and a reopened store: no model call, no duplicate, every stored original, receipt and parent record kept.
+        for at in ((18, 40), (19, 5)):
+            self.assertEqual(self._run(dt.datetime(2026, 11, 4, *at, tzinfo=agent.TZ), None)[1], 0)
+        self.store = agent.Store(self.app.connect, self.app.profiles, self.data, app=self.app)
+        replay = self._state()
+        for name in ('manual_tasks', 'agent_items', 'task_updates', 'records', 'task_focus', 'task_focus_history', 'agent_messages'):
+            self.assertEqual(replay[name], after[name], name)
+        with patch.object(agent, '_now', return_value=second): snapshot = self.store.snapshot()
+        self.assertEqual(snapshot['pending_count'], 0)
