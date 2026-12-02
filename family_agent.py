@@ -3392,36 +3392,34 @@ def _school_units_differ(text, facts):
     return any(not any(fits(unit,other) for other in pool(unit,own[g])) for g in said.keys()&own.keys() for unit in said[g])
 
 
-# A concrete step's polarity (PRD 3.2 requirement units). An exemption word bound to the step in its own part (不用抄题、不需要再
-# 打印、不用家长签字、家长不用签字、今天不交) excuses it; a step whose own part (after the last 但/而/并/、) holds no exemption word is
-# required (要抄题、抄题、明天交), as is one after a bare 不 negating its own other verb (不参加都交、不会的题抄) or a negated
-# forgetting (别忘交); an exemption modal there bound to something else (暂不要求家长签字、不用把题目抄下来) leaves it unknown. Read by step group, never by
-# sentence: a word overlap (抄 in 不用抄题 and 要抄题) proves nothing of either polarity.
-_SCHOOL_STEP_EXEMPT=r'不用|不需要?|无需|无须|不必|不要|用不着|免|别|勿'
+# A requirement part's polarity (PRD 3.2 requirement units), read from its own words and never from a list of actions: a
+# part holding an exemption modal is an excused unit whose content is what follows the modal (不用贴红标 → 贴红标, 无需上传 →
+# 上传, 不需要再打印 → 打印); a negated forgetting (别忘交、不要忘了签字) asserts its step instead; any other part is a required
+# unit. Different contents never share one polarity (无需上传 beside 带来原卡), and one side's excused content stated in the
+# other side's required part (要贴红标 against 不用贴红标, 不用交 against 明天交) is a reversal.
+_SCHOOL_EXEMPT=r'不用|不需要?|无需|无须|不必|不要求|不要|用不着|免|别|勿'
+_SCHOOL_PARTS=r'[，,。；;！!？?\n：:、]|但是?|可是|而且|并且|然后|以及|同时'
 
 
-def _school_step_polarity(text):
-    """{concrete step group (_SCHOOL_SAME_STEPS): {True required, False excused, None unknown}} of the text's own clauses."""
-    found={}
-    bound=re.compile(r'(?:'+_SCHOOL_STEP_EXEMPT+r'|不)(?:再|另外|另行|另|又|都|也|就|还)?(?:'+_SCHOOL_UNIT_ACTOR.pattern+r')?$')
-    for clause in re.split(r'[，,。；;！!？?\n]',text):
-        blank=re.sub(r'《[^》]{0,40}》',lambda m:'_'*len(m[0]),clause)
-        for g,group in enumerate(_SCHOOL_SAME_STEPS):
-            for m in re.finditer(group,blank):
-                part=re.split(r'但|可是|却|而|并|且|同时|然后|以及|、',blank[:m.start()])[-1]
-                # A negated forgetting (别忘交、不要忘了签字) asserts the step: it is no exemption of it.
-                part=re.sub(r'(?:'+_SCHOOL_STEP_EXEMPT+r'|千万别|千万不要)忘(?:记|掉|了)*','',part)
-                found.setdefault(g,set()).add(False if bound.search(part) else None if re.search(_SCHOOL_STEP_EXEMPT,part) else True)
-    return found
+def _school_polarity_parts(text):
+    """(required parts, excused parts, excused contents) of the text's own requirement parts, whitespace removed."""
+    required,excused,contents=[],[],set()
+    for part in re.split(_SCHOOL_PARTS,text):
+        p=re.sub(r'(?:'+_SCHOOL_EXEMPT+r'|千万别|千万不要)忘(?:记|掉|了)*','',re.sub(r'\s+','',part))
+        m=re.search(r'(?:'+_SCHOOL_EXEMPT+r')(?:再|另外|另行|另|又|都|也|就|还)*(?:把|将)?(.*)$',p)
+        if m:
+            excused.append(p);content=re.sub(r'(?:了|啦|吧|呢)+$','',m[1])
+            if content:contents.add(content)
+        elif p:required.append(p)
+    return required,excused,contents
 
 
 def _school_polarity_flipped(said, facts):
-    """Whether a concrete step both texts state is required by the reminder where the affair only excuses it (不用抄题 → 要抄题),
-    excused where the affair only requires it, or of a polarity proven on neither side: unknown in the reminder, or both
-    required and excused in the affair. One reading for a saved task's same reminder, a pending item's reminder and an
-    adopted affair's older or same notice. A step the affair never states is the new-step and excuse contracts' own."""
-    mine,own=_school_step_polarity(said),_school_step_polarity(facts)
-    return any(None in mine[g] or not mine[g]<=own[g] or {True,False}<=own[g] for g in mine.keys()&own.keys())
+    """Whether one side's excused content is stated in the other side's required part: an excused step now required, or a
+    required one now excused, whatever its action word. One reading for a saved task's same reminder, a pending item's
+    reminder and an adopted affair's older or same notice; unrelated contents prove nothing either way."""
+    s_req,_,s_ex=_school_polarity_parts(said);f_req,_,f_ex=_school_polarity_parts(facts)
+    return any(x in p for x in f_ex for p in s_req) or any(x in p for x in s_ex for p in f_req)
 
 
 # A relation unit says something about the message, never about the work: a speech act on the message itself (再发一遍、转一下、

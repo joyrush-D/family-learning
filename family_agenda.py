@@ -2332,7 +2332,10 @@ def _restatement_covered(said,basis,facts=''):
     if not _signers_covered(_sign_actors(said),_sign_actors(basis)):return False
     # Whom each handover goes to, proven before any stripping (the strip below drops 交给…老师/课代表/组长 and subject words).
     if not _recipients_covered(_handover_recipients(said),_handover_recipients(basis)):return False
-    kept=_RESTATE_STRIP.sub('',flat)
+    # Polarity kept apart: a required clause is proven only by the originals' required parts, an excused one only by their own
+    # excused parts (要抄题 is never covered by 不用抄题's characters).
+    required,excused,_=F._school_polarity_parts(basis)
+    kept=_RESTATE_STRIP.sub('',''.join(required));spared=[_RESTATE_STRIP.sub('',x) for x in excused]
     # Clause by clause, only requirement units are proven: a clause holding nothing but this notice's relation to the earlier
     # one (family_agent._school_relation_body, the one contract a saved task's and a pending item's reminder read: 提醒一次、
     # 不另加题 while its 题 is restated) is set aside here as there. The whole notice still decides objects, counts, signers,
@@ -2347,7 +2350,11 @@ def _restatement_covered(said,basis,facts=''):
             clause=re.sub('各(?=('+_RESTATE_COUNT+'))',lambda m:'' if re.search('各[^，,。；;！!？?\n]{0,2}?'+re.escape(m[1]),flat) else m[0],clause)
         words=_RESTATE_STRIP.sub('',clause)
         return _RESTATE_STILL.sub('',words) if facts else words
-    return all(not (words:=rest(clause)) or words in kept for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
+    def covered(clause):
+        words=rest(clause)
+        if not words:return True
+        return any(words in x for x in spared) if F._school_polarity_parts(clause)[1] else words in kept
+    return all(covered(clause) for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
 
 class _Holders:
@@ -2422,8 +2429,13 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),fo
     # Proof is the item's own adopted originals only, never this notice or another notice still waiting for review: every
     # action, range, count, standard and day role of this one must already stand there, or it stays for review.
     basis='\n'.join(str((_message(c,r)[0] or {}).get('text') or '') for r in adopted if r not in pending)
+    # A notice after every adopted original (a same relation) restates the affair as it now stands: once a later original was
+    # adopted, the effective requirement is the item's current words alone, never an original a later version superseded
+    # (第1—4题 after 只做第1—3题). Only the older-reminder history exception above reads the earlier originals, as history.
+    current='\n'.join([str(task.get('title') or '')]+[l for l in str(task.get('body') or '').splitlines() if l.strip() and l.strip() not in (task.get('folded_out') or ())])
+    if not older and len(adopted)>1:basis=current
     # A same relation reads its clauses as the saved task's own same contract does; a late older reminder keeps the literal proof.
-    facts='' if older or rel.get('change')!='same' else _affair_facts(c,task,pending,folded)
+    facts='' if older or rel.get('change')!='same' else current if len(adopted)>1 else _affair_facts(c,task,pending,folded)
     # Its day words, read in the whole notice, must each be the item's own (as _pending_restated reads a pending item's
     # reminder): a 后天 the item never wrote stays for review, whatever its clauses restate.
     if facts and any(w not in facts for w in family_agent._SCHOOL_DATE_MENTION.findall(said)):return False
