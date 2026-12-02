@@ -451,7 +451,15 @@ class ConfirmedSchoolHandbackCorrectionTests(unittest.TestCase):
             focus = next(t for t in self.app.tasks(c) if t['id'] == task['id'])['focus']
         family_task_focus.save(self.app, dict({k: focus[k] for k in ('mode', 'waiting_for', 'review_on')}, id=task['id'], version=focus['version'],
                                               request_key='parent-note-t08-0001', next_action='先读第2页'))
-        self.assertEqual(self._agenda(task['id']), [('', '2026-10-21')])
+        # A next step alone (due, title and goal left out keep their saved values) is the family's plan, never a requirement edit.
+        self.assertEqual(self._agenda(task['id']), [('2026-10-18', '2026-10-21')])
+        with self.app.connect() as c:
+            focus = next(t for t in self.app.tasks(c) if t['id'] == task['id'])['focus']
+        self.assertEqual((focus['next_action'], focus['version']), ('先读第2页', 2))
+        # The parent's own due after it still comes first.
+        family_task_focus.save(self.app, dict({k: focus[k] for k in ('mode', 'waiting_for', 'review_on')}, id=task['id'], version=focus['version'],
+                                              request_key='parent-due-t08-0002', next_action='先读第2页', due_on='2026-10-23'))
+        self.assertEqual(self._agenda(task['id']), [('', '2026-10-23')])
 
     def test_a_parent_plan_under_a_school_change_shaped_key_is_still_the_parent_choice(self):
         _, task = self._save_h01()
@@ -459,8 +467,12 @@ class ConfirmedSchoolHandbackCorrectionTests(unittest.TestCase):
                                               next_action='', waiting_for='', review_on='', category='homework', published_on='2026-10-16',
                                               due_on='2026-10-21'))
         self.assertEqual(self._agenda(task['id']), [('', '2026-10-21')])
+        # A later plan-only note carries no proof of its own: the forged first version stays the parent's choice.
+        family_task_focus.save(self.app, dict(id=task['id'], version=1, request_key='parent-note-forged-0001', mode='next', next_action='先读第2页',
+                                              waiting_for='', review_on=''))
+        self.assertEqual(self._agenda(task['id']), [('', '2026-10-21')])
 
-    def _parent_note_after_a_duplicate_append(self, use_duplicate_key):
+    def _parent_note_after_a_duplicate_append(self, use_duplicate_key, **edit):
         original = self._confirm_t08()
 
         def current():
@@ -488,28 +500,90 @@ class ConfirmedSchoolHandbackCorrectionTests(unittest.TestCase):
         with self.app.connect() as c:
             self.assertIsNone(c.execute('SELECT 1 FROM task_focus_history WHERE request_key=?', (duplicate_key,)).fetchone())
         focus = before['focus']
-        family_task_focus.save(self.app, dict({k: focus[k] for k in ('mode', 'waiting_for', 'review_on', 'category', 'published_on', 'due_on',
-                                                                      'scheduled_on', 'box', 'title', 'goal')},
-                                              id=original['id'], version=focus['version'], next_action='先核对第2页摘录的安排',
-                                              request_key=duplicate_key if use_duplicate_key else 'parent-note-duplicate-control-0001'))
+        request = dict({k: focus[k] for k in ('mode', 'waiting_for', 'review_on', 'category', 'published_on', 'due_on',
+                                              'scheduled_on', 'box', 'title', 'goal')},
+                       id=original['id'], version=focus['version'], next_action='先核对第2页摘录的安排',
+                       request_key=duplicate_key if use_duplicate_key else 'parent-note-duplicate-control-0001')
+        request.update(edit)
+        family_task_focus.save(self.app, copy.deepcopy(request))
         after = current()
         self.assertEqual((after['focus']['next_action'], after['focus']['version']), ('先核对第2页摘录的安排', 3))
         for key in ('due_on', 'title', 'goal'):
-            self.assertEqual(after['focus'][key], focus[key])
-        self.assertEqual((after['source'], after['original_action'], after['action'].count(T08_DELTA)), (before['source'], original['action'], 1))
+            self.assertEqual(after['focus'][key], edit.get(key, focus[key]))
+        if 'goal' not in edit:
+            self.assertEqual((after['source'], after['original_action'], after['action'].count(T08_DELTA)), (before['source'], original['action'], 1))
+        else:
+            # The parent's own goal (or its explicit clear) is what the card shows; the school's original action and source stay.
+            self.assertEqual((after['source'], after.get('original_action', after['action'])), (before['source'], original['action']))
+            if edit['goal']:
+                self.assertEqual(after['action'], edit['goal'])
         for text in (H01[3], T08[1], ':11', ':12', ':13', ':14'):
             self.assertIn(text, after['source'])
+        # The same request replayed saves nothing more; a reopened Store reads the same task and days.
+        self.assertTrue(family_task_focus.save(self.app, copy.deepcopy(request))['request_replayed'])
+        self.assertIsNotNone(agent.Store(self.app.connect, self.app.profiles, self.app.DATA, initialize=False))
+        again = current()
+        self.assertEqual((again['focus'], again['action'], again['source'], again['agenda']), (after['focus'], after['action'], after['source'], after['agenda']))
         return after['agenda']
 
-    def test_a_parent_note_under_an_accepted_duplicate_append_key_is_still_the_parent_choice(self):
-        for use_duplicate_key in (False, True):
-            with self.subTest(use_duplicate_key=use_duplicate_key):
-                if use_duplicate_key:
-                    self.doCleanups()
-                    self.setUp()
-                agenda = self._parent_note_after_a_duplicate_append(use_duplicate_key)
-                self.assertEqual((agenda['complete_on'], agenda['due_on']), ('', '2026-10-21'), 'a parent next_action save is no school-change write')
+    def _fresh(self, index):
+        if index:
+            self.doCleanups()
+            self.setUp()
 
+    def _only_task(self):
+        with self.app.connect() as c:
+            tasks = self.app.tasks(c)
+        self.assertEqual(len(tasks), 1)
+        return tasks[0]['id']
+
+    def test_a_parent_plan_only_note_keeps_the_teacher_days_whatever_its_request_key(self):
+        days = []
+        for index, use_duplicate_key in enumerate((False, True)):
+            with self.subTest(use_duplicate_key=use_duplicate_key):
+                self._fresh(index)
+                agenda = self._parent_note_after_a_duplicate_append(use_duplicate_key)
+                days.append((agenda['complete_on'], agenda['due_on']))
+                self.assertEqual(days[-1], ('2026-10-18', '2026-10-21'), 'a parent next_action save is no school-change write')
+                task_id = self._only_task()
+                for day in ('2026-10-18', '2026-10-21'):
+                    self.assertEqual(self._roles(task_id, day), [('2026-10-18', '2026-10-21')], day)
+        self.assertEqual(days, [('2026-10-18', '2026-10-21')] * 2, 'an unused accepted-duplicate key reads as any other plan-only key')
+
+    def test_a_parent_goal_title_or_due_edit_or_explicit_clear_stays_the_parent_choice_under_either_key(self):
+        edits = [dict(goal='语文：先读《秋日观察》第2页，再摘录两句。'), dict(title='语文：家长安排的摘录'), dict(due_on='2026-10-23'),
+                 dict(goal=''), dict(due_on='')]
+        index = 0
+        for edit in edits:
+            for use_duplicate_key in (False, True):
+                with self.subTest(edit=edit, use_duplicate_key=use_duplicate_key):
+                    self._fresh(index)
+                    index += 1
+                    agenda = self._parent_note_after_a_duplicate_append(use_duplicate_key, **edit)
+                    self.assertEqual(agenda['complete_on'], '', 'a parent requirement edit or clear restates the day')
+                    if edit.get('due_on'):
+                        self.assertEqual(agenda['due_on'], edit['due_on'])
+
+    def test_a_plan_only_note_keeps_checking_the_real_school_writes_before_it(self):
+        # A wrong task, another child, an unaccepted or a forged-deduplicated receipt under the proven append still ends the proof.
+        tampers = ("UPDATE agent_items SET plan=json_set(plan,'$.school_change_receipt.task_id','TASK-OTHER') WHERE id=?",
+                   "UPDATE agent_items SET child_id='child-other' WHERE id=?",
+                   "UPDATE agent_items SET state='dismissed' WHERE id=?",
+                   "UPDATE agent_items SET plan=json_set(plan,'$.school_change_receipt.deduplicated',json('true')) WHERE id=?")
+        index = 0
+        for sql in tampers:
+            for use_duplicate_key in (False, True):
+                with self.subTest(sql=sql, use_duplicate_key=use_duplicate_key):
+                    self._fresh(index)
+                    index += 1
+                    self.assertEqual(self._parent_note_after_a_duplicate_append(use_duplicate_key)['complete_on'], '2026-10-18')
+                    task_id = self._only_task()
+                    with self.app.connect() as c:
+                        plans = [json.loads(r['plan']) for r in c.execute("SELECT plan FROM agent_items WHERE task_id=? AND kind='school' AND state='accepted'", (task_id,))]
+                        written = [e['item_id'] for p in plans for e in p.get('school_changes', []) if e.get('change') == 'append']
+                        self.assertEqual(len(written), 2)
+                        c.execute(sql, (written[0],))
+                    self.assertEqual(self._agenda(task_id), [('', '2026-10-21')])
 
 # Each saved Flash27 item's 10/20 role as its own teacher wrote it, independent of any reply or saved quote.
 FLASH27_ROLES = {'星芽': 'handback', '数格': 'handback', 'Unit 4': 'inspection', '回执': 'handback', '塑料瓶': 'arranged'}
