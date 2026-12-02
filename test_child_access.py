@@ -7,17 +7,44 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 import app
 import family_child as child
+
+COMPUTED = []   # every parent projection computation (warmer or reader), counted through app.snapshot
+CLEARS = []     # the request thread of each projection clear a POST made: an accepted POST clears twice, a refused one never
+_REAL_SNAPSHOT, _REAL_CLEAR = app.snapshot, app._clear_projection_cache
+
+
+def _counted_snapshot():
+    COMPUTED.append(1)
+    return _REAL_SNAPSHOT()
+
+
+def _recorded_clear():
+    _REAL_CLEAR()
+    if threading.current_thread() is not threading.main_thread():
+        CLEARS.append(threading.get_ident())
+
+
+def _quiet():
+    """Bounded wait until every accepted POST has cleared twice (when accepted and when it ended) and the one warmer has
+    stopped; returns the projection generation and the snapshot computations so far."""
+    deadline = time.monotonic() + 10
+    while app._PROJ_WARMING or any(CLEARS.count(ident) % 2 for ident in set(CLEARS)):
+        assert time.monotonic() < deadline, 'an accepted POST or the projection warmer did not finish'
+        time.sleep(0.01)
+    return app._PROJ_GENERATION, len(COMPUTED)
 
 
 def check():
     original = app.ROOT, app.DATA, app.DB
     with tempfile.TemporaryDirectory(prefix='synthetic-child-access-') as folder, patch.dict(os.environ, {
             'FAMILY_CHILD_COOKIE_PATH': '/child/', 'FAMILY_CHILD_SECURE': '1',
-            'FAMILY_CHILD_PUBLIC_URL': 'https://example.invalid/family/child/'}, clear=False):
+            'FAMILY_CHILD_PUBLIC_URL': 'https://example.invalid/family/child/'}, clear=False), \
+            patch.object(app, 'snapshot', _counted_snapshot), patch.object(app, '_clear_projection_cache', _recorded_clear):
         app.ROOT = Path(folder)
         app.DATA = app.ROOT / 'private'
         app.DATA.mkdir()
@@ -88,21 +115,49 @@ def check():
             assert request('/child/api/login', {'invite': invitation['invite']})[0] == 401
             return {'cookie': cookie.split(';', 1)[0], 'csrf': state['csrf']}, state
         try:
+            # A child POST refused for its route, request shape, invitation, session or CSRF keeps its own status and leaves
+            # the parent projection cache alone: no generation step, no warmer, no snapshot computation.
+            quiet = _quiet()
             assert request('/child/api/state')[0] == 401
             assert request('/child/')[0] == 200
             assert request('/child/child.js')[0] == 200
             assert request('/child')[0] == 308
-            for path in ('/child/api/record', '/child/api/reading/confirm', '/child/api/print/enqueue',
+            for path in ('/child/api/record', '/child/api/reading/confirm', '/child/api/print/enqueue', '/child/api/not-a-route',
                          '/child/api/child-access/invite', '/child/../api/state', '/child/%2e%2e/api/state'):
                 assert request(path, {})[0] == 404
             assert request('/api/child-access/revoke', {'child_id': 'child-1'})[0] == 403
+            expired = child.parent_action(app, 'invite', {'child_id': 'child-2'})['invite']
+            with app.connect() as c:
+                c.execute('UPDATE child_invites SET expires=1 WHERE hash=?', (child._digest(expired),))
+            for invite in ('fictional-malformed', '!' * 43, 'A' * 44, 43, 'A' * 43, expired):
+                assert request('/child/api/login', {'invite': invite})[0] == 401, invite
+            stranger = {'cookie': child.COOKIE + '=' + 'B' * 43, 'csrf': child._csrf('B' * 43)}
+            for session in (None, stranger):
+                assert request('/child/api/submit', {'id': task['id']}, session)[0] == 401
+                assert request('/child/api/logout', {}, session)[0] == 401
+                assert request('/child/api/upload', session=session, body=b'fictional', headers={'X-File-Name': 'x.txt'})[0] == 401
+            with app.connect() as c:
+                assert c.execute('SELECT count(*) FROM child_sessions').fetchone()[0] == 0
+                assert c.execute('SELECT 1 FROM child_invites WHERE hash=?', (child._digest(expired),)).fetchone()
+            assert _quiet() == quiet
             first, state = login('child-1')
+            accepted, quiet = quiet, _quiet()
+            assert quiet[0] == accepted[0] + 2   # the valid login was accepted once; its refused replay was not
             assert state['tasks'] == [] and state['child'] == {'id': 'child-1', 'name': '示例星星'}
             assert request('/child/upload/' + shared_file['id'], session=first)[0] == 403
             assert request('/child/api/logout', {}, first, csrf=False)[0] == 403
             for headers in ({'X-Family-Token': app.TOKEN}, {'X-Child-CSRF': 'forged'}):
                 headers['Cookie'] = first['cookie']
                 assert request('/child/api/logout', {}, headers=headers)[0] == 403
+            with app.connect() as c:
+                uploads = c.execute('SELECT count(*) FROM uploads').fetchone()[0]
+            assert request('/child/api/upload', session=first, csrf=False, body=b'fictional', headers={'X-File-Name': 'x.txt'})[0] == 403
+            assert request('/child/api/submit', session=first, body=b'{', headers={'Content-Type': 'application/json'})[0] == 400
+            assert request('/child/api/submit', session=first, body=b'{}', headers={'Content-Type': 'text/plain'})[0] == 400
+            assert request('/child/api/not-a-route', {}, first)[0] == 404
+            with app.connect() as c:
+                assert c.execute('SELECT count(*) FROM uploads').fetchone()[0] == uploads
+            assert _quiet() == quiet
             child.parent_action(app, 'share', dict(child_id='child-1', task_id=task['id'], shared=True))
             status, state, _ = request('/child/api/state', session=first)
             assert status == 200 and len(state['tasks']) == 1
@@ -139,7 +194,13 @@ def check():
             assert request('/child/api/submit', dict(payload, attachments=[private_file['id']]), first)[0] == 403
             assert request('/child/api/submit', dict(payload, version=999), first)[0] == 409
             before_records = app.snapshot()['records']
+            parent = request('/api/state')
+            assert parent[0] == 200 and payload['work_text'] not in json.dumps(parent[1], ensure_ascii=False)
+            quiet = _quiet()
             first_result = request('/child/api/submit', payload, first)
+            assert _quiet()[0] == quiet[0] + 2   # accepted once: cleared before its write and again after it
+            parent = request('/api/state')   # the next parent read shows the child's saved work
+            assert parent[0] == 200 and payload['work_text'] in json.dumps(parent[1], ensure_ascii=False)
             repeated = request('/child/api/submit', payload, first)
             assert first_result[0] == repeated[0] == 200, first_result
             assert first_result[1] == repeated[1]

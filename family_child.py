@@ -371,6 +371,9 @@ def dispatch_post(app, handler, path):
     if path != '/child' and not path.startswith('/child/'):
         return False
     handler.close_connection = True
+    # handler.accept_post() marks where this request may write: the parent projection cache clears there and again when the
+    # request ends. Unknown routes, malformed requests, invitations that fail their lookup, missing sessions and a wrong
+    # CSRF are refused before it, so they leave that cache and its warmer alone.
     def action():
         allowed = {'/child/api/' + item for item in ('login', 'logout', 'upload', 'submit', 'transcribe','study/state','study/item','study/action','study/draft','guided/state','guided/action')}
         if path not in allowed:
@@ -390,6 +393,7 @@ def dispatch_post(app, handler, path):
             if not secrets.compare_digest(token.encode(), _csrf(secret).encode()):
                 raise ChildError('页面已过期，请重新打开后提交', 403, 'csrf_required')
         if path == '/child/api/upload':
+            handler.accept_post()   # session and CSRF hold: the upload below writes while it streams
             app.reading_store()
             attachment = app.save_upload(handler.rfile, size, handler.headers.get('X-File-Name', ''))
             try:
@@ -424,14 +428,18 @@ def dispatch_post(app, handler, path):
                 if row is None:
                     raise ChildError('邀请已使用或已过期，请向家长索取新邀请', 401, 'invite_invalid')
                 _profile(app, c, row['child_id'])
+                handler.accept_post()   # a live invitation for a configured child: its first write follows
                 c.execute('DELETE FROM child_invites WHERE hash=?', (_digest(invite),))
                 c.execute('INSERT INTO child_sessions VALUES (?,?,?)', (_digest(secret), row['child_id'], int(time.time()) + 604800))
             return _reply(handler, 200, _state(app, secret), cookie=cookie)
         if path == '/child/api/logout':
             _fields(obj, ())
+            handler.accept_post()
             with _db(app) as c:
                 c.execute('DELETE FROM child_sessions WHERE hash=?', (_digest(secret),))
             return _reply(handler, 200, {'ok': True}, cookie=_cookie('', 0))
+        if path != '/child/api/transcribe':
+            handler.accept_post()   # submit, study and guided check their own fields and ownership inside their writes
         if path == '/child/api/submit':
             return _reply(handler, 200, _submit(app, secret, obj))
         if path.startswith('/child/api/study/'):
@@ -443,6 +451,7 @@ def dispatch_post(app, handler, path):
             current = _session(app, c, secret)['id']
             if not _own(c, current, obj.get('attachment')):
                 raise ChildError('只能转写自己上传的录音', 403, 'upload_not_allowed')
+        handler.accept_post()
         try:
             result = app.transcribe_material(obj)
         except app.family_llm.LLMDraftError:
