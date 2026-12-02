@@ -74,7 +74,8 @@ class AgendaTest(unittest.TestCase):
         self.assertEqual({p['ref']:p['sender'] for p in item['agenda']['publications']},senders)
         self.assertEqual({p['source_name'] for p in item['agenda']['publications']},{'虚构班级','虚构QQ群'})
         view=app.day_view('child-1',day)
-        rows=[i for g in view['groups'] for i in g['items'] if i['task_id']==result['task_id']]
+        # Listed wherever its own facts place it (this one names no day of its own: 日期待定/undated); once, with the same id.
+        rows=[i for key in ('groups','undated','upcoming') for g in view.get(key) or [] for i in g.get('items') or [] if i['task_id']==result['task_id']]
         self.assertEqual(len(rows),1,rows)
         self.assertEqual(rows[0]['published_at'],'2026-11-04T15:40:00+08:00')
         self.assertEqual(own(rows[0]['publications']),want)
