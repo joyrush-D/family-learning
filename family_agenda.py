@@ -378,6 +378,9 @@ def _excused_others(sentence):
     return {c.strip() for c in re.split(r'[，,]',sentence) if re.fullmatch(r'\s*(?:'+other+r')\s*'+_EXCUSE+r'\s*',c)}
 
 
+_ATTEND_AT=r'\s*(?:(?:上午|下午|晚上|早上|中午|傍晚)?\s*\d{1,2}(?:[:：]\d{2}|点(?:半|\d{1,2}分?)?|时)\s*)?(?:在[^，,\d参出]{1,10}?)?\s*'
+
+
 def _held_events(text,published):
     """Each arranged day event_days keeps, with the clause holding its event."""
     anchor=date(published)
@@ -392,9 +395,12 @@ def _held_events(text,published):
         # Or its day is bound to attending the named event itself (11月5日19:30参加亲子阅读会), never through a negated attending
         # (孩子不用参加…), and only with an attendance request below, as every held event needs.
         held=[n for n,c in enumerate(clauses) if re.search(r'(?:'+_EVENT_DAY+r')(?:(?!'+_EVENT_DAY+r').)*?(?:举行|召开|举办)'
-                                                           r'|^\s*[^，,]{2,12}?(?:定在|定于)\s*(?:'+_EVENT_DAY+r')'
-                                                           r'|(?:'+_EVENT_DAY+r')(?:(?!'+_EVENT_DAY+r')[^不没未免别勿无])*?(?:参加|出席)'
-                                                           r'[^，,]{0,16}?(?:(?<!参)会|讲座|活动|典礼|仪式|比赛|开放日)',c)]
+                                                           r'|^\s*[^，,]{2,12}?(?:定在|定于)\s*(?:'+_EVENT_DAY+r')',c)]
+        # Only where no clause holds an event: its day bound to attending the named event at that time (11月5日19:30参加…会).
+        # Nothing but a time of day or a place may stand between: 10月24日前参加…筹备会议 is another action's deadline,
+        # …前确认是否参加… a confirmation, 孩子不用参加 no attending; each still needs the attendance request below.
+        if not held:held=[n for n,c in enumerate(clauses) if re.search(r'(?:'+_EVENT_DAY+r')'+_ATTEND_AT+r'(?:参加|出席)'
+                                                                       r'[^，,]{0,16}?(?:(?<!参)会|讲座|活动|典礼|仪式|比赛|开放日)',c)]
         # Who attends may be asked in the very next sentence when it names no day (…学校报告厅。每家一位家长参加，孩子不用来。).
         following=sentences[at+1] if at+1<len(sentences) else ''
         if (not re.search(_ATTEND_REQUEST,sentence) and re.search(_ATTEND_REQUEST,following) and not re.search(_DAY_WORDS,following)
@@ -1674,7 +1680,9 @@ def snapshot(app,start,end,connection=None):
                 m['category']=category
                 m.update(subject_fields(row['title'],_stored_date_quote(plan),saved=str((plan.get('school_learning') or {}).get('subject') or '')))
                 relation=(dict(change=brief['change'],target_id=brief['target_id'],refs=refs,title=str(brief.get('title') or row['title']),
-                               lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()][:12])
+                               lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()][:12],
+                               # Another item's own clauses of this notice, as the same brief proved them (_school_same_own).
+                               siblings=[q for q in brief.get('sibling_quotes') or [] if isinstance(q,str)])
                           if (brief.get('change') in ('update','append') or brief.get('change')=='same' and str(brief.get('target_id') or '').startswith('AGENT-')) and brief.get('target_id') else None)
                 link=plan.get('school_pending_of') if isinstance(plan.get('school_pending_of'),dict) else None
                 link=dict(target=str(link.get('item_id') or ''),change=str(link.get('change') or ''),refs=refs,title=str(brief.get('title') or row['title']),
@@ -2470,6 +2478,12 @@ def _older_restatement(c,store,task,group,tasks,shifts=(),pending=frozenset(),fo
     # The already applied later original: one adopted after the first, sent after this notice.
     if older and not any(t>max(sent) for t in adopted_at[1:]):return False
     said='\n'.join(str((_message(c,r)[0] or {}).get('text') or '') for r in refs)
+    # A same notice also holding another item's own clauses (that item's correction) is read as this item's words only, as its
+    # brief and save read it: each recorded sibling quote is proven again against this item's own words (_school_same_own);
+    # an unproven quote stays, so every guard below still reads it, and nothing left proves nothing.
+    if rel.get('change')=='same' and rel.get('siblings'):
+        said=family_agent._school_same_own(said,rel['siblings'],str(task.get('title') or '')+'\n'+str(task.get('body') or ''))[0]
+        if not said.strip():return False
     if re.search(_VERSION_CANCEL,said):return False
     # Proof is the item's own adopted originals only, never this notice or another notice still waiting for review: every
     # action, range, count, standard and day role of this one must already stand there, or it stays for review.
