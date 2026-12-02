@@ -1550,20 +1550,22 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
         self.assertTrue([x for x in snap.get('inbox', []) if '跳绳' in json.dumps(x, ensure_ascii=False, default=str)], 'the PE rope stays visible')
 
     def test_first_batch_history_gives_way_to_what_this_child_s_store_holds_at_the_write(self):
-        def insert(state, child=None, **values):
+        def insert(name, state, child=None, **values):
             def during(refs):
                 with self.store._db() as c:
+                    if c.execute('SELECT 1 FROM agent_items WHERE id=?', ('race-' + name,)).fetchone():return  # once per run
                     info = list(c.execute('PRAGMA table_info(agent_items)'))
                     row = {r[1]: (0 if any(k in (r[2] or '').upper() for k in ('INT', 'REAL')) else '') for r in info}
-                    row.update(dict(id='race-' + state, kind='school', child_id=child or self.source['child_id'], state=state, title='美术：带两片落叶',
+                    row.update(dict(id='race-' + name, kind='school', child_id=child or self.source['child_id'], state=state, title='美术：带两片落叶',
                                     evidence=json.dumps([dict(ref=refs[0], text=self.LEAF)], ensure_ascii=False), plan='{}'))
                     row.update(values)
                     c.execute('INSERT INTO agent_items (%s) VALUES (%s)' % (','.join(row), ','.join('?' * len(row))), list(row.values()))
                     self.inserted = dict(row)
             return during
-        cases = [('saved_task', insert('accepted'), True), ('parent_decision', insert('dismissed'), True),
-                 ('parent_edit', insert('pending', plan=json.dumps({'school_task': {'state': 'review', 'title': '家长改过的标题'}}, ensure_ascii=False)), True),
-                 ('another_child', insert('accepted', 'another-child'), False)]
+        # A saved task, a parent's decision and a parent-edited saved card of this child on the same original; another child's.
+        cases = [('saved_task', insert('saved', 'accepted'), True), ('parent_decision', insert('decision', 'dismissed'), True),
+                 ('parent_edit', insert('edit', 'accepted', plan=json.dumps({'school_task': {'state': 'ready', 'title': '家长改过的标题'}}, ensure_ascii=False)), True),
+                 ('another_child', insert('other', 'accepted', 'another-child'), False)]
         for label, during, held in cases:
             with self.subTest(label):
                 row, plan, evidence, rows, tasks = self.first_batch(self.LEAF, self.LEAF_CANCEL, self.leaf_proposal((1, 3)), during=during)
