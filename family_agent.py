@@ -3440,13 +3440,18 @@ def _school_same_spoken(text):
     return _SCHOOL_SAME_LABEL.sub(' ',re.sub(r'[“”「」『』"]','',re.sub(r'《[^》]{0,40}》',' ',text)))
 
 
+# A contrast or join inside an excuse's own words (但、并、还要…) brings a requirement of its own, whatever action follows it.
+_SCHOOL_EXCUSE_JOIN=re.compile(r'但|可是|却|而|并|且|也|还|再|另|又|同时|和|及|与|跟|要|需|请|必须')
+
+
 def _school_independent_excuse(phrase, plain):
     """Whether one whole clause only excuses a step the affair never writes (不用背诵 beside a reading): a negation and its
-    excused words, no character of which the affair's own words hold (不用读了 beside 读 is a literal conflict), naming no
-    second action of their own (不用背诵但带笔 still asks 带笔) in the projection's negation vocabulary (family_agenda._NEGATABLE).
-    The one narrow proof both stages read; anything else stays for the change, step and coverage checks."""
+    excused words, no character of which the affair's own words hold (不用读了 beside 读 is a literal conflict), joining no
+    other requirement of their own (不用背诵但戴帽, 不用背诵但带笔: a contrast or join keeps the whole clause, whatever unlisted
+    action follows it) and naming no second action (family_agenda._NEGATABLE). The one narrow proof both stages read;
+    anything else stays verbatim for the change, step and coverage checks and so for the parent's visible review."""
     found=re.fullmatch(r'\s*(?:也)?(?:不用|不需要|不需|无需|无须|不必)\s*([一-鿿]{1,6}?)(?:了|啦|吧)?\s*',phrase)
-    if not found or any(c in plain for c in found[1]):return False
+    if not found or any(c in plain for c in found[1]) or _SCHOOL_EXCUSE_JOIN.search(found[1]):return False
     import family_agenda
     first=re.match(family_agenda._NEGATABLE,found[1])
     return not re.search(family_agenda._NEGATABLE,found[1][first.end():] if first else found[1])
