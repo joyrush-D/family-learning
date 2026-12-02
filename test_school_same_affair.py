@@ -1310,3 +1310,8 @@ class NaturalCallerSameReminderTests(unittest.TestCase):
             self.assertEqual(replay[name], after[name], name)
         with patch.object(agent, '_now', return_value=second): snapshot = self.store.snapshot()
         self.assertEqual(snapshot['pending_count'], 0)
+        # The read projection still traces each reminder's own publication through its receipt (not through the action).
+        with self.app.connect() as c:
+            agendas = {t['id']: json.dumps(t['agenda'], ensure_ascii=False) for t in self.app.tasks(c)}
+        for (i, _, _), title in zip(self.REMINDERS, (P05_TITLE, P06_TITLE)):
+            self.assertIn('message:%s:%s' % (self.SOURCE, i), agendas[ids[title]])
