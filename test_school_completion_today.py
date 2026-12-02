@@ -1550,14 +1550,14 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
         self.assertTrue([x for x in snap.get('inbox', []) if '跳绳' in json.dumps(x, ensure_ascii=False, default=str)], 'the PE rope stays visible')
 
     def test_first_batch_history_gives_way_to_what_this_child_s_store_holds_at_the_write(self):
-        def insert(name, state, child=None, **values):
+        def insert(name, state, child=None, text=None, **values):
             def during(refs):
                 with self.store._db() as c:
                     if c.execute('SELECT 1 FROM agent_items WHERE id=?', ('race-' + name,)).fetchone():return  # once per run
                     info = list(c.execute('PRAGMA table_info(agent_items)'))
                     row = {r[1]: (0 if any(k in (r[2] or '').upper() for k in ('INT', 'REAL')) else '') for r in info}
                     row.update(dict(id='race-' + name, kind='school', child_id=child or self.source['child_id'], state=state, title='美术：带两片落叶',
-                                    evidence=json.dumps([dict(ref=refs[0], text=self.LEAF)], ensure_ascii=False), plan='{}'))
+                                    evidence=json.dumps([dict(ref=('message:%s:v00' % self.source['id']) if text else refs[0], text=text or self.LEAF)], ensure_ascii=False), plan='{}'))
                     row.update(values)
                     c.execute('INSERT INTO agent_items (%s) VALUES (%s)' % (','.join(row), ','.join('?' * len(row))), list(row.values()))
                     self.inserted = dict(row)
@@ -1565,7 +1565,10 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
         # A saved task, a parent's decision and a parent-edited saved card of this child on the same original; another child's.
         cases = [('saved_task', insert('saved', 'accepted'), True), ('parent_decision', insert('decision', 'dismissed'), True),
                  ('parent_edit', insert('edit', 'accepted', plan=json.dumps({'school_task': {'state': 'ready', 'title': '家长改过的标题'}}, ensure_ascii=False)), True),
-                 ('another_child', insert('other', 'accepted', 'another-child'), False)]
+                 ('another_child', insert('other', 'accepted', 'another-child'), False),
+                 # The same teacher's earlier saved item about another thing proves nothing; one of this source naming the same thing does.
+                 ('same_teacher_other_thing', insert('pens', 'accepted', text='明天美术课带一盒彩笔。'), False),
+                 ('same_source_same_thing', insert('leaves', 'accepted', text='明天美术课每人带两片落叶。'), True)]
         for label, during, held in cases:
             with self.subTest(label):
                 row, plan, evidence, rows, tasks = self.first_batch(self.LEAF, self.LEAF_CANCEL, self.leaf_proposal((1, 3)), during=during)
@@ -1581,6 +1584,57 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
                     stored = dict(c.execute('SELECT * FROM agent_items WHERE id=?', (self.inserted['id'],)).fetchone())
                 self.assertEqual({k: stored[k] for k in ('state', 'child_id', 'title', 'evidence', 'plan')},
                                  {k: self.inserted[k] for k in ('state', 'child_id', 'title', 'evidence', 'plan')}, 'the record the store held is untouched')
+
+    STONES = '明天美术课带三颗石子，装入小袋。'
+    STONES_CANCEL = '刚才带石子那项取消，装石子的小袋也不用带。'
+
+    def test_root_stones_put_into_a_bag_are_one_item_and_its_first_batch_cancel_is_history(self):
+        proposal = dict(due='', task_title='美术：带三颗石子装入小袋', task_goal='刚才带石子那项取消，装石子的小袋也不用带。', task_state='review',
+                        task_reason='美术老师后发取消了带石子和小袋。', task_purpose='admin', task_change='cancel', task_target_id='')
+        row, plan, evidence, rows, tasks = self.first_batch(self.STONES, self.STONES_CANCEL, proposal)
+        brief = plan['school_task']
+        self.assertEqual((row['state'], row['task_id'], row['due'], brief['state'], brief['change'], brief['target_id']), ('pending', '', '', 'reference', 'new', ''))
+        self.assertEqual([e['ref'] for e in evidence], [self.refs[0], self.refs[2]])
+        self.assertIn(self.STONES, evidence[0]['text']);self.assertIn(self.STONES_CANCEL, evidence[1]['text'])
+        for sent in ('16:15', '17:20'):self.assertIn(sent, json.dumps(evidence, ensure_ascii=False))
+        self.assertFalse(any('石子' in t['title'] + t['action'] for t in tasks), 'no current todo')
+        self.assertFalse([r for r in rows if json.loads(r['plan'] or '{}').get('school_task', {}).get('state') == 'review'], 'no target-less review')
+        for day in ('2026-10-21', '2026-10-22'):
+            snap = self.app.calendar_snapshot(day, day)
+            self.assertFalse([x for x in snap.get('inbox', []) + snap.get('agenda', []) if '石子' in json.dumps(x, ensure_ascii=False, default=str)], day)
+
+    def test_a_parent_record_of_the_original_saved_between_reading_and_writing_keeps_the_cancel_a_review(self):
+        from unittest import mock
+        real = agent._select
+        for label, cited, held in (('same_original', 0, True), ('unrelated_original', 1, False)):
+            with self.subTest(label):
+                made = []
+
+                def after_select(*args, **kwargs):  # the batch is read; the parent saves before it is written
+                    result = real(*args, **kwargs)
+                    if not made:
+                        obj = dict(child='示例甲', day='2026-10-21', category='家长观察', subject='美术', title='原Leaf', source=self.refs[cited],
+                                   note='虚构观察', request_key='leaf-observation-%s-0001' % label.replace('_', '-'))
+                        made.append(obj);self.app.save_record(dict(obj))
+                    return result
+                with mock.patch.object(agent, '_select', side_effect=after_select):
+                    row, plan, evidence, rows, tasks = self.first_batch(self.LEAF, self.LEAF_CANCEL, self.leaf_proposal((1, 3)))
+                self.assertEqual(len(made), 1, 'the record was saved after the batch was read')
+                with self.store._db() as c:
+                    records = [dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')]
+                self.assertEqual([(r['child'], r['day'], r['source'], r['title'], r['note']) for r in records if r['title'] == '原Leaf'],
+                                 [('示例甲', '2026-10-21', self.refs[cited], '原Leaf', '虚构观察')], 'the family record stands as saved')
+                brief = plan['school_task']
+                if held:
+                    self.assertEqual((row['task_id'], brief['state'], brief['change']), ('', 'review', 'cancel'), 'no history over a family action')
+                    self.assertIn('写入时', brief['reason'])
+                else:
+                    self.assertEqual(brief['state'], 'reference', 'a record of another original proves nothing of this one')
+                self.assertEqual([e['ref'] for e in evidence], [self.refs[0], self.refs[2]])
+                self.assertFalse(any('落叶' in t['title'] + t['action'] for t in tasks))
+                self.app.save_record(dict(made[0]))  # the same request replayed
+                with self.store._db() as c:
+                    self.assertEqual([dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')], records, 'the replay changes nothing')
 
 
 CLEAR_EN_GOAL = '今晚将课本第20页的对话朗读三遍；请家长听完后在这一页签字；明天早读检查。'
