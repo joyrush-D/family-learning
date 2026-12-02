@@ -987,3 +987,16 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
 
     def test_an_excuse_carrying_a_new_requirement_stays_for_the_parent(self):
         self.assertEqual(self._stays_for_the_parent('朗读仍原两遍，不用背诵但带笔，明早抽听。')['state'], 'review')
+
+    def test_an_excuse_joined_to_an_unlisted_requirement_stays_visible_for_the_parent(self):
+        # 戴帽 is in no action list: the contrast itself keeps the whole clause, so the wrong same/ready reply folds nothing
+        # and the parent sees the reminder's full words in the day's review.
+        text = '朗读《风经过小巷》第2、3自然段各两遍，不用背诵但戴帽，明早抽听。'
+        self.assertEqual(self._stays_for_the_parent(text)['state'], 'review')
+        snapshot, view = self._read()
+        item = next(x for x in snapshot['items'] if x['state'] == 'pending')
+        self.assertIn('不用背诵但戴帽', json.dumps(item, ensure_ascii=False))
+        card = next(i for g in view['groups'] for i in g['items'] if i.get('kind') == 'task')
+        version = card.get('version') or {}
+        self.assertEqual((version.get('state'), version.get('pending_id')), ('review', item['id']))
+        self.assertIn('不用背诵但戴帽', json.dumps(version, ensure_ascii=False))
