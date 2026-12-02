@@ -2317,8 +2317,8 @@ struct Inspector: View {
         section("来源消息\(item.sourceRefs.count)条", "text.bubble") {
             ForEach(item.sourceRefs, id: \.ref) { p in
                 HStack(alignment: .center, spacing: 10) {
-                    Text((p.isPendingReminder ? [p.label ?? "待核提醒（未采用）", p.sender, String((p.time ?? "").prefix(16)).replacingOccurrences(of: "T", with: " ")]
-                          : [p.source_name, p.sender]).filter { !$0.isEmpty }.joined(separator: " · ")).font(Palette.body).foregroundStyle(Palette.ink)
+                    Text((p.isPendingReminder ? [p.label ?? "待核提醒（未采用）", p.sender, p.sentWords]
+                          : [p.source_name, p.sender, p.sentWords]).filter { !$0.isEmpty }.joined(separator: " · ")).font(Palette.body).foregroundStyle(Palette.ink)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     Button { store.sheetDirty = false; store.sheet = .source(item, p, store.childID) } label: { Label("看原消息", systemImage: "text.bubble") }
                         .buttonStyle(GroveButtonStyle(kind: .quiet)).help("在这一项里看原文、发布人、时刻与附件").probe("source-open-" + p.ref, text: p.ref)
@@ -4075,13 +4075,16 @@ struct DayDetail: View {
         if publication.isPendingReminder {
             var parts = [publication.label ?? "待核提醒（未采用）"]
             if !publication.sender.isEmpty { parts.append(publication.sender) }
-            if let time = publication.time, !time.isEmpty { parts.append(String(time.prefix(16)).replacingOccurrences(of: "T", with: " ")) }
+            parts.append(publication.sentWords)
             return parts.joined(separator: " · ")
         }
         var parts: [String] = []
         if !publication.source_name.isEmpty { parts.append(publication.source_name) }
         if !publication.sender.isEmpty { parts.append(publication.sender) }
-        return parts.isEmpty ? "原消息" : parts.joined(separator: " · ")
+        if parts.isEmpty { parts.append("原消息") }
+        // 每条来源自己的发送时刻（Publication.time），未知写待核对；不借事项 published_at 或另一条。
+        parts.append(publication.sentWords)
+        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder

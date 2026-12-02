@@ -48,6 +48,11 @@ struct Publication: Decodable, Hashable {
     let ref: String; let source_name: String; let sender: String; let task_id: String?
     let pending: Bool?; let label: String?; let time: String?
     var isPendingReminder: Bool { pending == true }
+    /// 这条原消息自己的发送时刻（yyyy-MM-dd HH:mm）；未给或为空如实写待核对，不借事项发布时间或另一条的时刻。
+    var sentWords: String {
+        let t = (time ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? "发送时间待核对" : String(t.prefix(16)).replacingOccurrences(of: "T", with: " ")
+    }
 }
 /// A verified same affair shown as one item; the note states a completion doubt. Older servers omit it.
 struct SameAffair: Decodable, Hashable { let state: String; let task_ids: [String]?; let note: String? }

@@ -38,6 +38,61 @@ class AgendaTest(unittest.TestCase):
         day=stamp[:10];rows={x['title']:x for x in app.calendar_snapshot(day,day)['inbox'] if x['kind']=='school'}
         return [rows[title] for title,*_ in items]
 
+    def test_each_source_keeps_its_own_sending_time_through_store_snapshot_and_day(self):
+        """One fictional maths item from four originals: its published_at stays the first notice's 15:40, while every source
+        lists its own message's time (17:00 correction, a late 16:00 cross-channel QQ copy, an unknown one stays unknown)."""
+        qq='qq:90007';day='2026-11-04';stamp='2026-11-04T18:20:00+08:00'
+        config=json.loads((app.DATA/'agent.json').read_text())
+        config['sources'].append(dict(id=qq,child_id='child-1',platform='qq',name='虚构QQ群',cursor='0',enabled=True))
+        (app.DATA/'agent.json').write_text(json.dumps(config))
+        first='数学：今晚完成练习三第1至5题。';later='数学更正：练习三今晚改为第1至6题。';loose='数学练习三今晚完成，记得带回。'
+        self.store.ingest(dict(source_id='synthetic-class',expected_cursor='0',cursor='3',checked_at=stamp,last_message_time='2026-11-04T17:00:00+08:00',error='',
+            messages=[dict(id='1',time='2026-11-04T15:40:00+08:00',kind='text',sender='示例老师',text=first,unread=False),
+                      dict(id='2',time='2026-11-04T17:00:00+08:00',kind='text',sender='示例老师',text=later,unread=False),
+                      dict(id='3',time='',kind='text',sender='示例助教',text=loose,unread=False)]))
+        self.store.ingest(dict(source_id=qq,expected_cursor='0',cursor='9',checked_at=stamp,last_message_time='2026-11-04T16:00:00+08:00',error='',
+            messages=[dict(id='9',time='2026-11-04T16:00:00+08:00',kind='text',sender='另一位老师',text=first,unread=False)]))
+        texts={'message:synthetic-class:1':first,'message:synthetic-class:2':later,'message:'+qq+':9':first,'message:synthetic-class:3':loose}
+        want={'message:synthetic-class:1':'2026-11-04T15:40:00+08:00','message:synthetic-class:2':'2026-11-04T17:00:00+08:00',
+              'message:'+qq+':9':'2026-11-04T16:00:00+08:00','message:synthetic-class:3':''}
+        senders={'message:synthetic-class:1':'示例老师','message:synthetic-class:2':'示例老师','message:'+qq+':9':'另一位老师','message:synthetic-class:3':'示例助教'}
+        plan=dict(school_task=dict(title='数学：练习三',goal='完成练习三第1至6题。',advice='',state='ready',policy=agent.SCHOOL_TASK_POLICY,purpose='learning',change='new',target_id=''))
+        self.store._save('synthetic-times','times-fingerprint',[dict(child_id='child-1',kind='school',title='数学：练习三',body='完成练习三第1至6题。',due='',
+            evidence=[dict(ref=ref,text=text) for ref,text in texts.items()],plan=plan)],dt.datetime.fromisoformat(stamp))
+        def own(pubs):return {p['ref']:p['time'] for p in pubs}
+        with app.connect() as c:before='\n'.join(c.iterdump())
+        row=next(x for x in app.calendar_snapshot(day,day)['inbox'] if x['kind']=='school')
+        with app.connect() as c:self.assertEqual(before,'\n'.join(c.iterdump()))  # reading times writes nothing
+        self.assertEqual(row['agenda']['published_at'],'2026-11-04T15:40:00+08:00')
+        self.assertEqual(own(row['agenda']['publications']),want)
+        result=self.store.act(dict(id=row['id'],action='accept'))
+        with app.connect() as c:before='\n'.join(c.iterdump())
+        item=next(x for x in app.calendar_snapshot(day,day)['inbox'] if x['task_id']==result['task_id'])
+        # The item's own first publication keeps its day and time; each source carries only its own message's time.
+        self.assertEqual((item['agenda']['published_on'],item['agenda']['published_at']),(day,'2026-11-04T15:40:00+08:00'))
+        self.assertEqual(own(item['agenda']['publications']),want)
+        self.assertEqual({p['ref']:p['sender'] for p in item['agenda']['publications']},senders)
+        self.assertEqual({p['source_name'] for p in item['agenda']['publications']},{'虚构班级','虚构QQ群'})
+        view=app.day_view('child-1',day)
+        rows=[i for g in view['groups'] for i in g['items'] if i['task_id']==result['task_id']]
+        self.assertEqual(len(rows),1,rows)
+        self.assertEqual(rows[0]['published_at'],'2026-11-04T15:40:00+08:00')
+        self.assertEqual(own(rows[0]['publications']),want)
+        self.assertEqual(len({p['ref'] for p in rows[0]['publications']}),len(rows[0]['publications']))
+        # The original-message popup reads the same message: its own time equals the listed one (unknown stays unknown).
+        reader=app.agent_store(read_only=True)
+        for ref,time in want.items():
+            source_id,message_id=ref[8:].rsplit(':',1)
+            shown=reader.message(dict(child_id='child-1',source_id=source_id,message_id=message_id),app.upload_info)
+            self.assertEqual(agenda.sent_at(shown['message']['time']),time,ref)
+        with app.connect() as c:
+            self.assertEqual(before,'\n'.join(c.iterdump()))  # snapshot, day and popup reads change no message or task field
+            # A repeated ref is one source with its own time; a colon in the QQ source id stays part of its identity.
+            again=agenda.metadata(app,c,'child-1','数学：练习三','',['message:'+qq+':9','message:synthetic-class:2','message:'+qq+':9','message:synthetic-class:3'])
+        self.assertEqual([(p['ref'],p['sender'],p['time']) for p in again['publications']],
+                         [('message:'+qq+':9','另一位老师','2026-11-04T16:00:00+08:00'),('message:synthetic-class:2','示例老师','2026-11-04T17:00:00+08:00'),
+                          ('message:synthetic-class:3','示例助教','')])
+
     def test_subject_grouping_keeps_same_subject_sources_apart_and_admin_course_items_out_of_learning(self):
         stamp='2026-11-04T18:20:00+08:00'
         rows=self.school_items(stamp,[('数学老师甲','今晚做练习二第1、2题。'),('数学老师乙','今晚做练习二第4题。'),('英语老师乙','今晚跟读Unit 5两遍；另外，明天体育课带跳绳，不要求在家训练。')],
@@ -330,7 +385,7 @@ class AgendaTest(unittest.TestCase):
         s=app.calendar_snapshot('2026-09-12','2026-09-13');row=next(x for x in s['inbox'] if x['kind']=='school')
         self.assertEqual(row['agenda']['published_on'],'2026-09-12');self.assertEqual(row['agenda']['due_on'],'2026-09-12')
         self.assertEqual(row['agenda']['published_at'],'2026-09-12T02:00:00+08:00')
-        publication=dict(ref='message:synthetic-class:1',source_name='虚构班级',sender='示例老师')
+        publication=dict(ref='message:synthetic-class:1',source_name='虚构班级',sender='示例老师',time='2026-09-12T02:00:00+08:00')
         self.assertEqual(row['agenda']['publications'],[publication])
         self.assertEqual(row['child_ids'],['child-1'])
         result=self.store.act(dict(id=row['id'],action='accept'))
@@ -380,7 +435,7 @@ class AgendaTest(unittest.TestCase):
             before='\n'.join(c.iterdump())
             result=agenda.metadata(app,c,'child-1','虚构要求','',refs)
             self.assertEqual(result['publications'],[dict(ref='message:synthetic-class:'+str(n),source_name='虚构班级',
-                                                        sender='同名发言人' if n<3 else '') for n in (1,2,3)])
+                                                        sender='同名发言人' if n<3 else '',time=agenda.sent_at(stamp)) for n in (1,2,3)])
             self.assertEqual(before,'\n'.join(c.iterdump()))
         config=json.loads((app.DATA/'agent.json').read_text());config['sources'][0]['child_id']='child-2'
         (app.DATA/'agent.json').write_text(json.dumps(config))

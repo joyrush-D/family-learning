@@ -781,7 +781,9 @@ def metadata(app,c,child_id,title,due,refs=(),focus=None,purpose=None,*,publicat
             messages.append(dict(msg,ref=ref,publisher=family_agent._publisher(parts[0],msg)))
             if ref==publication_ref:original_time=sent_at(msg.get('time',''))
             if not any(p['ref']==ref for p in publications):
-                publications.append(dict(ref=ref,source_name=source['name'],sender=msg.get('sender','')))
+                # Each source keeps its own read message's sending time (an unknown one stays ''): never the item's
+                # published_at, the save day, the collection time or another source's time.
+                publications.append(dict(ref=ref,source_name=source['name'],sender=msg.get('sender',''),time=sent_at(msg.get('time',''))))
         except family_agent.AgentError:continue
     # A reminder verified as this same affair (its receipt's unchanged originals) adds provenance only: its words never re-date
     # the original requirement, which keeps its own completion and handback days; corrections and cancels are other changes.
@@ -2724,8 +2726,10 @@ def day_role(agenda, day):
 
 
 def publications(agenda):
-    """Who published it, as saved on the item (source name, sender, message ref); nothing is re-read or shortened by guess."""
-    return [dict(ref=str(p.get('ref') or ''), source_name=str(p.get('source_name') or ''), sender=str(p.get('sender') or ''))
+    """Who published it and when that own message was sent, as read for the item (source name, sender, message ref, time;
+    an unknown time stays ''); nothing is re-read, borrowed from the item's published_at or shortened by guess."""
+    return [dict(ref=str(p.get('ref') or ''), source_name=str(p.get('source_name') or ''), sender=str(p.get('sender') or ''),
+                 time=str(p.get('time') or ''))
             for p in (agenda or {}).get('publications') or [] if isinstance(p, dict)]
 
 
@@ -2818,7 +2822,8 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
             for n in version.get('notices') or []:
                 for p in n.get('publications') or []:
                     if p.get('ref') and all(p['ref'] != q.get('ref') for q in pubs):
-                        pubs = pubs + [dict(p, pending=True, role='pending_reminder', label='待核提醒（未采用）', time=n.get('published_at', ''))]
+                        # Its own message's sending time (publications), never the notice's or the item's published_at.
+                        pubs = pubs + [dict(p, pending=True, role='pending_reminder', label='待核提醒（未采用）', time=str(p.get('time') or ''))]
         # An oral item with no written action shows its saved manual record's own words, with their provenance; nothing guessed.
         if oral and not lines and str((task or {}).get('title') or '').strip(): lines = ['孩子口述、家长记录：' + task['title'].strip()]
         # The parent's own arrangement of this same item, as the family's, on its plan day; the school's words and dates

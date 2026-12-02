@@ -98,7 +98,7 @@ class NativeWorkspaceProjectionTests(unittest.TestCase):
             task = tasks.get(item['task_id'])
             if not task: continue
             pubs = task.get('agenda', {}).get('publications') or []
-            self.assertEqual(item['publications'], [dict(ref=p['ref'], source_name=p['source_name'], sender=p['sender']) for p in pubs])
+            self.assertEqual(item['publications'], [dict(ref=p['ref'], source_name=p['source_name'], sender=p['sender'], time=p['time']) for p in pubs])
             self.assertEqual(item['progress'], task.get('progress'))
         c = view['counts']
         self.assertEqual(c['open'], len(rows))
@@ -171,6 +171,38 @@ def whole_items():
     # The frozen whole-day truth the browser check reads (test_daily_list_actual_scope_ui.cjs ITEMS): anchor, words, subject, day.
     return [('晚照', (), '语文', None), ('练习册第12页', (), '数学', None), ('跟读', (), '英语', None), ('英语课听写', (), '英语', None),
             ('单词听写本', (), '英语', None), ('出游回执', (), '', None), ('订正课堂练习第5、6题', (), '数学', None)]
+
+
+class NativeSourceTimeProbe(unittest.TestCase):
+    """Static probe of the shipped Swift sources: both ordinary source rows actually used (Inspector.sources in the
+    calendar side panel, DayDetail.sourceWords in the day detail) list each Publication's own time through one reading;
+    a missing time is stated unknown and never borrowed from the item's published_at."""
+
+    def test_ordinary_and_pending_source_rows_read_their_own_publication_time(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent / 'packaging' / 'macos' / 'Sources'
+        api = (root / 'WorkspaceAPI.swift').read_text(encoding='utf-8')
+        work = (root / 'Workspace.swift').read_text(encoding='utf-8')
+        struct = api[api.index('struct Publication: Decodable'):]
+        struct = struct[:struct.index('\n}\n')]
+        self.assertIn('let pending: Bool?; let label: String?; let time: String?', struct)
+        self.assertIn('var sentWords: String', struct)
+        self.assertIn('(time ?? "")', struct)
+        self.assertIn('"发送时间待核对"', struct)
+        self.assertNotIn('published', struct)
+        # Both views are the ones really shown (Inspector in calendar mode, DayDetail in the day popover/page).
+        self.assertIn('Inspector(store: store, page: page)', work)
+        self.assertIn('DayDetail(store: store, item: item, page:', work)
+        inspector = work[work.index('func sources(_ item: DayItem) -> some View'):]
+        inspector = inspector[:inspector.index('.probe("detail-sources"')]
+        self.assertIn(': [p.source_name, p.sender, p.sentWords]', inspector)
+        self.assertIn('[p.label ?? "待核提醒（未采用）", p.sender, p.sentWords]', inspector)
+        detail = work[work.index('private func sourceWords(_ publication: Publication) -> String'):]
+        detail = detail[:detail.index('\n    }\n')]
+        self.assertEqual(detail.count('parts.append(publication.sentWords)'), 2)
+        for body in (inspector, detail):
+            self.assertNotIn('published_at', body)
+            self.assertNotIn('item.published', body)
 
 
 if __name__ == '__main__':
