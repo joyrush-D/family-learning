@@ -1495,11 +1495,12 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         flipped = family_agent._school_polarity_flipped
         for said, facts in (('要抄题', '不用抄题'), ('抄题', '不用抄题'), ('要录音', '不用录音'), ('不用上传', '拍照上传'),
                             ('不需要再打印', '打印出来'), ('打印出来', '无需打印'), ('请家长签字', '不用家长签字'),
-                            ('别忘了交', '明天交'), ('不另加题要抄题', '不用抄题'), ('抄写生字', '抄写生字，不用抄题')):
+                            ('暂不要求家长签字', '家长签字'), ('不另加题要抄题', '不用抄题'), ('抄写生字', '抄写生字，不用抄题'),
+                            ('别忘了交', '不用交')):
             with self.subTest(said=said, facts=facts): self.assertTrue(flipped(said, facts))
         for said, facts in (('不用抄题', '不用抄题，直接写得数'), ('明天交', '明天交'), ('家长不用签字', '不用家长签字'),
                             ('今晚做完', '不用抄题'), ('不用背诵', '朗读两遍'), ('回执参加、不参加都交', '回执周五交班主任'),
-                            ('不会的题抄三遍', '不会的题抄三遍')):
+                            ('不会的题抄三遍', '不会的题抄三遍'), ('别忘了交', '明天交'), ('周五别忘交签好字的回执', '周五交回执，家长签字')):
             with self.subTest(said=said, facts=facts): self.assertFalse(flipped(said, facts))
         facts = self.CURRENT[0] + '\n' + self.CURRENT[1] + '\n' + self.Q1
         self.assertTrue(family_agent._school_restated_reason(family_agent._school_relation_body(self.NEW)[0], facts, self.CURRENT[0]))
