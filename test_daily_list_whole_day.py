@@ -1305,6 +1305,128 @@ class Phase8WholeDayStoreTests(_p8_unittest.TestCase):
         self.assertNotIn(ids['closed'], [u.get('task_id') for u in view.get('upcoming', [])])
 
 
+class ReminderRelationProofTests(_p8_unittest.TestCase):
+    """M4 relation packet, fictional only: QQ 15:50 and 17:40 adopted on one task, then a WeChat (or same QQ) 17:15 reminder
+    whose only words beyond the task's are relation (再提醒一下、不另加题). Real Store save -> snapshot/day_view -> normal
+    run_once: one task, its requirements, days and state unchanged, the reminder its own-source history; zero model calls,
+    no cursor or retry reset. Every real change still waits for the parent; source identity is never broadened."""
+    Q1 = '数学《计算小卡》第4页第1—6题，今晚做完。不用抄题，直接写得数，明天交。'
+    WX = '数学《计算小卡》第4页1—6题再提醒一下，今晚做完，明天交，不另加题。'
+    Q2 = '计算小卡还是第4页1—6题，不用抄题。做过的就不用再做一遍。'
+    CURRENT = ('数学：完成《计算小卡》第4页第1—6题', '今晚完成数学《计算小卡》第4页第1—6题。\n不用抄题，直接写得数。\n明天交。')
+    QQ = dict(id='synthetic-qq', platform='qq', child_id='child-1', name='虚构QQ群', cursor='10', enabled=True)
+    WXS = dict(id='synthetic-wx', platform='wechat', child_id='child-1', name='虚构微信群', cursor='10', enabled=True)
+    _store = Phase8WholeDayStoreTests._store
+    _save = Phase8WholeDayStoreTests._save
+    _state = staticmethod(Phase8WholeDayStoreTests._state)
+    _raw_rows = Phase8WholeDayStoreTests._raw_rows
+    _app_store = Phase8WholeDayStoreTests._app_store
+
+    def _put(self, f, source, key, time, text, sender_id, sender='虚构数学老师'):
+        f.p8_captures = getattr(f, 'p8_captures', 0) + 1
+        cursors, latest = f.__dict__.setdefault('relation_cursors', {}), f.__dict__.setdefault('relation_latest', {})
+        latest[source['id']] = max(latest.get(source['id'], ''), time)
+        f.store.ingest(dict(source_id=source['id'], expected_cursor=cursors.get(source['id'], source['cursor']), cursor=key,
+                            checked_at=(f.now + _p8_dt.timedelta(seconds=f.p8_captures)).isoformat(), last_message_time=latest[source['id']],
+                            error='', messages=[dict(id=key, time=time, kind='text', sender=sender, sender_id=sender_id, unread=False,
+                                                     message_order='1', text=text)]))
+        cursors[source['id']] = key
+        return 'message:' + source['id'] + ':' + key
+
+    def _late(self, *, text=None, cross=True, sender='虚构数学老师', change='same'):
+        f = self._store('2026-11-04T18:30:00+08:00')
+        (f.data / 'agent.json').write_text(json.dumps({'enabled': True, 'sources': [self.QQ, self.WXS]}))
+        first = self._put(f, self.QQ, 'r-q1', '2026-11-04T15:50:00+08:00', self.Q1, 'synthetic-math-qq')
+        later = self._put(f, self.QQ, 'r-q2', '2026-11-04T17:40:00+08:00', self.Q2, 'synthetic-math-qq')
+        item = self._save(f, 'relation-current', *self.CURRENT, '2026-11-05', [(first, self.Q1), (later, self.Q2)], quote=self.Q1)
+        task_id = f.store.act(dict(id=item, action='accept'))['task_id']
+        with f.app.connect() as c: before = [t for t in f.app.tasks(c) if t['id'] == task_id][0]
+        said = text or self.WX
+        source, sender_id = (self.WXS, 'synthetic-math-wx') if cross else (self.QQ, 'synthetic-math-qq')
+        late = self._put(f, source, 'r-w1', '2026-11-04T17:15:00+08:00', said, sender_id, sender)
+        pending = self._save(f, 'relation-late', '数学：完成《计算小卡》第4页1—6题', said, '2026-11-05', [(late, said)], change=change,
+                             target=task_id, state='review', reason='虚构：模型认为是同一事项的再次提醒。', quote=said)
+        return dict(f=f, task_id=task_id, before=before, late=late, pending=pending, said=said, source=source)
+
+    def _read(self, r):
+        import family_agenda
+        f = r['f']; snapshot = family_agenda.snapshot(f.app, '2026-11-04', '2026-11-05')
+        with f.app.connect() as c: tasks = f.app.tasks(c); profile = f.app.profiles(c)[0]
+        row = next(x for x in snapshot['inbox'] if x.get('kind') == 'task' and x.get('task_id') == r['task_id'])
+        view = family_agenda.day_view(snapshot['inbox'], tasks, [], profile, '2026-11-04', '2026-11-04', 'wrong')
+        return dict(snapshot=snapshot, row=row, after=[t for t in tasks if t['id'] == r['task_id']][0],
+                    shown=[x for g in view['groups'] for x in g['items'] if x.get('task_id') == r['task_id']])
+
+    def _is_history(self, r):
+        seen = self._read(r); row = seen['row']
+        self.assertEqual(self._state(r['before']), self._state(seen['after']))
+        self.assertNotIn('version', row)
+        self.assertEqual(row['title'], self.CURRENT[0])
+        for words in ('第4页第1—6题', '不用抄题', '直接写得数', '今晚', '明天交'): self.assertIn(words, row['title'] + '\n' + row['body'])
+        own = [p for p in row['agenda']['publications'] if p['ref'] == r['late']]
+        self.assertEqual(len(own), 1)
+        self.assertEqual(own[0].get('source_name'), r['source']['name'])
+        self.assertNotIn(r['pending'], [x['id'] for x in seen['snapshot']['inbox']])
+        self.assertEqual(len(seen['shown']), 1)
+        self.assertNotIn('version', seen['shown'][0])
+        snap = self._app_store(r['f']).snapshot()
+        item = next(x for x in snap['items'] if x['id'] == r['pending'])
+        self.assertEqual((item['state'], item['historical']['task_id'], snap['pending_count']), ('pending', r['task_id'], 0))
+
+    def test_late_relation_only_reminder_is_history_through_store_and_normal_tick(self):
+        import family_agent
+        for cross, change in ((True, 'same'), (False, 'same'), (True, 'update')):
+            with self.subTest(cross=cross, change=change):
+                r = self._late(cross=cross, change=change); f = r['f']
+                self._is_history(r)
+                rows = self._raw_rows(f)
+                with f.store._db() as c:
+                    stored = json.loads(c.execute('SELECT payload FROM agent_messages WHERE source_id=? AND id=?', (r['source']['id'], 'r-w1')).fetchone()[0])
+                self.assertEqual((stored['text'], stored['time'], stored['sender']), (r['said'], '2026-11-04T17:15:00+08:00', '虚构数学老师'))
+                # The saved pending card continues in the ordinary background tick, twice: nothing asked of the model, no row
+                # rewritten (state, plan, evidence, attempts and cursors as saved), and a reopened Store reads the same history.
+                with _p8_patch.object(family_agent.family_llm, '_chat_json', side_effect=AssertionError('no model call')) as model:
+                    for minutes in (7, 14):
+                        result = family_agent.run_once(f.app, f.now + _p8_dt.timedelta(minutes=minutes))
+                        self.assertEqual((result.get('failed', 0), result.get('created', 0)), (0, 0), result)
+                model.assert_not_called()
+                self.assertEqual(rows, self._raw_rows(f))
+                self._is_history(r)
+
+    def test_every_real_change_or_unproven_identity_still_waits_for_the_parent(self):
+        for name, kwargs in (
+                ('new count', dict(text='数学《计算小卡》第4页1—8题再提醒一下，今晚做完，明天交，不另加题。')),
+                ('relation words joined to a new action', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，明天交，不另加题但要订正。')),
+                ('extra round', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，明天交，不另加题，再做一轮。')),
+                ('handback moved', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，后天交，不另加题。')),
+                ('new signer', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，请家长签字，明天交，不另加题。')),
+                ('new standard', dict(text='数学《计算小卡》第4页1—6题再提醒一下，今晚做完，用红笔写出算式，明天交，不另加题。')),
+                ('real cancellation', dict(text='数学《计算小卡》第4页1—6题今晚不用做了。')),
+                ('denied unit the reminder does not restate', dict(text='数学《计算小卡》再提醒一下，今晚做完，明天交，不另加题。')),
+                ('another publisher name on the other channel', dict(sender='虚构英语老师'))):
+            with self.subTest(name):
+                r = self._late(**kwargs); seen = self._read(r)
+                self.assertEqual(self._state(r['before']), self._state(seen['after']))
+                self.assertIn('version', seen['row'])
+                self.assertEqual(seen['row']['version']['state'], 'review')
+                self.assertEqual(seen['row']['title'], self.CURRENT[0])
+                snap = self._app_store(r['f']).snapshot()
+                self.assertNotIn('historical', next(x for x in snap['items'] if x['id'] == r['pending']))
+
+    def test_the_relation_unit_reads_only_a_restated_denied_count_unit(self):
+        import family_agent, family_agenda
+        self.assertEqual(family_agent._school_relation_clause('不另加题'), (True, '题'))
+        self.assertEqual(family_agent._school_relation_clause('不另加两题'), (False, ''))
+        self.assertEqual(family_agent._school_relation_clause('不另加题但要订正'), (False, ''))
+        body, kept = family_agent._school_relation_body(self.WX)
+        self.assertEqual(kept, ['不另加题']); self.assertNotIn('不另加题', body); self.assertIn('再提醒一下', body)
+        self.assertIn('不另加题', family_agent._school_relation_body('数学《计算小卡》再提醒一下，今晚做完，不另加题。')[0])
+        basis = self.Q1 + '\n' + self.Q2
+        self.assertTrue(family_agenda._restatement_covered(self.WX, basis))
+        self.assertFalse(family_agenda._restatement_covered(self.WX.replace('1—6题', '1—8题'), basis))
+        self.assertFalse(family_agenda._restatement_covered(self.WX.replace('不另加题', '不另加题但要订正'), basis))
+
+
 if __name__ == '__main__':
     import sys
     if sys.argv[1:2] == ['--serve-actual']:
