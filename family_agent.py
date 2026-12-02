@@ -3432,9 +3432,22 @@ def _school_polarity_parts(text):
 def _school_polarity_flipped(said, facts):
     """Whether one side's excused content is stated in the other side's required part: an excused step now required, or a
     required one now excused, whatever its action word. One reading for a saved task's same reminder, a pending item's
-    reminder and an adopted affair's older or same notice; unrelated contents prove nothing either way."""
-    s_req,_,s_ex=_school_polarity_parts(said);f_req,_,f_ex=_school_polarity_parts(facts)
-    return any(x in p for x in f_ex for p in s_req) or any(x in p for x in s_ex for p in f_req)
+    reminder and an adopted affair's older or same notice; unrelated contents prove nothing either way.
+
+    Who does the step is part of it (PRD 3.2 requirement units): an excused content whose part names its doers before the
+    modal (孩子不用参加) is reversed only by a required part whose doers before that content include one of them or are unwritten
+    (请孩子参加、请准时参加); a required part naming only other doers (请一位家长参加) is another person's step, no reversal."""
+    def actors(lead):return {_SCHOOL_UNIT_ACTORS[m.lastindex-1][0] for m in _SCHOOL_UNIT_ACTOR.finditer(lead)}
+    def excused(text):
+        out=[]
+        for p in _school_polarity_parts(text)[1]:
+            m=re.search(r'(?:'+_SCHOOL_EXEMPT+r')(?:再|另外|另行|另|又|都|也|就|还)*(?:把|将)?(.*)$',p)
+            content=re.sub(r'(?:了|啦|吧|呢)+$','',m[1]) if m else ''
+            if content:out.append((content,actors(p[:m.start()])))
+        return out
+    def reversed_in(spared,required):
+        return any(x in p and not (who and actors(p[:p.index(x)]) and not who&actors(p[:p.index(x)])) for x,who in spared for p in required)
+    return reversed_in(excused(facts),_school_polarity_parts(said)[0]) or reversed_in(excused(said),_school_polarity_parts(facts)[0])
 
 
 # A relation unit says something about the message, never about the work: a speech act on the message itself (再发一遍、转一下、
