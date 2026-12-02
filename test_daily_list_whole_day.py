@@ -1498,7 +1498,8 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
                             ('别忘了交', '明天交'), ('不另加题要抄题', '不用抄题'), ('抄写生字', '抄写生字，不用抄题')):
             with self.subTest(said=said, facts=facts): self.assertTrue(flipped(said, facts))
         for said, facts in (('不用抄题', '不用抄题，直接写得数'), ('明天交', '明天交'), ('家长不用签字', '不用家长签字'),
-                            ('今晚做完', '不用抄题'), ('不用背诵', '朗读两遍')):
+                            ('今晚做完', '不用抄题'), ('不用背诵', '朗读两遍'), ('回执参加、不参加都交', '回执周五交班主任'),
+                            ('不会的题抄三遍', '不会的题抄三遍')):
             with self.subTest(said=said, facts=facts): self.assertFalse(flipped(said, facts))
         facts = self.CURRENT[0] + '\n' + self.CURRENT[1] + '\n' + self.Q1
         self.assertTrue(family_agent._school_restated_reason(family_agent._school_relation_body(self.NEW)[0], facts, self.CURRENT[0]))
