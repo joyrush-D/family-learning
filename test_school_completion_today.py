@@ -1513,10 +1513,11 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
     ROPE = '明天美术课带两片落叶，体育课带一根跳绳。'
     ROPE_CANCEL = '刚才美术课带两片落叶那一项取消。'
 
-    def first_batch(self, original, cancel, proposal, publisher='teacher-art', during=None):
+    def first_batch(self, original, cancel, proposal, publisher='teacher-art', during=None, records=0):
         notices = [(publisher, '16:15', original), ('teacher-math', '16:30', '数学今晚完成练习册第3页第1、2题。'), (publisher, '17:20', cancel)]
         result, payload = self.leaf_run(notices, [dict(proposal, title_quote=original, evidence=[1, 3]), dict(self.MATH, evidence=[2])], during=during)
-        self.assertEqual((result['failed'], result['processed']), (0, 3), result)
+        # Each family record saved during the run is read once on its own (family_agent_plan), besides the three messages.
+        self.assertEqual((result['failed'], result['processed']), (0, 3 + records), result)
         rows, tasks = self.school_rows()
         self.assertEqual([(t['title'], t['due']) for t in tasks if '练习册' in t['title']], [('数学：练习册第3页第1、2题', '2026-10-21')], 'the independent homework stays')
         own = [r for r in rows if '练习册' not in r['title'] and not str(r['id']).startswith('race-')]
@@ -1620,7 +1621,7 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
                         made.append(obj);self.app.save_record(dict(obj))
                     return result
                 with mock.patch.object(agent, '_select', side_effect=after_select):
-                    row, plan, evidence, rows, tasks = self.first_batch(self.LEAF, self.LEAF_CANCEL, self.leaf_proposal((1, 3)))
+                    row, plan, evidence, rows, tasks = self.first_batch(self.LEAF, self.LEAF_CANCEL, self.leaf_proposal((1, 3)), records=1)
                 self.assertEqual(len(made), 1, 'the record was saved after the batch was read')
                 with self.store._db() as c:
                     records = [dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')]
