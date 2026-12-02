@@ -1293,7 +1293,9 @@ def _compound_drops(shown):
 # Display only: wording that names the same step on one card (完成后 ≈ 做完, 夹里 ≈ 夹, a leading 请, a closing 后 that only
 # orders it) and the more specific wording another line already carries (明早 within 明天, 数学老师 within 老师).
 _SAME_STEP=((re.compile(r'完成后'),'做完'),(re.compile(r'(夹|袋|盒)里'),r'\1'),(re.compile(r'^请'),''),(re.compile(r'后$'),''),
-            (re.compile(r'(?:语文|数学|英语|科学)老师'),'老师'),(re.compile(r'明早'),'明天'))
+            (re.compile(r'(?:语文|数学|英语|科学)老师'),'老师'),(re.compile(r'明早'),'明天'),(re.compile(r'放(?:进|入|到)'),'放'),
+            # 卡片下方需家长签名 is 请家长在卡片下方签名: the same signer at the same place; another signer or place stays apart.
+            (re.compile(r'^(.*[^需请要由])(?:需要|需|要|请|由)家长签(名|字)$'),r'家长在\1签\2'))
 _SPECIFIC=re.compile(r'明早|(?:语文|数学|英语|科学)老师')
 _DISPLAY_NEG=re.compile(r'不|没|无|免|别|勿|未|禁')
 _DISPLAY_CLAUSE=re.compile(r'[，,；;。！!？?]')
@@ -1306,15 +1308,35 @@ def _step_key(clause):
     return _plain(clause)
 
 
+def _step(clause):
+    """A clause as (step, qualifiers). The completion condition it opens with (完成后/做完) and its specific words (明早,
+    语文老师) qualify that same step: more qualifiers state the step more specifically, never another step."""
+    text=_SAME_STEP[0][0].sub(_SAME_STEP[0][1],clause.strip())
+    quals={m.group() for m in _SPECIFIC.finditer(text)};done=re.match(r'做完后?',text)
+    if done and _plain(text[done.end():]):quals.add('做完');text=text[done.end():]
+    return _step_key(text),frozenset(quals)
+
+
+def _clause_texts(line):
+    return [c for c in _DISPLAY_CLAUSE.split(line) if _plain(c)]
+
+
+def _with_clause(line,n,text):
+    """line with its n-th clause (as _clause_texts counts) worded as text; every other word and mark stays."""
+    span=[m for m in re.finditer(r'[^，,；;。！!？?]+',line) if _plain(m.group())][n];seg=span.group()
+    start=span.start()+len(seg)-len(seg.lstrip());end=span.start()+len(seg.rstrip())
+    return line[:start]+text.strip()+line[end:]
+
+
 def _restated_in(short,long):
     """Display only: each clause of short is the same step as one clause of long, in the same or a more specific wording;
-    never across a negation, a number long lacks, or a more specific time or teacher only short names."""
+    never across a negation, a number long lacks, or a time, teacher or completion condition (_step) that short's own
+    clause names and long's clause of the same step lacks."""
     if _DISPLAY_NEG.search(short) or _DISPLAY_NEG.search(long):return False
-    if any(m.group() not in long for m in _SPECIFIC.finditer(short)):return False
     if set(re.findall(r'\d+',short))-set(re.findall(r'\d+',long)):return False
-    keys={_step_key(c) for c in _DISPLAY_CLAUSE.split(long)}-{''}
-    own=[k for k in (_step_key(c) for c in _DISPLAY_CLAUSE.split(short)) if k]
-    return bool(own) and all(len(k)>=2 and k in keys for k in own)
+    steps=[_step(c) for c in _DISPLAY_CLAUSE.split(long)]
+    own=[s for s in (_step(c) for c in _DISPLAY_CLAUSE.split(short)) if s[0]]
+    return bool(own) and all(len(k)>=2 and any(k==key and q<=quals for key,quals in steps) for k,q in own)
 
 
 def _specific_repeats(lines,heading,complete_on=''):
@@ -1322,12 +1344,28 @@ def _specific_repeats(lines,heading,complete_on=''):
     more specific wording goes (做完放进英语夹里，明天带来 within 完成后放进英语夹，明早带来; 请家长签字 and 周五交给老师 within
     家长签字后，周五交给数学老师) only when that other line adds no step the card does not already state (带跳绳 stays beside
     带跳绳，穿运动鞋); of two equal ones the first stays. A bare completion of the title's own object (完成今天英语
-    《每日练习》) goes only when the item's completion day is a known date fact; otherwise its date words stay."""
-    drops=set();keys=[{_step_key(c) for c in _DISPLAY_CLAUSE.split(line)}-{''} for line in lines]
+    《每日练习》) goes only when the item's completion day is a known date fact; otherwise its date words stay.
+
+    A line whose every step other such lines state, at least one of them more specifically, goes first (明早交给语文老师，
+    卡片下方需家长签名 beside 完成后请家长在卡片下方签名 and 明早交给语文老师). A line that only words one step of exactly one
+    other line more specifically (明早带来 after 做完放进英语夹里，明天带来) reads once, in that line's own place for the step
+    (做完放进英语夹里，明早带来). A negation, another number, time (明晚), teacher, signer or place is never the same step."""
+    steps=[[_step(c) for c in _clause_texts(line)] for line in lines]
+    drops=set();keys=[{k for k,_ in own}-{''} for own in steps]
     # Whether every step of line j is stated by some other line (k != j, dropped or not): read once for the card. A step two or
     # more lines hold is held by another line, so this is exactly the per-pair union of the other lines, never rebuilt per pair.
     held=collections.Counter(k for own in keys for k in own);told=[all(held[k]>=2 for k in own) for own in keys]
+    free=[not _DISPLAY_NEG.search(line) for line in lines]
+
+    def stated(i,k,q,more=False):  # another kept line, itself all restatement, states this step at least as specifically
+        return any(j!=i and j not in drops and told[j] and free[j] and any(k==key and q<=qs and (not more or q<qs)
+                   for key,qs in steps[j]) for j in range(len(lines)))
+    for i in reversed(range(len(lines))):
+        own=[(k,q) for k,q in steps[i] if k]
+        if (free[i] and own and len(lines)-len(drops)>1 and all(len(k)>=2 and stated(i,k,q) for k,q in own)
+                and any(stated(i,k,q,True) for k,q in own)):drops.add(i)
     for i,line in enumerate(lines):
+        if i in drops:continue
         done=_GENERIC_DONE.fullmatch(line.strip())
         if (done and done.group(3) in heading and re.search(r'完成|做完',heading) and (not done.group(2) or done.group(2) in heading)
                 and (not re.search(r'今天|今晚',line) or exact_day(complete_on)) and len(lines)-len(drops)>1):
@@ -1336,6 +1374,19 @@ def _specific_repeats(lines,heading,complete_on=''):
             if (j!=i and j not in drops and _restated_in(line,other) and (not _restated_in(other,line) or j<i)
                     and told[j]):
                 drops.add(i);break
+    lines=list(lines)
+    for j in range(len(lines)):
+        if j in drops or not told[j] or not free[j]:continue
+        moves=[]
+        for n,(k,q) in enumerate(steps[j]):
+            if not k or stated(j,k,q):continue
+            at=[(i,m) for i in range(len(lines)) if i!=j and i not in drops and free[i]
+                for m,(key,qs) in enumerate(steps[i]) if key==k and qs<q]
+            if len(k)<2 or len(at)!=1:moves=[];break
+            moves.append((at[0],n))
+        if not moves:continue
+        for (i,m),n in moves:lines[i]=_with_clause(lines[i],m,_clause_texts(lines[j])[n]);steps[i][m]=steps[j][n]
+        drops.add(j)
     return [line for i,line in enumerate(lines) if i not in drops]
 
 
@@ -2724,7 +2775,10 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
         a = x.get('agenda') or {}; school = x.get('kind') == 'school' or bool((task or {}).get('school_origin'))
         oral = bool(task) and task.get('source') in family_study.CAPTURE_SOURCES
         lines = (task.get('action_lines') or [l.strip() for l in str(task.get('action') or '').splitlines() if l.strip()]) if task else \
-            [l.strip() for l in str(x.get('body') or '').splitlines() if l.strip()][:12] if x.get('kind') == 'school' else []
+            action_lines(x.get('title', ''), '\n'.join([l.strip() for l in str(x.get('body') or '').splitlines() if l.strip()][:12]), None,
+                         a.get('complete_on', '')) if x.get('kind') == 'school' else []
+        # A pending school notice reads the same saved lines through the same card reading as an adopted task (action_lines):
+        # display only; its body, review state and unknown scope are never rewritten or marked read.
         saved = sorted(feedback.get(x.get('task_id') or '', []), key=lambda r: (r.get('created') or '', r['id']))
         notes = [dict(wrong_row(r), task_id=x['task_id']) for r in wrong if x.get('task_id') and r.get('linked_task_id') == x['task_id']]
         pubs = publications(a)

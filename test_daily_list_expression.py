@@ -838,3 +838,33 @@ if __name__ == '__main__':
     unittest.main()
 
     unittest.main()
+
+
+class SharedLinesDedupTests(unittest.TestCase):
+    """Packet (fictional): ready English and pending unread Chinese cards read each requirement once; distinct stays."""
+    A_T = '英语：完成《每日练习》'
+    A_SAVED = '看图选词第1—3题\n标星单词 under、near 各抄写一遍。\n不需要录音。\n做完放进英语夹里，明天带来。\n明早带来。\n不用在群里发照片。'
+    B_T = '语文：完成《识字小卡》练习并家长签名'
+    B_BODY = ('完成附件《识字小卡》上的练习。\n完成后请家长在卡片下方签名。\n明早交给语文老师。\n'
+              '附件具体题目、页题范围、数量和题内完成标准尚未取得。\n提交要求：明早交给语文老师，卡片下方需家长签名')
+
+    def test_english_ready_refines_tomorrow_in_place_and_keeps_folder(self):
+        self.assertEqual(family_agenda.action_lines(self.A_T, self.A_SAVED, None, DAY),
+                         ['看图选词第1—3题', '标星单词 under、near 各抄写一遍。', '不需要录音。', '做完放进英语夹里，明早带来。', '不用在群里发照片。'])
+
+    def test_pending_chinese_reads_once_with_unknown_scope_and_unchanged_item(self):
+        item = {'id': 'item-pending-b', 'kind': 'school', 'title': self.B_T, 'body': self.B_BODY, 'child_ids': [CHILD['id']],
+                'agenda': {'complete_on': DAY, 'due_on': '2026-11-05', 'due_kind': 'handback', 'category': 'homework'},
+                'closed': False, 'status': '待核'}
+        before = copy.deepcopy(item)
+        views = [family_agenda.day_view([item], [], [], CHILD, DAY, DAY, 'wrong') for _ in range(2)]
+        rows = [[r for g in v['groups'] for r in g['items'] if r['id'] == item['id']][0] for v in views]
+        self.assertEqual(rows[0]['lines'], ['完成附件《识字小卡》上的练习。', '完成后请家长在卡片下方签名。', '明早交给语文老师。',
+                                            '附件具体题目、页题范围、数量和题内完成标准尚未取得。'])
+        self.assertEqual(rows[0]['lines'], rows[1]['lines']); self.assertTrue(rows[0]['pending_review']); self.assertEqual(item, before)
+
+    def test_distinct_time_recipient_signer_place_and_ambiguity_stay(self):
+        for action, kept in (('做完放进英语夹里，明天带来。\n明晚带来。', 2), ('明早交给语文老师。\n明早交给数学老师。', 2),
+                             ('完成后请家长在卡片下方签名。\n卡片下方需老师签名。', 2), ('完成后请家长在卡片下方签名。\n卡片背面需家长签名。', 2),
+                             ('读课文，明天带来。\n做完放进英语夹里，明天带来。\n明早带来。', 3), ('抄写一遍。\n抄写两遍。', 2)):
+            self.assertEqual(len(family_agenda.action_lines('英语：A', action)), kept, action)
