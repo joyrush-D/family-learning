@@ -783,7 +783,7 @@ def metadata(app,c,child_id,title,due,refs=(),focus=None,purpose=None,*,publicat
             if not any(p['ref']==ref for p in publications):
                 # Each source keeps its own read message's sending time (an unknown one stays ''): never the item's
                 # published_at, the save day, the collection time or another source's time.
-                publications.append(dict(ref=ref,source_name=source['name'],sender=msg.get('sender',''),time=sent_at(msg.get('time',''))))
+                publications.append(dict(ref=ref,source_name=source['name'],sender=msg.get('sender',''),time=exact_day(str(msg.get('time') or '').strip()) or sent_at(msg.get('time',''))))
         except family_agent.AgentError:continue
     # A reminder verified as this same affair (its receipt's unchanged originals) adds provenance only: its words never re-date
     # the original requirement, which keeps its own completion and handback days; corrections and cancels are other changes.
