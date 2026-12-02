@@ -3225,7 +3225,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # An accepted POST may write. Clear when it is accepted and again when it ends, so a concurrent poll can neither
         # serve the pre-write projection nor leave a pre-write result behind when this one finishes. A POST refused by
-        # authorization, bridge authorization or CSRF never reaches a write, so it leaves the cache and its warmer alone.
+        # authorization, bridge authorization, CSRF or the child router's own checks never reaches a write, so it leaves the
+        # cache and its warmer alone.
         self._post_accepted=False
         try:
             return self._do_POST()
@@ -3240,11 +3241,9 @@ class Handler(BaseHTTPRequestHandler):
     def _do_POST(self):
         if not self.authorize_request(): return
         path=urlparse(self.path).path
-        # The child router checks its own session and CSRF; anything it handles may write.
-        if path=='/child' or path.startswith('/child/'): self.accept_post()
-        if family_child.dispatch_post(SimpleNamespace(**globals()),self,path):
-            self.accept_post()
-            return
+        # The child router calls self.accept_post() itself, only after its own route, request, invitation or session and CSRF
+        # checks pass and right before its first write; a child POST it refuses never clears the cache.
+        if family_child.dispatch_post(SimpleNamespace(**globals()),self,path): return
         bridge=path.startswith('/api/print/bridge/')
         if bridge:
             if not self.bridge_authorized(): return self.reply(403,{'error':'打印桥接未授权'})
