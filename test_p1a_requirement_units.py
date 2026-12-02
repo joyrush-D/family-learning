@@ -110,7 +110,7 @@ class P1aRequirementUnitTests(unittest.TestCase):
         row = next(r for r in rows if any(p['ref'] == late for p in r['publications']))
         reads = {p['ref']: (p.get('read'), p.get('task_id')) for p in row['publications'] if not p.get('pending')}
         self.assertEqual(reads.pop(late), ('source', ''))
-        self.assertTrue(reads and all(v == ('task', None) for v in reads.values()), reads)
+        self.assertTrue(reads and all(v == (None, None) for v in reads.values()), reads)  # own scope: the existing unmarked default
         # The shipped SourceSheet.task, verbatim: a pending reminder reads raw, else publication.task_id ?? item.task_id.
         swift = (Path(__file__).resolve().parent / 'packaging/macos/Sources/Workspace.swift').read_text(encoding='utf-8')
         self.assertIn('var task: String { publication.isPendingReminder ? "" : (publication.task_id ?? item.task_id) }', swift)
@@ -130,7 +130,7 @@ class P1aRequirementUnitTests(unittest.TestCase):
         self.assertEqual((stale.exception.status, stale.exception.code), (409, 'school_original_scope_stale'))
         with self.assertRaises(agent.AgentError): read(late, '', child='child-2')
         other = next(r for r in rows if r['task_id'] and r['task_id'] != row['task_id'])
-        mine = next(ref for ref, v in {p['ref']: p.get('read') for p in row['publications']}.items() if v == 'task')
+        mine = next(ref for ref, v in {p['ref']: p.get('read') for p in row['publications']}.items() if v is None)
         with self.assertRaises(agent.AgentError): read(mine, other['task_id'])
         with self.app.connect() as c: self.assertEqual(before, '\n'.join(c.iterdump()))
         # Reopened, the same item lists the same sources with the same reads.

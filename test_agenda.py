@@ -394,7 +394,7 @@ class AgendaTest(unittest.TestCase):
         self.assertFalse(any(x['id']==row['id'] for x in s['inbox']))
         self.assertEqual(len([x for x in s['inbox'] if x['task_id']==result['task_id']]),1)
         accepted=next(x for x in s['inbox'] if x['task_id']==result['task_id']);self.assertEqual(accepted['agenda']['published_on'],'2026-09-12')
-        self.assertEqual(accepted['agenda']['publications'],[dict(publication,read='task')])  # its own original: the item's scope
+        self.assertEqual(accepted['agenda']['publications'],[publication])
         with app.connect() as c:
             other=agenda.metadata(app,c,'child-2','英语作业','',['message:synthetic-class:1'])
         self.assertEqual(other['published_on'],'');self.assertEqual(other['due_on'],'')
