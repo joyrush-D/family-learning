@@ -98,6 +98,7 @@ _PROJ_STATS = {'hits': 0, 'misses': 0, 'stale': 0, 'refreshes': 0, 'refresh_ms_l
 _PROJ_REFRESHING = set()
 _PROJ_GENERATION = 0
 _PROJ_INFLIGHT = {}   # (key, serialize, generation) -> the one cold computation its concurrent readers share
+_PROJ_WARMING = False   # True while the one background warmer owns the rebuild after a clear
 
 
 class _ProjectionFlight:
@@ -126,20 +127,47 @@ def _db_signature():
 
 def _clear_projection_cache():
     """A write must be readable at once: drop the cached projections, so the next read rebuilds them.
-    Stale-while-revalidate still covers the idle case, where only the TTL expires and no write happened."""
-    global _PROJ_GENERATION
+    Stale-while-revalidate still covers the idle case, where only the TTL expires and no write happened.
+
+    At most one warmer runs at a time. A clear while it runs only moves the generation on: the running warmer sees that
+    before it stops and rebuilds the newest generation, so a burst of writes never starts one rebuild thread per clear."""
+    global _PROJ_GENERATION, _PROJ_WARMING
     with _PROJ_CACHE_LOCK:
         _PROJ_CACHE.clear()
         _PROJ_GENERATION += 1
-    # Rebuild off the request path, so the very next read (which a write usually triggers) hits again.
-    threading.Thread(target=_warm_state, daemon=True).start()
+        if _PROJ_WARMING:
+            return
+        _PROJ_WARMING = True
+    try:
+        # Rebuild off the request path, so the very next read (which a write usually triggers) hits again.
+        threading.Thread(target=_warm_state, name='projection-warmer', daemon=True).start()
+    except BaseException:
+        with _PROJ_CACHE_LOCK:
+            _PROJ_WARMING = False
+        raise
 
 
 def _warm_state():
+    """The one warmer: rebuild the newest generation, again whenever a clear arrived meanwhile, then stop. A failure is
+    logged and not retried until the next clear. A read never waits for this thread unless it joins the same generation."""
+    global _PROJ_WARMING
+    built, owner = None, True
     try:
-        _cached_projection('state', None, None, snapshot, serialize=True)
-    except Exception:
-        traceback.print_exc()
+        while True:
+            with _PROJ_CACHE_LOCK:
+                if built == _PROJ_GENERATION:   # checked under the clear's lock: no clear can slip past unseen
+                    _PROJ_WARMING = owner = False
+                    return
+                generation = _PROJ_GENERATION
+            try:
+                _cached_projection('state', None, None, snapshot, serialize=True)
+            except Exception:
+                traceback.print_exc()
+            built = generation
+    finally:
+        if owner:   # an unexpected exit still frees the role, so the next clear starts a new warmer
+            with _PROJ_CACHE_LOCK:
+                _PROJ_WARMING = False
 
 
 def _projection_stats():
@@ -3195,23 +3223,34 @@ class Handler(BaseHTTPRequestHandler):
         except (family_print.PrintError,family_reading.ReadingError,family_calendar.CalendarError,ProfileError,family_child.ChildError,family_agent.AgentError,family_study.StudyError,family_settings.SettingsError,family_teachers.TeacherError) as e: return self.reply(e.status,dict(error=str(e),code=e.code))
         except (OSError,sqlite3.Error,json.JSONDecodeError): return self.reply(500,{'error':'读取失败，记录未更改'})
     def do_POST(self):
-        # Every POST may write. Clear before and after so a concurrent poll can neither serve the pre-write projection nor
-        # leave a pre-write result behind when this one finishes.
-        _clear_projection_cache()
+        # An accepted POST may write. Clear when it is accepted and again when it ends, so a concurrent poll can neither
+        # serve the pre-write projection nor leave a pre-write result behind when this one finishes. A POST refused by
+        # authorization, bridge authorization or CSRF never reaches a write, so it leaves the cache and its warmer alone.
+        self._post_accepted=False
         try:
             return self._do_POST()
         finally:
+            if self._post_accepted: _clear_projection_cache()
+
+    def accept_post(self):
+        if not self._post_accepted:
+            self._post_accepted=True
             _clear_projection_cache()
 
     def _do_POST(self):
         if not self.authorize_request(): return
         path=urlparse(self.path).path
-        if family_child.dispatch_post(SimpleNamespace(**globals()),self,path): return
+        # The child router checks its own session and CSRF; anything it handles may write.
+        if path=='/child' or path.startswith('/child/'): self.accept_post()
+        if family_child.dispatch_post(SimpleNamespace(**globals()),self,path):
+            self.accept_post()
+            return
         bridge=path.startswith('/api/print/bridge/')
         if bridge:
             if not self.bridge_authorized(): return self.reply(403,{'error':'打印桥接未授权'})
         elif self.headers.get('X-Family-Token')!=TOKEN:
             return self.reply(403,{'error':'连接已更新，请重试当前操作。填写已保留。','code':'csrf_expired','token':TOKEN})
+        self.accept_post()
         try:
             n=int(self.headers.get('Content-Length','0'))
             if self.path=='/api/upload':
