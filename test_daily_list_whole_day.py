@@ -1400,7 +1400,11 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
                 card = {x[0]: x for x in ticks[1][0]}[r['pending']]
                 # The card stays as saved, or the ordinary fold binds it to this same task as provenance; never a second task.
                 self.assertTrue(card == {x[0]: x for x in rows[0]}[r['pending']] or (card[1], card[5]) == ('accepted', r['task_id']), card)
-                self.assertEqual([x for x in ticks[1][0] if x[0] != r['pending']], [x for x in rows[0] if x[0] != r['pending']])
+                # Every other card as saved; a fold may only add its school_folded provenance entry to the adopted card's plan.
+                def plain(x):
+                    plan = json.loads(x[2]); plan.pop('school_folded', None)
+                    return (x[0], x[1], plan, x[3], x[5])
+                self.assertEqual([plain(x) for x in ticks[1][0] if x[0] != r['pending']], [plain(x) for x in rows[0] if x[0] != r['pending']])
                 self._is_history(r)
 
     def test_every_real_change_or_unproven_identity_still_waits_for_the_parent(self):
