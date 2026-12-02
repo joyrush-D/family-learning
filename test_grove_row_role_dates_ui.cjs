@@ -16,7 +16,7 @@ vm.runInContext(cut(cal,'function groveTitleText(r){','// 卡片正文第一行�
  +cut(cal,'function groveRowFactWords(f,today){','function groveStatusHTML(r){')+cut(cal,'function groveRowHTML(r){',end)+end+'\n}',ctx);
 const row=r=>vm.runInContext('groveRowHTML',ctx)(Object.assign({id:'AGENT-x',title:'数学：完成《计算小卡》第4页1—6题',subject:'数学',category:'school',kind:'task'},r));
 const chips=html=>{
- const grab=re=>{const m=html.match(re);return m?[...m[1].matchAll(/data-fact="([^"]*)">([^<]*)</g)].map(x=>x[1]+':'+x[2]):[]};
+ const grab=re=>{const m=html.match(re);return m?[...m[1].matchAll(/data-fact="([^"]*)">([^<]*)/g)].map(x=>x[1]+':'+x[2]):[]};
  return {visible:grab(/<span class="grove-chips is-facts" data-row-dates>(.*?)<\/span><\/span>/),sr:grab(/<span class="grove-chips is-facts grove-sr">(.*?)<\/span><\/span>/)};
 };
 const complete={role:'complete',label:'完成',value:'2026-11-04',known:true};
