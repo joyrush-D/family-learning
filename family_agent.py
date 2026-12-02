@@ -3271,6 +3271,10 @@ def _school_relation_clause(clause):
     if any(form.fullmatch(c) for form in _SCHOOL_RELATION_FORMS):return True,''
     m=re.fullmatch(r'(?:不用|无需|无须|不必|不需要?|不要)重复([一-鿿]{1,6})',c)
     if m:return (not _school_counts(m[1]) and not _SCHOOL_DATE_MENTION.search(m[1])),m[1]
+    # 不另加题: a denied addition of the very count unit (题、页、遍) as X, read as 不用重复X: relation only while this reminder's
+    # own requirement words restate X (第4页1—6题); a count of its own (不另加两题) or anything joined (但要订正) stays a requirement.
+    m=re.fullmatch(r'不(?:另(?:外)?|额外|再)(?:加|增加|布置|留)('+_SCHOOL_COUNT_UNITS+')',c)
+    if m:return True,m[1]
     # 不必另外重做一轮、不用再单独做一遍、无需另外再读一遍: what is denied is another round of the obligation (an extra-round
     # marker and a round), never the work itself. A generic redo (做、重做、完成) is the whole affair's; a work verb (读) is relation
     # only while this reminder's own requirement words restate it (as 不用重复X). 不必读、原先朗读取消 deny the work: a change.

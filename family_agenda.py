@@ -2203,7 +2203,7 @@ _RESTATEMENT_ANSWERED={'发布者不同或未核实','不是原发布者之后�
 # roles, a signer, a restating or subject word. Whatever is left of each clause must stand in the adopted originals.
 _RESTATE_COUNT=r'第?[\d一二三四五六七八九十两]+(?:[—\-－~～至到]第?[\d一二三四五六七八九十两]+)?[页题遍次个张篇课单元道行句]'
 _RESTATE_STRIP=re.compile('|'.join((r'《[^》]{1,40}》',_RESTATE_COUNT,
-    r'再次提醒|再提醒|提醒一下|提醒|再说一下|重申|别忘了|记得|今天那份|今天的那份|今天这份|那份|这份|今天的',
+    r'(?:再次|再)?提醒(?:一下|下)?|再说一下|重申|别忘了|记得|今天那份|今天的那份|今天这份|那份|这份|今天的',
     r'语文|数学|英语|科学|道德与法治|道法|体育|美术|音乐|信息|劳动',
     r'今晚|今天|明天|明早|明晚|后天|下?周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]|晚上|早上|上午|下午|中午',
     r'请家长签字|家长签字|签字|签名|完成|做完|写完|交回|交给(?:[^，,。；;：:、]{0,6}?(?:老师|课代表|组长))?|上交|提交|交|做',
@@ -2333,7 +2333,12 @@ def _restatement_covered(said,basis,facts=''):
     # Whom each handover goes to, proven before any stripping (the strip below drops 交给…老师/课代表/组长 and subject words).
     if not _recipients_covered(_handover_recipients(said),_handover_recipients(basis)):return False
     kept=_RESTATE_STRIP.sub('',flat)
-    if facts:own=re.sub(r'\s+','',F._school_literal_excuses_dropped(said,facts))
+    # Clause by clause, only requirement units are proven: a clause holding nothing but this notice's relation to the earlier
+    # one (family_agent._school_relation_body, the one contract a saved task's and a pending item's reminder read: 提醒一次、
+    # 不另加题 while its 题 is restated) is set aside here as there. The whole notice still decides objects, counts, signers,
+    # recipients and cancels above, and a clause also saying anything else stays a requirement.
+    body=F._school_relation_body(said)[0]
+    own=re.sub(r'\s+','',F._school_literal_excuses_dropped(body,facts) if facts else body)
     def rest(clause):
         if facts:
             clause=re.sub('各(?=('+_RESTATE_COUNT+'))',lambda m:'' if re.search('各[^，,。；;！!？?\n]{0,2}?'+re.escape(m[1]),flat) else m[0],clause)
