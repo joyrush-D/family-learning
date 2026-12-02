@@ -3335,7 +3335,7 @@ def _school_unit_days(words):
 _SCHOOL_SIGNED_STATE=re.compile(r'(?:已经?)?签(?:好|过|了|上)?(?:字|名字?|姓名)?了?的(?=[^，,。；;！!？?\n的])')
 
 
-def _school_units(text):
+def _school_units(text, polar=False):
     """{step group: [(actor, counts, named objects, days), ...]} of the text's own requirement units, each kept whole.
 
     A clause's parts joined by 、/并/然后/以及/后 (_SCHOOL_UNIT_THEN) are its units: a part's one step takes the part's own counts, 《》/named objects
@@ -3366,7 +3366,7 @@ def _school_units(text):
         for at,g,words,part,lead in found:
             actor=[a for p,a,received in actors if p<at and (not received or p>=part)];before=list(_SCHOOL_UNIT_DAY.finditer(clause[:at]))
             units.setdefault(g,[]).append((actor[-1] if actor else '',frozenset(_school_counts(words)),frozenset(_school_named_objects(words)),
-                                           frozenset(_school_unit_days(words) or (_school_unit_days(before[-1][0]) if before else set())),_school_unit_polarity(lead)))
+                                           frozenset(_school_unit_days(words) or (_school_unit_days(before[-1][0]) if before else set())))+((_school_unit_polarity(lead),) if polar else ()))
     return units
 
 
@@ -3387,7 +3387,7 @@ def _school_units_differ(text, facts):
     unwritten unit matches), named objects and days all within that one task unit. A value the reminder leaves out is no
     difference (reordered, shortened or omitted units stay the same affair); the same characters bound to another unit are
     another requirement, however equal their unions."""
-    said,own=_school_units(text),_school_units(facts)
+    said,own=_school_units(text,True),_school_units(facts,True)  # each unit with its own polarity
     def counted(value,values):n,u=value;return any(n==m and (u==v or not u or not v) for m,v in values)
     def fits(unit,other):
         (actor,counts,objects,days,polarity),(o_actor,o_counts,o_objects,o_days,o_polarity)=unit,other
