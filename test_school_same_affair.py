@@ -1178,7 +1178,9 @@ class AdminReminderSameAffairTests(unittest.TestCase):
         held = __import__('family_agenda')._held_events
         self.assertEqual({v for v, _ in held(P05_ATTEND, '2026-11-04')}, {'2026-11-05'})
         for text in ('班务：11月5日19:30孩子不用参加亲子阅读会，请一位家长参加。', '班务：11月5日19:30参加亲子阅读会的名单已公布。',
-                     '班务：11月5日19:30参加亲子阅读会，11月6日参加家长会，请一位家长参加。'):
+                     '班务：11月5日19:30参加亲子阅读会，11月6日参加家长会，请一位家长参加。',
+                     '班务：11月5日19:30参加亲子阅读会，请一位家长参加。现通知该亲子阅读会取消。',
+                     '班务：请于11月5日前确认是否参加亲子阅读会，请一位家长参加。'):
             self.assertEqual(held(text, '2026-11-04'), [], text)
 
 
