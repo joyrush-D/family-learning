@@ -2615,7 +2615,9 @@ def _one_affair_versions(c,items,store,proved=None):
                                      else '同一事项的再次提醒，每项要求都已在原事项中；原文已并入原事项出处。')
             continue
         if not why:
-            pubs=list(a.get('publications') or []);pubs+=[p for p in m.get('publications') or [] if all(p.get('ref')!=q.get('ref') for q in pubs)]
+            # This same item's proven update composed onto the card while its row stays pending: no accepted owner holds it, so
+            # its original is read whole (read='source'), never as this item's own material scope.
+            pubs=list(a.get('publications') or []);pubs+=[dict(p,read='source') for p in m.get('publications') or [] if all(p.get('ref')!=q.get('ref') for q in pubs)]
             # A date-only update of the same lesson-day affair (带瓶改到下周一) keeps its own role; a new role is read when stated.
             kind=m.get('due_kind','') if m.get('due_kind') not in ('','deadline') or a.get('due_kind') in ('','deadline') else a['due_kind']
             # The due's new day is the moved role's own when the notice's clauses moved that role there (改为今晚交给数学老师).
