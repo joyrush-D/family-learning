@@ -96,6 +96,47 @@ class P1aRequirementUnitTests(unittest.TestCase):
     def fact(self, row, role):
         return next((f for f in row['facts'] if f['role'] == role), None)
 
+    def test_source_read_intent_is_proven_per_ref_and_native_first_request_never_falls_back(self):
+        """An earlier QQ message kept only as this card's provenance (fictional 107: no change or repeat of the original holds it)
+        is listed with read='source' and Publication.task_id's no-scope '', so Native's SourceSheet asks for its whole original
+        first (200); the item's own originals keep read='task' and their scoped reads (200). The provenance's scoped read still
+        refuses (409), another child or another task still refuse, and no read writes."""
+        import family_agenda
+        self.whole_day()
+        def listed():
+            view = self.view()
+            return [i for k in ('groups', 'undated', 'upcoming') for g in view.get(k) or [] for i in g.get('items') or []]
+        rows = listed(); late = 'message:fictional-qq-a:107'
+        row = next(r for r in rows if any(p['ref'] == late for p in r['publications']))
+        reads = {p['ref']: (p.get('read'), p.get('task_id')) for p in row['publications'] if not p.get('pending')}
+        self.assertEqual(reads.pop(late), ('source', ''))
+        self.assertTrue(reads and all(v == ('task', None) for v in reads.values()), reads)
+        # The shipped SourceSheet.task, verbatim: a pending reminder reads raw, else publication.task_id ?? item.task_id.
+        swift = (Path(__file__).resolve().parent / 'packaging/macos/Sources/Workspace.swift').read_text(encoding='utf-8')
+        self.assertIn('var task: String { publication.isPendingReminder ? "" : (publication.task_id ?? item.task_id) }', swift)
+        first = lambda p: '' if p.get('pending') else (p['task_id'] if 'task_id' in p else row['task_id'])
+        reader = self.app.agent_store(read_only=True)
+        def read(ref, task, child='child-1'):
+            source, message = ref[8:].rsplit(':', 1)
+            return reader.message(dict(child_id=child, source_id=source, message_id=message, **({'task_id': task} if task else {})), self.app.upload_info)
+        with self.app.connect() as c: before = '\n'.join(c.iterdump())
+        for p in [p for p in row['publications'] if not p.get('pending')]:
+            shown = read(p['ref'], first(p))  # the first request already has the proven identity: no 409, no fallback
+            self.assertEqual((shown['source_id'], shown['message_id']), tuple(p['ref'][8:].rsplit(':', 1)))
+            when = shown['message']['time']
+            self.assertEqual(family_agenda.exact_day(when) or family_agenda.sent_at(when), p['time'], p['ref'])
+            self.assertTrue(shown['message']['text'].strip())
+        with self.assertRaises(agent.AgentError) as stale: read(late, row['task_id'])
+        self.assertEqual((stale.exception.status, stale.exception.code), (409, 'school_original_scope_stale'))
+        with self.assertRaises(agent.AgentError): read(late, '', child='child-2')
+        other = next(r for r in rows if r['task_id'] and r['task_id'] != row['task_id'])
+        mine = next(ref for ref, v in {p['ref']: p.get('read') for p in row['publications']}.items() if v == 'task')
+        with self.assertRaises(agent.AgentError): read(mine, other['task_id'])
+        with self.app.connect() as c: self.assertEqual(before, '\n'.join(c.iterdump()))
+        # Reopened, the same item lists the same sources with the same reads.
+        again = next(r for r in listed() if r['id'] == row['id'])
+        self.assertEqual(again['publications'], row['publications'])
+
     def test_b1_relation_clauses_link_reminders_as_one_affair_with_both_originals(self):
         briefs = self.whole_day('cross_channel_reminders')
         for ref in ('message:fictional-wechat-a:202', 'message:fictional-wechat-a:203'):
