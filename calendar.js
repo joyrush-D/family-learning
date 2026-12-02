@@ -455,8 +455,11 @@ function groveBadges(r){
 }
 // 行内日期事实：相对词、≤6 字；今天到期的截止不当灰色 chip 挂（状态点已说“今天做”），绝对日期只在详情页。
 function groveRowFactWords(f,today){
- if(f.state==='next_morning')return f.kind==='bring'?'明天'+f.label:'明天交';  // 带来 keeps its own role word
- if(f.state==='overdue'){const n=groveDayDiff(f.value,today);return n!==null&&n<0?`已过期 ${-n} 天`:'已过期'}
+ // 角色词属于事实自己：明早到期的带来/交回/检查/核对/完成不一律读成“明天交”，过期的角色日期也带上角色词；
+ // 普通截止和提交仍是原来的“明天交”“已过期 N 天”。
+ const own=f.kind==='bring'||(f.role==='due'&&f.label&&!['截止','完成'].includes(f.label))?f.label:{check:'核对',complete:'完成'}[f.role]||'';
+ if(f.state==='next_morning')return '明天'+(own||'交');
+ if(f.state==='overdue'){const n=groveDayDiff(f.value,today),w=n!==null&&n<0?`已过期 ${-n} 天`:'已过期';return own?own+' '+w:w}
  if(!f.known)return `${f.label} 日期未写明`;
  const rel=groveRelativeDay(f.value,today);
  if(f.role==='check')return rel?rel+'核对':'需核对';
@@ -737,7 +740,7 @@ function groveRowHTML(r){
  // 徽章：行内约束 + 计划（最多 4 个，多的 +N）；日期事实仍放在 .grove-chips[data-fact] 里（既有测试/读屏依赖），
  // 视觉上与徽章同一行（CSS display:contents），并去掉与徽章重复的词，长句留给详情。
  const factChipsRaw=(r.facts||[]).filter(f=>['due','submit','check','complete'].includes(f.role))
-  .map(f=>({label:groveRowFactWords(f,today),state:f.state,role:f.role,known:!!f.known&&!!String(f.value??'').trim(),
+  .map(f=>({label:groveRowFactWords(f,today),state:f.state,role:f.role,kind:f.kind||'',value:String(f.value??'').trim(),known:!!f.known&&!!String(f.value??'').trim(),
    work:f.role==='complete'||(f.role==='due'&&(!f.label||['截止','完成'].includes(f.label))&&f.kind!=='bring')})).filter(x=>x.label);
  const workProgress=groveWorkProgressHTML(r);
  const allBadges=[];
@@ -745,16 +748,21 @@ function groveRowHTML(r){
  for(const b of badges.shown)allBadges.push({label:b.label,kind:b.kind,html:`<span class="grove-badge is-${b.kind}">${esc(b.label)}</span>`});
  const seenBadge=new Set(),capped=[];let hiddenBadges=badges.extra;
  for(const b of allBadges){if(seenBadge.has(b.label))continue;seenBadge.add(b.label);if(capped.length<4)capped.push(b);else hiddenBadges++}
- // 必要的角色日期（今天完成 / 明天交回 / 明天核对…）要在清单行上看得见，不能只给读屏：未完成、未取消的卡上，日期已写明的
- // 完成/交回/提交/检查各一枚可见小签（同字只一枚）。已有徽章已说出同一天的交/带（明天交、周五交、明天带），或跨天标尺已画出
- // 做完那天，就不再重复；未写明日期、已完成/已取消卡上的日期仍只给读屏，不变成新的提醒，也不猜日期。
+ // 必要的角色日期（今天完成 / 明天交回 / 明天检查 / 明天核对…）要在清单行上看得见，不能只给读屏：未完成、未取消的卡上，
+ // 日期已写明的每个角色各一枚可见小签，不进 4 个徽章的名额。只有证明是同一件事才不重复：同角色、同动作、同一天、同说法的
+ // 事实只留一枚；看得见的徽章（不算 +N 里收起的、不算家里安排）字面完全相同，或同一天的“带”徽章遇上同一天的带来事实；
+ // 跨天标尺已画出做完那天。只凭“明天/周五”这个日子词不能证明带=检查、交=交回/核对。未写明日期、已完成/已取消卡上的日期
+ // 仍只给读屏，不变成新的提醒，也不猜日期。
  const spanShown=!!groveSpanHTML(r),dayWord=s=>(String(s||'').match(/^(今天|明天|后天|周[日一二三四五六])/)||[])[1]||'';
- const returnDays=new Set(capped.filter(b=>b.kind==='bring'||b.kind==='due').map(b=>dayWord(b.label)).filter(Boolean));
+ const shownBadges=capped.filter(b=>b.kind==='bring'||b.kind==='due');
+ const sameWords=new Set(shownBadges.map(b=>b.label));
+ const bringDays=new Set(shownBadges.filter(b=>/带$/.test(b.label)).map(b=>dayWord(b.label)).filter(Boolean));
  const chipHTML=x=>`<span class="grove-chip is-fact${x.state==='next_morning'||x.state==='overdue'?' is-coral':''}" data-fact="${esc(x.role)}">${esc(x.label)}</span>`;
  const seenFact=new Set(),shownFacts=[],srFacts=[];
  for(const x of factChipsRaw){
-  if(seenBadge.has(x.label)||seenFact.has(x.label))continue;seenFact.add(x.label);
-  const show=!r.closed&&!groveIsCancelled(r)&&x.known&&!(x.work&&spanShown)&&!(!x.work&&x.role!=='check'&&returnDays.has(dayWord(x.label)));
+  const key=[x.role,x.kind,x.label,x.known?x.value:'?'].join('|');
+  if(sameWords.has(x.label)||seenFact.has(key))continue;seenFact.add(key);
+  const show=!r.closed&&!groveIsCancelled(r)&&x.known&&!(x.work&&spanShown)&&!(x.kind==='bring'&&bringDays.has(dayWord(x.label)));
   (show?shownFacts:srFacts).push(x);
  }
  const factChips=shownFacts.map(chipHTML).join(''),srFactChips=srFacts.map(chipHTML).join('');
