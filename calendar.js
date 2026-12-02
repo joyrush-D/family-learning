@@ -849,9 +849,11 @@ function groveDetailHTML(r){
  const completeBits=[r.complete_words?`<p>${esc(r.complete_words)}</p>`:'',
   (!t.agenda?.due_on&&t.due&&t.due!=='无明确截止')?`<p class="small muted">原日期要求：${esc(t.due)}</p>`:'',
   t.school_completion_needs_review?'<p class="note" data-school-completion-review>原要求已完成；更正后是否需补做、是否已完成，待家长核对。</p>':''].filter(Boolean).join('');
- // 来源消息：只列发送人/来源/发布时刻，原文点“看原消息”在既有弹窗里读，不在这里重写。
+ // 来源消息：只列发送人/来源/这条消息自己的发送时刻，原文点“看原消息”在既有弹窗里读，不在这里重写。
+ // 时刻只读p自己的time；未知如实写待核对，不借事项published_at或另一条来源。
  const pubs=(r.publications||[]).filter(p=>p&&p.ref&&p.pending!==true);
- const sourcesSection=pubs.length?`<section class="grove-card grove-sources"><h3>来源消息</h3><ul class="grove-src-list">${pubs.map(p=>`<li><span class="grove-src-who">${esc(String(p.sender||'').trim()||'发言人未记录')}</span><span class="grove-src-meta">${esc([String(p.source_name||'').trim(),String(r.published_at||'').slice(0,16).replace('T',' ')].filter(Boolean).join(' · '))}</span><button type="button" data-grove-src-ref="${esc(p.ref)}" data-grove-src-child="${esc(childID||'')}" data-source-open="${esc(p.ref)}">看原消息</button></li>`).join('')}</ul></section>`:'';
+ const srcTime=p=>{const t=String(p.time||'').trim();return t?t.slice(0,16).replace('T',' '):'发送时间待核对'};
+ const sourcesSection=pubs.length?`<section class="grove-card grove-sources"><h3>来源消息</h3><ul class="grove-src-list">${pubs.map(p=>`<li><span class="grove-src-who">${esc(String(p.sender||'').trim()||'发言人未记录')}</span><span class="grove-src-meta">${esc([String(p.source_name||'').trim(),srcTime(p)].filter(Boolean).join(' · '))}</span><button type="button" data-grove-src-ref="${esc(p.ref)}" data-grove-src-child="${esc(childID||'')}" data-source-open="${esc(p.ref)}">看原消息</button></li>`).join('')}</ul></section>`:'';
  const checkupBtn=open&&checkupEligible(r)?`<button type="button" class="grove-checkup-start" data-checkup-start="${esc(r.id)}">核对这份作业</button>`:'';
  const itemActions=`<div class="grove-detail-bar">${primary}${checkupBtn}${open?`<button type="button" data-grove-complete="${esc(t.id)}" data-mark-complete="${esc(t.id)}">标记完成</button>`:''}</div>`;
  const closeBtn='<button type="button" class="grove-detail-close" data-grove-detail-close aria-label="关闭详情">✕</button>';
