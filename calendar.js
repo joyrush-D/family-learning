@@ -456,9 +456,11 @@ function groveBadges(r){
 // 行内日期事实：相对词、≤6 字；今天到期的截止不当灰色 chip 挂（状态点已说“今天做”），绝对日期只在详情页。
 function groveRowFactWords(f,today){
  // 角色词属于事实自己：明早到期的带来/交回/检查/核对/完成不一律读成“明天交”，过期的角色日期也带上角色词；
- // 普通截止和提交仍是原来的“明天交”“已过期 N 天”。
+ // next_morning 只是时间“明天”，不是动作：动作只取这条事实保存的角色/种类/标签。普通截止（截止/完成标签或只标 deadline）
+ // 读“明天截止”，不替它补“交”；保存为提交（submit）的才读“明天交”；看不出动作的只说“明天”，不猜交回。过期的普通截止和提交仍是“已过期 N 天”。
  const own=f.kind==='bring'||(f.role==='due'&&f.label&&!['截止','完成'].includes(f.label))?f.label:{check:'核对',complete:'完成'}[f.role]||'';
- if(f.state==='next_morning')return '明天'+(own||'交');
+ const kindWord={handback:'交回',inspection:'检查',bring:'带来',event:'活动日期',arranged:'安排日'}[f.kind]||'';
+ if(f.state==='next_morning')return '明天'+(own||kindWord||(f.role==='submit'?'交':f.role==='due'?'截止':String(f.label||'')));
  if(f.state==='overdue'){const n=groveDayDiff(f.value,today),w=n!==null&&n<0?`已过期 ${-n} 天`:'已过期';return own?own+' '+w:w}
  if(!f.known)return `${f.label} 日期未写明`;
  const rel=groveRelativeDay(f.value,today);
@@ -475,7 +477,8 @@ function groveStatusHTML(r){
  // Open work whose own completion day is over reads overdue first, even with a later handback; 带来 keeps its own role word.
  if(when==='overdue')return '<span class="grove-status is-overdue"><i></i>已逾期</span>';
  const nm=(r?.facts||[]).find(f=>f.state==='next_morning');
- if(nm)return `<span class="grove-status is-due"><i></i>${esc(nm.kind==='bring'?'明天'+nm.label:'明天交')}</span>`;
+ // 明早到期只说“明天”这个时间；动作沿用行内同一套保存的角色词（groveRowFactWords）：普通截止读“明天截止”，不补成“明天交”。
+ if(nm)return `<span class="grove-status is-due"><i></i>${esc(groveRowFactWords(nm))}</span>`;
  if(when==='today')return '<span class="grove-status is-today"><i></i>今天做</span>';
  if(when==='unknown')return '<span class="grove-status is-undated"><i></i>未定</span>';
  if(when==='overdue')return '<span class="grove-status is-overdue"><i></i>已逾期</span>';
