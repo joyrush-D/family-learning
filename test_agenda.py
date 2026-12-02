@@ -94,6 +94,23 @@ class AgendaTest(unittest.TestCase):
                          [('message:'+qq+':9','另一位老师','2026-11-04T16:00:00+08:00'),('message:synthetic-class:2','示例老师','2026-11-04T17:00:00+08:00'),
                           ('message:synthetic-class:3','示例助教','')])
 
+    def test_source_reads_keep_the_one_owner_guard(self):
+        """_source_reads mirrors school_original_source_row: two related adopted owners of one ref are ambiguous (unmarked, its
+        scoped read keeps refusing), never provenance; the original, one related owner and an unrelated held ref read as before."""
+        import sqlite3
+        c=sqlite3.connect(':memory:');c.row_factory=sqlite3.Row
+        c.execute('CREATE TABLE agent_items (id TEXT,child_id TEXT,task_id TEXT,kind TEXT,state TEXT,plan TEXT,evidence TEXT)')
+        ev=lambda *refs:json.dumps([dict(ref='message:qq:9001:'+r,text='虚构') for r in refs])
+        rows=[('P',{},ev('a')),('C1',{'school_change_of':'P'},ev('x')),('C2',{'school_duplicate_of':'P'},ev('x')),
+              ('C3',{'school_change_of':'P'},ev('y')),('H',{'school_change_of':'OTHER'},ev('z'))]
+        for ident,plan,evidence in rows:
+            c.execute('INSERT INTO agent_items VALUES (?,?,?,?,?,?,?)',(ident,'child-1','T9','school','accepted',json.dumps(plan),evidence))
+        c.execute('INSERT INTO agent_items VALUES (?,?,?,?,?,?,?)',('Q','child-2','T9','school','accepted','{}',ev('w')))
+        proposal=c.execute("SELECT * FROM agent_items WHERE id='P'").fetchone()
+        refs=['message:qq:9001:'+r for r in 'axyzw']
+        self.assertEqual(agenda._source_reads(c,dict(id='T9'),proposal,refs),
+                         {'message:qq:9001:a':'task','message:qq:9001:y':'task','message:qq:9001:z':'source'})
+
     def test_subject_grouping_keeps_same_subject_sources_apart_and_admin_course_items_out_of_learning(self):
         stamp='2026-11-04T18:20:00+08:00'
         rows=self.school_items(stamp,[('数学老师甲','今晚做练习二第1、2题。'),('数学老师乙','今晚做练习二第4题。'),('英语老师乙','今晚跟读Unit 5两遍；另外，明天体育课带跳绳，不要求在家训练。')],

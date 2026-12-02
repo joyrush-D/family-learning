@@ -1501,7 +1501,11 @@ def _source_reads(c,task,proposal,refs):
         plan=json.loads(row['plan']);own={e['ref'] for e in json.loads(row['evidence'])};held|=own
         if plan.get('school_change_of')==proposal['id'] or plan.get('school_duplicate_of')==proposal['id']:
             for ref in own:owners[ref]=owners.get(ref,0)+1
-    return {ref:'task' if ref in canonical or owners.get(ref)==1 else 'source' for ref in refs if ref in canonical or ref in held}
+    # The same guard as school_original_source_row: the original's evidence or exactly one related owner is the item's own scope;
+    # only a ref no related owner holds at all (owners 0), held by another accepted row of this child's task, is provenance.
+    # More than one related owner is an ambiguous adopted owner: it stays unmarked, so its scoped read keeps refusing.
+    return {ref:'task' if ref in canonical or owners.get(ref)==1 else 'source' for ref in refs
+            if ref in canonical or owners.get(ref)==1 or (ref in held and not owners.get(ref))}
 
 
 def enrich(app,c,tasks):
