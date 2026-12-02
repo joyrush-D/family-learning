@@ -1427,7 +1427,7 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
     LEAF = '明天美术课每人带两片落叶，夹在一本旧书里带来。'
     LEAF_CANCEL = '明天美术改用教室里的材料，刚才收集并带两片落叶那一项取消，不用带叶子和夹叶子的旧书。'
 
-    def leaf_run(self, notices, proposals, edit=None):
+    def leaf_run(self, notices, proposals, edit=None, during=None):
         self.setUp()
         self.now = self.fixture.now = dt.datetime(2026, 10, 21, 17, 30, tzinfo=agent.TZ)
         frozen = [dict(id='v%02d' % n, sender_id=p, sender_name='虚构' + p, sent_at='2026-10-21T%s:00+08:00' % hm, text=text)
@@ -1436,7 +1436,10 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
         if edit:edit(payload)
         self.store.ingest(payload);self.refs = refs
         reply = dict(proposals=[native.fixtures.school_proposal(**dict(p, evidence=[dict(ref=refs[n - 1]) for n in p['evidence']])) for p in proposals])
-        self.model.side_effect = lambda *args, **kwargs: copy.deepcopy(reply)
+        def model(*args, **kwargs):
+            if during:during(refs)  # a real store change after the batch was read and before it is written
+            return copy.deepcopy(reply)
+        self.model.side_effect = model
         return agent.run_once(self.app, self.now), payload
 
     def leaf_proposal(self, evidence, change='cancel', state='review'):
@@ -1474,10 +1477,6 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
                 agent.run_once(self.app, self.now)
                 self.store.ingest(payload);agent.run_once(self.app, self.now + dt.timedelta(minutes=5))
                 self.assertEqual(key(self.school_rows()), before, 'a re-tick and the same input replayed change nothing')
-                with self.store._db() as c:
-                    self.assertEqual(agent._school_first_cancel_conflict(c, [self.refs[0], self.refs[2]], '落叶'), 'built', 'a later write sees the history')
-                    self.assertEqual(agent._school_first_cancel_conflict(c, ['message:none:v99'], '练习'), 'task', 'a task naming it stops it')
-                    self.assertEqual(agent._school_first_cancel_conflict(c, ['message:none:v99'], '彩笔'), '')
 
     def test_root_leaf_cancel_without_its_whole_first_batch_proof_stays_the_cancel_review(self):
         bookmark = dict(title_quote='明天美术课每人再带两片落叶做书签。', due='', evidence=[2], task_title='美术：再带两片落叶做书签',
@@ -1505,6 +1504,81 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
                 self.assertNotIn('明确取消本项', brief['reason'])
                 self.assertFalse(any('夹在旧书' in t['title'] + t['action'] for t in tasks))
                 if extra:self.assertTrue(any('书签' in t['title'] for t in tasks), 'the other item of the batch is its own task')
+
+    # Root's frozen first batches (fictional): a seed held in its cup is one item; two actions in one sentence are two.
+    SEED = '明天科学课带一粒种子，装在透明杯里。'
+    SEED_CANCEL = '原来带种子和透明杯的要求取消，明天都不用带。'
+    ROPE = '明天美术课带两片落叶，体育课带一根跳绳。'
+    ROPE_CANCEL = '刚才美术课带两片落叶那一项取消。'
+
+    def first_batch(self, original, cancel, proposal, publisher='teacher-art', during=None):
+        notices = [(publisher, '16:15', original), ('teacher-math', '16:30', '数学今晚完成练习册第3页第1、2题。'), (publisher, '17:20', cancel)]
+        result, payload = self.leaf_run(notices, [dict(proposal, title_quote=original, evidence=[1, 3]), dict(self.MATH, evidence=[2])], during=during)
+        self.assertEqual((result['failed'], result['processed']), (0, 3), result)
+        rows, tasks = self.school_rows()
+        self.assertEqual([(t['title'], t['due']) for t in tasks if '练习册' in t['title']], [('数学：练习册第3页第1、2题', '2026-10-21')], 'the independent homework stays')
+        own = [r for r in rows if '练习册' not in r['title'] and not str(r['id']).startswith('race-')]
+        self.assertEqual(len(own), 1, [r['title'] for r in rows])
+        return own[0], json.loads(own[0]['plan']), json.loads(own[0]['evidence']), rows, tasks
+
+    def test_root_seed_held_in_its_cup_is_one_item_and_its_first_batch_cancel_is_history(self):
+        proposal = dict(due='', task_title='科学：带一粒种子装在透明杯里', task_goal='原来带种子和透明杯的要求取消，明天都不用带。', task_state='review',
+                        task_reason='科学老师后发取消了带种子和透明杯的要求。', task_purpose='admin', task_change='cancel', task_target_id='')
+        row, plan, evidence, rows, tasks = self.first_batch(self.SEED, self.SEED_CANCEL, proposal, 'teacher-sci')
+        brief = plan['school_task']
+        self.assertEqual((row['state'], row['task_id'], row['due'], brief['state'], brief['change'], brief['target_id']), ('pending', '', '', 'reference', 'new', ''))
+        self.assertEqual([e['ref'] for e in evidence], [self.refs[0], self.refs[2]])
+        self.assertIn(self.SEED, evidence[0]['text']);self.assertIn(self.SEED_CANCEL, evidence[1]['text'])
+        for sent in ('16:15', '17:20'):self.assertIn(sent, json.dumps(evidence, ensure_ascii=False))
+        self.assertFalse(any('种子' in t['title'] + t['action'] for t in tasks), 'no current todo')
+        self.assertFalse([r for r in rows if json.loads(r['plan'] or '{}').get('school_task', {}).get('state') == 'review'], 'no target-less review')
+        for day in ('2026-10-21', '2026-10-22'):
+            snap = self.app.calendar_snapshot(day, day)
+            self.assertFalse([x for x in snap.get('inbox', []) + snap.get('agenda', []) if '种子' in json.dumps(x, ensure_ascii=False, default=str)], day)
+
+    def test_root_two_actions_in_one_sentence_are_never_withdrawn_together_and_the_cancel_stays_a_visible_review(self):
+        proposal = dict(due='', task_title='美术和体育：带两片落叶和一根跳绳', task_goal='明天美术课带两片落叶。\n体育课带一根跳绳。', task_state='reference',
+                        task_reason='美术老师后发取消了带落叶那一项。', task_purpose='admin', task_change='cancel', task_target_id='')
+        row, plan, evidence, rows, tasks = self.first_batch(self.ROPE, self.ROPE_CANCEL, proposal)
+        brief = plan['school_task']
+        self.assertEqual((row['task_id'], brief['state'], brief['change']), ('', 'review', 'cancel'), 'the whole requirement waits for the parent')
+        self.assertNotIn('明确取消本项', brief['reason'])
+        for words in ('跳绳', '落叶'):self.assertIn(words, brief['title'] + brief['goal'], 'nothing of the original is cut')
+        self.assertEqual([e['ref'] for e in evidence], [self.refs[0], self.refs[2]])
+        self.assertIn(self.ROPE, evidence[0]['text'])
+        snap = self.app.calendar_snapshot('2026-10-21', '2026-10-21')
+        self.assertTrue([x for x in snap.get('inbox', []) if '跳绳' in json.dumps(x, ensure_ascii=False, default=str)], 'the PE rope stays visible')
+
+    def test_first_batch_history_gives_way_to_what_this_child_s_store_holds_at_the_write(self):
+        def insert(state, child=None, **values):
+            def during(refs):
+                with self.store._db() as c:
+                    info = list(c.execute('PRAGMA table_info(agent_items)'))
+                    row = {r[1]: (0 if any(k in (r[2] or '').upper() for k in ('INT', 'REAL')) else '') for r in info}
+                    row.update(dict(id='race-' + state, kind='school', child_id=child or self.source['child_id'], state=state, title='美术：带两片落叶',
+                                    evidence=json.dumps([dict(ref=refs[0], text=self.LEAF)], ensure_ascii=False), plan='{}'))
+                    row.update(values)
+                    c.execute('INSERT INTO agent_items (%s) VALUES (%s)' % (','.join(row), ','.join('?' * len(row))), list(row.values()))
+                    self.inserted = dict(row)
+            return during
+        cases = [('saved_task', insert('accepted'), True), ('parent_decision', insert('dismissed'), True),
+                 ('parent_edit', insert('pending', plan=json.dumps({'school_task': {'state': 'review', 'title': '家长改过的标题'}}, ensure_ascii=False)), True),
+                 ('another_child', insert('accepted', 'another-child'), False)]
+        for label, during, held in cases:
+            with self.subTest(label):
+                row, plan, evidence, rows, tasks = self.first_batch(self.LEAF, self.LEAF_CANCEL, self.leaf_proposal((1, 3)), during=during)
+                brief = plan['school_task']
+                if held:
+                    self.assertEqual((row['task_id'], brief['state'], brief['change']), ('', 'review', 'cancel'), 'history is given up for the review')
+                    self.assertIn('写入时', brief['reason'])
+                else:
+                    self.assertEqual(brief['state'], 'reference', "another child's record proves nothing of this one")
+                self.assertEqual([e['ref'] for e in evidence], [self.refs[0], self.refs[2]])
+                self.assertFalse(any('落叶' in t['title'] + t['action'] for t in tasks))
+                with self.store._db() as c:
+                    stored = dict(c.execute('SELECT * FROM agent_items WHERE id=?', (self.inserted['id'],)).fetchone())
+                self.assertEqual({k: stored[k] for k in ('state', 'child_id', 'title', 'evidence', 'plan')},
+                                 {k: self.inserted[k] for k in ('state', 'child_id', 'title', 'evidence', 'plan')}, 'the record the store held is untouched')
 
 
 CLEAR_EN_GOAL = '今晚将课本第20页的对话朗读三遍；请家长听完后在这一页签字；明天早读检查。'

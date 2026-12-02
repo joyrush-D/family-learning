@@ -2709,12 +2709,12 @@ class Store:
                 _school_native_saved(items,originals)
                 for item in items:
                     if _school_own_cancel_kept(item):
-                        # ...and only while nothing in the store stands on it, read here in this same write: a school item built on
-                        # its originals, or a task or school item naming what was withdrawn, keeps the whole batch for a fresh reading.
-                        refs=[q.get('ref') for q in item.get('evidence',[])]
-                        name=_school_own_withdrawn(item['plan'].get('school_date_quote',''),[o for o in originals if o['ref'] in refs],originals)
-                        if _school_first_cancel_conflict(c,refs,name[-2:]):
-                            raise AgentError('学校同批取消的保存依据已变化，整批未写入',409,'school_action_coverage')
+                        # ...and only while this child's store holds nothing of it, read here in this same write: a school item built
+                        # on its originals or on the same teacher's messages of this source (a task, card, edit or decision, done or
+                        # not) puts the reply back to the review it would have had; no record of the store is touched.
+                        refs=[q.get('ref') for q in item.get('evidence',[])];quote=item['plan'].get('school_date_quote','')
+                        home=next((o for o in originals if o['ref'] in refs and quote and quote in o['text']),None)
+                        if home is None or _school_first_cancel_conflict(self,c,source,refs,home['publisher']):_school_own_cancel_revert(item)
                 # Validate the whole initial batch before inserting its independent sibling candidates.
                 for item in items:
                     plan=item.get('plan',{});raw=plan.get('school_selection_receipt');brief=plan.get('school_task',{})
@@ -5129,26 +5129,42 @@ def _school_others_settled(quote,cited):
 
 
 _SCHOOL_OWN_CANCEL_NOTE=' 同一老师后续消息已明确取消本项，不生成待办；原消息与原要求保留。'
+# One counted thing an action names (两片落叶、一粒种子、一本旧书): its numeral and measure word, then the thing itself.
+_SCHOOL_COUNTED=r'([一二两三四五六七八九十几\d]+\s*[个只本张片粒根支把条块瓶盒袋包份套双枚颗件])([^\s，,。；;！!？?、和与及]{1,8})'
+# A clause that only holds that thing in something brought along with it (夹在一本旧书里带来、装在透明杯里): a condition of
+# the same action, never an action of its own.
+_SCHOOL_HELD_IN=r'(?:要|请|并)?(?:装|夹|放|包|套)在(.+?)(?:里|中|内)(?:带来|带去|带到学校|带回)?'
+_SCHOOL_NOT_NEEDED=r'不用|不必|无需|无须|不需要?|不再'
 
 
-def _school_common_span(a,b):
-    """The longest run of characters a and b share verbatim."""
-    best=''
-    for i in range(len(a)):
-        j=i+len(best)+1
-        while j<=len(a) and a[i:j] in b:best=a[i:j];j+=1
-    return best
+def _school_one_thing(sentence):
+    """The one counted thing a one-sentence item brings and what it is held in, or None.
+
+    Its first clause ends with that thing (明天科学课带一粒种子) and every other clause only holds it in something (装在透明杯
+    里). A clause with an action or a thing of its own (体育课带一根跳绳) is another requirement: no single item to withdraw.
+    """
+    clauses=[c.strip() for c in re.split(r'[，,；;]',sentence) if c.strip()]
+    if not clauses:return None
+    found=re.findall(_SCHOOL_COUNTED,clauses[0])
+    if len(found)!=1 or not re.search(_SCHOOL_COUNTED+r'$',clauses[0]):return None
+    holders=[]
+    for clause in clauses[1:]:
+        held=re.fullmatch(_SCHOOL_HELD_IN,clause)
+        if not held:return None
+        holders.append(re.sub(r'^[一二两三四五六七八九十几\d]+\s*[个只本张片粒根支把条块瓶盒袋包份套双枚颗件]','',held.group(1)))
+    return found[0][1],[h for h in holders if h]
 
 
 def _school_own_withdrawn(quote,cited,batch=()):
     """What one teacher's strictly later cited message withdraws of this item outright: the object it names, or ''.
 
-    A clause of it, after its 更正/补充 header, names only the item's own role object and a closed withdrawal of it (更正：兴趣班
-    回执不用交了、取消兴趣班回执 for 请家长10月22日前交回兴趣班回执), or points back at the item as a whole (刚才收集并带两片
-    落叶那一项取消 for 明天美术课每人带两片落叶，夹在一本旧书里带来。): then the item is one sentence, the words before the
-    pointer restate at least four of its own characters in a row that no other sentence of the batch carries, and no other
-    clause of that message keeps or restores any of it (还是、仍、照常、继续). Another publisher, another object, a question,
-    condition or open day, an earlier or unordered message, or a later message naming it again withdraws nothing.
+    Either a clause of it, after its 更正/补充 header, names only the item's own role object and a closed withdrawal of it
+    (更正：兴趣班回执不用交了 for 请家长10月22日前交回兴趣班回执); or the item is one sentence bringing one counted thing, held
+    at most in something brought with it (_school_one_thing), and a clause closes with a withdrawal naming that thing
+    (刚才收集并带两片落叶那一项取消、原来带种子和透明杯的要求取消), every other clause of that message naming the thing or its
+    holder says it is not needed (不用带…旧书), no other sentence of the batch names the thing and no later message names it
+    again. Another publisher, an earlier or unordered message, a question, condition or open word, a second requirement in
+    the sentence (…，体育课带一根跳绳), a kept part (旧书还是要带来) or a restore withdraws nothing.
     """
     homes=[e for e in cited if quote and quote in e['text']]
     if len(homes)!=1:return ''
@@ -5158,12 +5174,12 @@ def _school_own_withdrawn(quote,cited,batch=()):
     objects={_school_role_object(c) for c,r in zip(clauses,roles) if r}
     named=len(objects)==1 and bool(roles) and all(roles)
     obj=next(iter(objects)) if named else '';own=set().union(*roles) if named else set()
-    sentence=re.sub(r'[。！!？?\s]+$','',quote);single=bool(sentence) and not re.search(r'[。；;！!？?\n]',sentence)
+    sentence=re.sub(r'[。！!？?\s]+$','',quote)
+    one=None if named or re.search(r'[。；;！!？?\n]',sentence) else _school_one_thing(sentence)
     # Withdrawing its handback (…不用交了、取消…的交回) leaves every other role (今晚完成、签字); only the object's own cancel withdraws all.
     handback=(r'取消(.+?)的?交回了?|(.+?)的?交回(?:已)?取消了?'
               r'|(.+?)(?:都|也)?(?:不用|不必|无需|无须|不需要?|不再)(?:再)?(?:交|交回|上交|提交)了?')
     whole=r'取消(.+?)了?|(.+?)(?:已)?取消了?'
-    pointer=r'(.+?)(?:那|这)一?项(?:已)?取消了?|取消(.+?)(?:那|这)一?项了?'
     def latest(e,name):  # Only the same teacher's latest word about the object holds: a later message naming it again restores it.
         return not any(_school_native_later_text(e,later) and any(name in c for c in re.split(r'[。；;，,！!\n]',later['text'])) for later in cited)
     for e in cited:
@@ -5178,11 +5194,12 @@ def _school_own_withdrawn(quote,cited,batch=()):
                     if found and next(g for g in found.groups() if g is not None).strip()==obj:
                         if own<=withdrawn and latest(e,obj[-2:]):return obj
                         break
-            found=single and re.fullmatch(pointer,body)
-            if found:
-                key=_school_common_span(next(g for g in found.groups() if g is not None),sentence)
-                if (len(key)>=4 and sum(key in s for x in (batch or cited) if x.get('ref')!=e.get('ref') for s in re.split(r'[。；;！!？?\n]',x['text']))==1
-                        and not any(re.search(r'还是|仍|照常|继续|还要|还需',c) for c in parts if c!=clause) and latest(e,key)):return key
+            elif one:
+                thing,holders=one;found=re.fullmatch(whole,body)
+                if (found and thing in next(g for g in found.groups() if g is not None)
+                        and all(re.search(_SCHOOL_NOT_NEEDED,c) for c in parts if c!=clause and any(n in c for n in (thing,*holders)))
+                        and sum(thing in s for x in (batch or cited) if x.get('ref')!=e.get('ref') for s in re.split(r'[。；;！!？?\n]',x['text']))==1
+                        and latest(e,thing)):return thing
     return ''
 
 
@@ -5195,14 +5212,19 @@ def _school_first_batch_cancel(quote,cited,known=(),batch=()):
     """Whether a reply with no original to point at is only its own batch's proven withdrawal of one whole item.
 
     Every cited original is a fully read text message (nothing unread, incomplete, recalled or attached), one teacher's
-    strictly later message withdraws the item (_school_own_withdrawn, unique in the batch), and no listed saved task or
-    pending item cites those originals or names what was withdrawn. Anything less keeps the reply for the parent's review.
+    strictly later message withdraws the item (_school_own_withdrawn), and none of this child's listed saved tasks or pending
+    items cites those originals or comes from the same publisher of the same source. Anything less keeps the reply's review.
     """
     if not quote or len(cited)<2 or any(e.get('kind','text')!='text' or e.get('content_incomplete') or e.get('unread') or e.get('attachments')
                                         for e in cited):return False
-    name=_school_own_withdrawn(quote,cited,batch)
-    listed=[json.dumps(t,ensure_ascii=False,default=str) for t in known]
-    return bool(name) and not any(json.dumps(e['ref']) in text or name[-2:] in text for e in cited for text in listed)
+    if not _school_own_withdrawn(quote,cited,batch):return False
+    home=next(e for e in cited if quote in e['text'])
+    source=str(home.get('ref') or '')[8:].rsplit(':',1)[0];publisher=home.get('publisher')
+    for t in known:
+        text=json.dumps(t,ensure_ascii=False,default=str)
+        if any(json.dumps(e['ref']) in text for e in cited) or t.get('publisher')==publisher and str(t.get('source_id') or source)==source:
+            return False
+    return True
 
 
 def _school_own_cancel_kept(item):
@@ -5211,17 +5233,30 @@ def _school_own_cancel_kept(item):
     return brief.get('state')=='reference' and brief.get('change')=='new' and _SCHOOL_OWN_CANCEL_NOTE.strip() in str(brief.get('reason',''))
 
 
-def _school_first_cancel_conflict(c,refs,name):
-    """What the store already holds against a first-batch withdrawal, read inside the write, or ''.
+def _school_first_cancel_conflict(store,c,source,refs,publisher):
+    """What this child's store holds of a first-batch withdrawal, read inside the write, or ''.
 
-    A school item built on one of its originals (any state, a parent's decision included), or a task or school item naming
-    what was withdrawn -- of any child, since a name alone proves no ownership -- keeps the reply out of history.
+    A school item of this child (any state: a task, a pending card, a parent's edit or decision, done or not) built on one of
+    its originals, or on a message of the same source from the same publisher: the selection's proof never saw it.
     """
-    if any(c.execute("SELECT 1 FROM agent_items WHERE kind='school' AND evidence LIKE ? LIMIT 1",('%'+json.dumps(r)+'%',)).fetchone() for r in refs):
-        return 'built'
-    if not name or c.execute('SELECT 1 FROM manual_tasks WHERE title LIKE ? OR action LIKE ? LIMIT 1',('%'+name+'%',)*2).fetchone():return 'task'
-    if c.execute("SELECT 1 FROM agent_items WHERE kind='school' AND title LIKE ? LIMIT 1",('%'+name+'%',)).fetchone():return 'item'
+    child=source['child_id'];prefix='message:'+source['id']+':'
+    for row in c.execute("SELECT evidence FROM agent_items WHERE kind='school' AND child_id=?",(child,)).fetchall():
+        cited=[str(q.get('ref') or '') for q in json.loads(row['evidence'] or '[]') if isinstance(q,dict)]
+        if set(cited)&set(refs):return 'built'
+        for ref in cited:
+            if not ref.startswith(prefix):continue
+            try:
+                _,message=store._message_context(c,dict(child_id=child,source_id=source['id'],message_id=ref[len(prefix):]))
+                if _publisher_cross_channel(store,source,message,c)==publisher:return 'publisher'
+            except Exception:return 'unknown'
     return ''
+
+
+def _school_own_cancel_revert(item):
+    """Back to the review the reply would have had, its originals and receipt unchanged."""
+    plan=item['plan'];brief=plan['school_task']
+    brief.update(state='review',change='cancel' if (plan.get('school_selection_receipt') or {}).get('change')=='cancel' else 'new',
+                 reason='同一老师后续消息取消本项，但写入时本孩子已有同一原文或同一来源发布者的事项记录，请核对原事项后确认；原消息、原状态和反馈保留。')
 
 
 def _school_own_due(quote,cited,others):
