@@ -2295,6 +2295,10 @@ def _signers_covered(said_signs,basis_signs):
 _HANDOVER=re.compile(r'交给|交回给|上交给|交还给|交到|交回|上交|提交|交')
 _RECIPIENT=re.compile(r'(?:语文|数学|英语|科学|道德与法治|道法|体育|美术|音乐|信息|劳动)?(?:小组长|组长|课代表|班长|班主任|老师)|家长')
 _HANDOVER_UNSURE=re.compile(_SIGN_LEFTOVER.pattern+r'|可以|自愿|选做|如需|如果')
+# An exemption written directly on the handover itself (不用交、无需上交、不必交回给老师) is its own explicit negative (True),
+# neither unknown nor a handover. 别忘交、不要忘了交, or any other negating, optional or conditional word earlier in the
+# clause (如果不用交), states no exemption and stays unknown (None).
+_HANDOVER_EXEMPT=re.compile(r'(?:不用|不需要|不需|无需|无须|不必|不要)$')
 
 
 def _handover_recipients(text):
@@ -2302,12 +2306,13 @@ def _handover_recipients(text):
     out=set()
     for clause in re.split(r'[，,。；;！!？?\n、]',text or ''):
         for verb in _HANDOVER.finditer(clause):
-            rest=clause[verb.end():]
+            rest=clause[verb.end():];before=clause[:verb.start()];exempt=_HANDOVER_EXEMPT.search(before)
             if verb.group() in ('交给','交回给','上交给','交还给','交到'):
                 named=_RECIPIENT.match(rest)
                 recipient=named.group() if named else ('other:'+rest[:6] if rest else '')
             else:recipient=''
-            out.add((recipient,None if _HANDOVER_UNSURE.search(clause[:verb.start()]) else False))
+            out.add((recipient,True if exempt and not _HANDOVER_UNSURE.search(before[:exempt.start()])
+                     else None if _HANDOVER_UNSURE.search(before) else False))
     return out
 
 
@@ -2315,11 +2320,15 @@ def _recipients_covered(said,basis):
     """Each handover the notice asks for goes to a recipient the adopted originals already name positively: a named one exactly
     as written; an unqualified 老师 only as the one teacher named there; a bare handover only as the one recipient there (a
     generic restatement there, 周五交回都不变, never hides it) or over generic handovers alone. Two named recipients there prove
-    no generic mapping; an unknown polarity there proves no handover here."""
+    no generic mapping; an unknown polarity there proves no handover here. An explicit exemption (不用交) is proven only by the
+    same exemption, for the same recipient, in the adopted originals: never by a handover there, nor a handover by it."""
     if any(negated is None for _,negated in basis):return not said
     named={r for r,negated in basis if r and negated is False};generic=any(not r and negated is False for r,negated in basis)
     for recipient,negated in said:
         if negated is None:return False
+        if negated:
+            if (recipient,True) in basis:continue
+            return False
         if recipient:
             if recipient in named or recipient=='老师' and len(named)==1 and next(iter(named)).endswith('老师'):continue
             return False

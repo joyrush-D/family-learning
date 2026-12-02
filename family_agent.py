@@ -192,6 +192,7 @@ _LEARNING_ACTIVITY = re.compile(r'朗读|背诵|抄写|默写|听写|跟读|练�
 _LEARNING_MATERIAL = re.compile(r'(?:带(?:来|上|好)?|携带|准备|打印|领取)(?:[一二两三四五六七八九十\d]+)?(?:份|本|张|套)?(?:语文|数学|英语|科学|历史|地理|物理|化学|生物)?(?:阅读材料|复习资料|练习本|作业本|作业单|练习册|听写本|单词卡|练习卷)')
 # A named administrative form is an object, not an instruction to study it.
 # Keep an actual reading/exercise clause outside the name intact.
+_LEARNING_EVENT_NAME = re.compile(r'《[^《》\n]{1,38}?(?:会|活动|比赛|大赛|讲座|典礼|仪式|展览|展演)》')
 _LEARNING_FORM = re.compile(r'(?:朗读|背诵|抄写|默写|听写|跟读|练习|作业|订正|预习|复习|阅读|口算|习作|作文|单词|课文)(?:活动|课程|比赛)?(?:回执|登记表|报名表|同意书|确认单|通知书)')
 _LEARNING_QUESTIONS = r'(?:第)?[一二两三四五六七八九十\d]+(?:\s*(?:[–—~\-]|至|到)\s*(?:第)?[一二两三四五六七八九十\d]+)?\s*题'
 # Both verb-first and question-first requirements count after material-only explanations are removed.
@@ -278,6 +279,9 @@ def _school_learning_text(parts, originals=None):
         text=_LEARNING_FORM_DENIES_COMPOUND.sub(direct,text)
         text=_LEARNING_NEGATED_OBJECT.sub('',_LEARNING_ADMIN_COMPARISON.sub('',text))
         for name in names:text=text.replace(name,_titles_read_as_objects(name))
+        # An event's own name (《亲子阅读会》) is what is held or attended, not a learning step of its own: its words are read
+        # as an object's, while every reading or exercise written outside the name stays (会前阅读《…》 is still learning).
+        text=_LEARNING_EVENT_NAME.sub(lambda m:_titles_read_as_objects(m[0]),text)
         for inner in carried:
             text=text.replace('《'+inner+'》',_titles_read_as_objects('《'+inner+'》'))
             text=re.sub('('+held+r')'+re.escape(inner),lambda m:m[1]+'_'*len(inner),text)
