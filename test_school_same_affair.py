@@ -1000,3 +1000,129 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
         version = card.get('version') or {}
         self.assertEqual((version.get('state'), version.get('pending_id')), ('review', item['id']))
         self.assertIn('不用背诵但戴帽', json.dumps(version, ensure_ascii=False))
+
+
+P05_ORIGINAL = '班务：11月5日19:30在教室举行《亲子阅读会》，请一位家长参加，孩子不用参加。'
+P05_TITLE = '班务：参加《亲子阅读会》'
+P06_ORIGINAL = '班务：《阅读回执》今晚请家长签字，不用交，留在家里。'
+P06_TITLE = '班务：签《阅读回执》'
+
+
+class AdminReminderSameAffairTests(unittest.TestCase):
+    """ROOT P05/P06 (fictional 2026-11-04): an unchanged admin reminder is the one affair's reminder through the normal Store,
+    refresh tick and shared same proof. An event's name (《亲子阅读会》) is no learning step, and an explicit exemption
+    (不用交) restated as written is proven by the same exemption; a flip, 别忘交, a condition, a new doer/day or real learning
+    stays for the parent."""
+    setUp = SchoolSameAffairTests.setUp
+    config = SchoolSameAffairTests.config
+    _candidate = SchoolSameAffairTests._candidate
+    _refresh = SchoolSameAffairTests._refresh
+    _rows = SchoolSameAffairTests._rows
+    _child_tasks = SchoolSameAffairTests._child_tasks
+    _saved = SameReminderIndependentExemptionTests._saved
+    _kept = SameReminderIndependentExemptionTests._kept
+    TABLES = SameReminderIndependentExemptionTests.TABLES
+
+    def _adopted(self, text, title, due):
+        self.now = dt.datetime(2026, 11, 4, 15, 50, tzinfo=agent.TZ)
+        row = self._candidate(11, text, source='synthetic-qq', platform='qq', publisher='synthetic-teacher-a', due=due, title=title,
+                              goal=text, subject='', purpose='admin')
+        task_id = self.store.act(dict(id=row['id'], action='accept'))['task_id']
+        with self.app.connect() as c: focus = next(t for t in self.app.tasks(c) if t['id'] == task_id)['focus']
+        agent.family_task_focus.save(self.app, dict(id=task_id, version=focus['version'], request_key='synthetic-admin-arranged', mode='waiting',
+            next_action='保留家长安排：晚饭后处理', waiting_for='等虚构家长回家', review_on='2026-11-04', scheduled_on='2026-11-04', box='inbox'))
+        record = self.app.save_task_feedback(dict(task_id=task_id, child='示例甲', day='2026-11-04', note='虚构家长记录：已看过通知。',
+                                                  request_key='synthetic-admin-feedback'))['record_id']
+        self.now = dt.datetime(2026, 11, 4, 18, 15, tzinfo=agent.TZ)
+        return row, task_id, record
+
+    def _remind(self, task_id, text, title, due):
+        return self._candidate(12, text, source='synthetic-qq', platform='qq', publisher='synthetic-teacher-a', change='same', target=task_id,
+                               due=due, title=title, goal=text, subject='', purpose='admin')
+
+    def _same(self, text, title, due, reminder, kept_words):
+        original, task_id, record = self._adopted(text, title, due)
+        before, rows = self._saved(task_id)
+        row = self._remind(task_id, reminder, title, due)
+        brief = json.loads(row['plan'])['school_task']
+        self.assertEqual((brief['state'], brief['change'], brief['target_id']), ('ready', 'same', task_id))
+        with self.app.connect() as c, patch.object(agent, '_now', return_value=self.now):
+            self.assertEqual(agent._school_same_proof(self.app, c, row['id']), 'same')
+        self.assertEqual(self._refresh()['created'], 0)
+        after, later = self._saved(task_id)
+        self.assertTrue(after['action'].startswith(before['action']))
+        for words in kept_words: self.assertIn(words, after['action'])
+        self._kept(before, after)
+        self.assertEqual((later['task_updates'], later['records']), (rows['task_updates'], rows['records']))
+        self.assertIn(record, [r['id'] for r in later['records']])
+        self.assertIn('message:synthetic-qq:11', after['source']); self.assertIn(reminder, after['source'])
+        linked = next(r for r in later['agent_items'] if r['id'] == row['id']); plan = json.loads(linked['plan'])
+        self.assertEqual((linked['state'], linked['task_id'], plan['school_duplicate_of']), ('accepted', task_id, original['id']))
+        self.assertEqual(plan['school_same_receipt']['proof'], 'same')
+        with patch.object(agent, '_now', return_value=self.now): snapshot = self.store.snapshot()
+        self.assertEqual(snapshot['pending_count'], 0)
+        with self.app.connect() as c:
+            self.assertEqual(len(self._child_tasks(c)), 1)
+            self.assertEqual({name: self._rows(c, name) for name in self.TABLES}, later)
+        replay = agent.apply_school_same(self.app, self.store, row['id'], row['updated'])
+        self.assertEqual((replay['task_id'], replay['replayed']), (task_id, True))
+        self.assertEqual(self._refresh()['created'], 0)
+        self.assertEqual(self._saved(task_id)[1], later)
+
+    def _stays(self, text, title, due, reminder):
+        original, task_id, record = self._adopted(text, title, due)
+        before, rows = self._saved(task_id)
+        row = self._remind(task_id, reminder, title, due)
+        self.assertEqual(self._refresh()['created'], 0)
+        after, later = self._saved(task_id)
+        self.assertEqual((after['action'], after['source']), (before['action'], before['source'])); self._kept(before, after)
+        for name in ('manual_tasks', 'task_updates', 'records'): self.assertEqual(later[name], rows[name], name)
+        live = next(r for r in later['agent_items'] if r['id'] == row['id'])
+        self.assertEqual(live['state'], 'pending'); self.assertFalse(live['task_id'])
+        self.assertNotIn('school_same_receipt', json.loads(live['plan']))
+        with self.app.connect() as c, patch.object(agent, '_now', return_value=self.now):
+            self.assertEqual(agent._school_same_proof(self.app, c, row['id']), '')
+            self.assertEqual(len(self._child_tasks(c)), 1)
+        return json.loads(live['plan'])['school_task']
+
+    def test_p05_unchanged_event_reminder_is_the_one_affair_keeping_day_time_and_who_attends(self):
+        self._same(P05_ORIGINAL, P05_TITLE, '2026-11-05', P05_ORIGINAL + '再提醒一下，不另加活动。',
+                   ('11月5日19:30', '《亲子阅读会》', '请一位家长参加', '孩子不用参加'))
+
+    def test_p06_unchanged_explicit_no_handback_reminder_is_the_one_affair(self):
+        self._same(P06_ORIGINAL, P06_TITLE, '2026-11-04', P06_ORIGINAL + '再提醒一下，不另加表格。',
+                   ('《阅读回执》', '请家长签字', '不用交', '留在家里'))
+
+    def test_p05_event_name_is_no_learning_step_but_learning_outside_it_stays(self):
+        self.assertFalse(agent._LEARNING_ACTIVITY.search(agent._school_learning_text([P05_ORIGINAL])))
+        for text in ('会前阅读《小王子》第3章，再参加《亲子阅读会》。', '参加《亲子阅读会》前预习第3课。'):
+            self.assertTrue(agent._LEARNING_ACTIVITY.search(agent._school_learning_text([text])), text)
+        self.assertEqual(self._stays(P05_ORIGINAL, P05_TITLE, '2026-11-05', P05_ORIGINAL + '会前请孩子阅读《小王子》第3章。')['state'], 'review')
+
+    def test_p05_new_attendee_or_day_stays_for_the_parent(self):
+        self._stays(P05_ORIGINAL, P05_TITLE, '2026-11-05', '班务：11月5日19:30在教室举行《亲子阅读会》，请一位家长和孩子一起参加。')
+
+    def test_p05_moved_day_stays_for_the_parent(self):
+        self._stays(P05_ORIGINAL, P05_TITLE, '2026-11-05', '班务：11月6日19:30在教室举行《亲子阅读会》，请一位家长参加，孩子不用参加。')
+
+    def test_p06_handback_polarity_reads_explicit_exemption_apart_from_unknown_and_reminders(self):
+        read = agenda_handover = __import__('family_agenda')._handover_recipients
+        self.assertEqual(read('不用交，留在家里'), {('', True)})
+        self.assertEqual(read('无需交给数学老师'), {('数学老师', True)})
+        for unknown in ('别忘交', '不要忘了交', '如果不用交就留在家里', '可以不交'): self.assertEqual({n for _, n in read(unknown)}, {None}, unknown)
+        self.assertEqual(read('明天交回'), {('', False)})
+        covered = agenda_handover.__globals__['_recipients_covered']
+        self.assertTrue(covered({('', True)}, {('', True)}))
+        self.assertFalse(covered({('', False)}, {('', True)}))
+        self.assertFalse(covered({('', True)}, {('', False)}))
+        self.assertFalse(covered({('老师', True)}, {('', True)}))
+
+    def test_p06_flip_forgotten_or_conditional_handback_stays_for_the_parent(self):
+        for reminder in ('班务：《阅读回执》今晚请家长签字，明天交回。', '班务：《阅读回执》今晚请家长签字，别忘交。',
+                         '班务：《阅读回执》今晚请家长签字，如果不用交就留在家里。'):
+            with self.subTest(reminder=reminder):
+                self.setUp()
+                self._stays(P06_ORIGINAL, P06_TITLE, '2026-11-04', reminder)
+
+    def test_p06_new_signer_stays_for_the_parent(self):
+        self._stays(P06_ORIGINAL, P06_TITLE, '2026-11-04', '班务：《阅读回执》今晚请孩子签字，不用交，留在家里。')
