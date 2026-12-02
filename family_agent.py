@@ -3440,6 +3440,18 @@ def _school_same_spoken(text):
     return _SCHOOL_SAME_LABEL.sub(' ',re.sub(r'[“”「」『』"]','',re.sub(r'《[^》]{0,40}》',' ',text)))
 
 
+def _school_independent_excuse(phrase, plain):
+    """Whether one whole clause only excuses a step the affair never writes (不用背诵 beside a reading): a negation and its
+    excused words, no character of which the affair's own words hold (不用读了 beside 读 is a literal conflict), naming no
+    second action of their own (不用背诵但带笔 still asks 带笔) in the projection's negation vocabulary (family_agenda._NEGATABLE).
+    The one narrow proof both stages read; anything else stays for the change, step and coverage checks."""
+    found=re.fullmatch(r'\s*(?:也)?(?:不用|不需要|不需|无需|无须|不必)\s*([一-鿿]{1,6}?)(?:了|啦|吧)?\s*',phrase)
+    if not found or any(c in plain for c in found[1]):return False
+    import family_agenda
+    first=re.match(family_agenda._NEGATABLE,found[1])
+    return not re.search(family_agenda._NEGATABLE,found[1][first.end():] if first else found[1])
+
+
 def _school_same_changes(text, facts):
     """A change, new round or extra requirement the reminder itself says; a condition the task already states is repeated."""
     spoken=_school_same_spoken(text);plain=re.sub(r'[“”「」『』"]','',facts)
@@ -3447,10 +3459,8 @@ def _school_same_changes(text, facts):
         phrase=re.split(r'[，,。；;！!？?\n]',spoken[match.start():match.end()+8])[0]
         if phrase not in facts and phrase not in plain:
             # Excusing a step the affair never asks for (不用背诵 beside a reading) changes nothing; one any word of which it states keeps the guard.
-            excused=re.fullmatch(r'\s*(?:也)?(?:不用|不需要|不需|无需|无须|不必)\s*([\u4e00-\u9fff]{1,6}?)(?:了|啦|吧)?\s*',phrase)
-            # Code proves only a literal conflict (不用读了 beside 读); otherwise the model's same relation governs and same keeps
-            # every original requirement, so nothing is exempted.
-            if excused and not any(c in plain for c in excused[1]):continue
+            # A literal conflict (不用读了 beside 读) or a second action of its own (不用背诵但带笔) keeps the guard.
+            if _school_independent_excuse(phrase,plain):continue
             return True
     return False
 
@@ -3781,8 +3791,7 @@ def _school_literal_excuses_dropped(text, facts):
     sharing any character with the affair (不用读了, 不用读给家长听) is a literal conflict and stays for the change check."""
     plain=re.sub(r'[“”「」『』"]','',facts)
     def kept(m):
-        found=re.fullmatch(r'\s*(?:也)?(?:不用|不需要|不需|无需|无须|不必)\s*([\u4e00-\u9fff]{1,6}?)(?:了|啦|吧)?\s*',m[1])
-        return '' if found and not any(c in plain for c in found[1]) else m[0]
+        return '' if _school_independent_excuse(m[1],plain) else m[0]
     return re.sub(r'([^，,。；;！!？?\n]*)([，,。；;！!？?\n]|$)',kept,text)
 
 
