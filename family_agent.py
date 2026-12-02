@@ -3436,7 +3436,8 @@ def _school_polarity_flipped(said, facts):
 
     Who does the step is part of it (PRD 3.2 requirement units): an excused content whose part names its doers before the
     modal (孩子不用参加) is reversed only by a required part whose doers before that content include one of them or are unwritten
-    (请孩子参加、请准时参加); a required part naming only other doers (请一位家长参加) is another person's step, no reversal."""
+    (请孩子参加、请准时参加); a required part naming only other doers (请一位家长参加) is another person's step, no reversal.
+    The reminder restating an exemption the facts themselves state (same content, same doers) reverses nothing of them."""
     def actors(lead):return {_SCHOOL_UNIT_ACTORS[m.lastindex-1][0] for m in _SCHOOL_UNIT_ACTOR.finditer(lead)}
     def excused(text):
         out=[]
@@ -3447,7 +3448,8 @@ def _school_polarity_flipped(said, facts):
         return out
     def reversed_in(spared,required):
         return any(x in p and not (who and actors(p[:p.index(x)]) and not who&actors(p[:p.index(x)])) for x,who in spared for p in required)
-    return reversed_in(excused(facts),_school_polarity_parts(said)[0]) or reversed_in(excused(said),_school_polarity_parts(facts)[0])
+    own=excused(facts)
+    return reversed_in(own,_school_polarity_parts(said)[0]) or reversed_in([x for x in excused(said) if x not in own],_school_polarity_parts(facts)[0])
 
 
 # A relation unit says something about the message, never about the work: a speech act on the message itself (再发一遍、转一下、
