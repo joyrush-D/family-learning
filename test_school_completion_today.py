@@ -1336,6 +1336,90 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
         self.assertEqual(bool(row['task_id']), row['state'] == 'accepted')
         self.assertFalse({'2026-10-23'} & {t['due'] for t in tasks.values()})
 
+    CANCEL_FIX = '更正：兴趣班回执不用交了；原定10月23日19:00的家长会取消，不用到校。'
+    MATH = dict(title_quote='数学今晚完成练习册第3页第1、2题。', due='', evidence=[3], task_title='数学：练习册第3页第1、2题',
+                task_goal='完成练习册第3页第1、2题。', task_state='ready', task_reason='老师要求明确。', task_purpose='learning',
+                learning_subject='数学', task_change='new')
+    SAFETY = dict(title_quote='请家长10月22日前交回安全回执', due='', evidence=[1], task_title='交回安全回执', task_goal='交回安全回执。',
+                  task_state='ready', task_reason='老师要求明确。', task_purpose='admin', task_change='new')
+
+    def cancel_reply(self, notices, evidence=(1, 2), extra=()):
+        # The reply the cancel prompt asks for on a first batch: cancel/review naming no original, beside the meeting's reference.
+        return self.run_reply(notices, [
+            dict(title_quote='请家长10月22日前交回兴趣班回执', due='', evidence=list(evidence), task_title='交回兴趣班回执',
+                 task_goal='兴趣班回执不用交了。', task_state='review', task_reason='同一老师后发明确取消交回兴趣班回执。',
+                 task_purpose='admin', task_change='cancel', task_target_id=''),
+            dict(title_quote='原定10月23日19:00的家长会取消', due='', evidence=[1, 2], task_state='reference',
+                 task_reason='原定家长会已取消，无需行动。', task_purpose='optional', task_change='new'), *extra])
+
+    def school_rows(self):
+        with self.store._db() as c:
+            rows = [dict(r) for r in c.execute("SELECT * FROM agent_items WHERE kind='school' ORDER BY id")]
+            tasks = [dict(r) for r in c.execute('SELECT * FROM manual_tasks ORDER BY id')]
+        return rows, tasks
+
+    def test_first_batch_cancel_reply_goes_where_the_new_reply_goes_never_a_targetless_review_or_today(self):
+        notices = [('teacher-class', self.ORIGINAL), ('teacher-class', self.CANCEL_FIX), ('teacher-math', '数学今晚完成练习册第3页第1、2题。')]
+        self.cancel_reply(notices, extra=(self.MATH,))
+        rows, tasks = self.school_rows()
+        forms = [r for r in rows if '兴趣班回执' in r['title']]
+        self.assertEqual(len(forms), 1, 'one named history item');row = forms[0];plan = json.loads(row['plan']);brief = plan['school_task']
+        self.assertEqual((row['state'], row['task_id'], row['due'], brief['state'], brief['change'], brief['target_id']),
+                         ('pending', '', '', 'reference', 'new', ''), 'the same reference the proven new reply keeps')
+        self.assertIn('明确取消本项', brief['reason']);self.assertNotIn('请核对', brief['reason'])
+        self.assertEqual((plan['school_selection_receipt']['change'], plan['school_selection_receipt']['state']), ('cancel', 'review'),
+                         'the reply as given stays readable')
+        evidence = json.loads(row['evidence'])
+        self.assertEqual([e['ref'] for e in evidence], list(self.refs[:2]), 'both originals stay its named sources')
+        self.assertIn(self.ORIGINAL, evidence[0]['text']);self.assertIn(self.CANCEL_FIX, evidence[1]['text'])
+        self.assertFalse(any('兴趣班回执' in t['title'] + t['action'] for t in tasks), 'no current todo')
+        self.assertEqual([(t['title'], t['due']) for t in tasks], [('数学：练习册第3页第1、2题', '2026-10-21')], "the batch's new homework is kept")
+        self.assertFalse([r for r in rows if json.loads(r['plan'] or '{}').get('school_task', {}).get('state') == 'review'], 'no target-less parent review')
+        for day in ('2026-10-21', '2026-10-22'):
+            snap = self.app.calendar_snapshot(day, day)
+            self.assertFalse([x for x in snap.get('inbox', []) + snap.get('agenda', []) if '兴趣班回执' in json.dumps(x, ensure_ascii=False, default=str)], day)
+        # A re-tick, a re-read and the same input replayed add nothing and leave the history item as it was.
+        key = lambda found: ([(r['id'], r['state'], r['task_id'], r['due'], r['evidence']) for r in found[0]], [(t['id'], t['title'], t['due']) for t in found[1]])
+        agent.run_once(self.app, self.now)
+        payload, refs = owned_time_payload(self, notices, '2026-10-21T16:19:00+08:00')
+        self.assertEqual(list(refs), list(self.refs))
+        self.store.ingest(payload);agent.run_once(self.app, self.now)
+        self.assertEqual(key(self.school_rows()), key((rows, tasks)))
+
+    def test_first_batch_cancel_reply_without_its_whole_proof_stays_the_cancel_review(self):
+        meeting = '原定10月23日19:00的家长会取消，不用到校。'
+        cases = [
+            ('another_teacher', [('teacher-class', self.ORIGINAL), ('teacher-other', self.CANCEL_FIX)], (1, 2), ()),
+            ('cancel_sent_first', [('teacher-class', self.CANCEL_FIX), ('teacher-class', self.ORIGINAL)], (1, 2), ()),
+            ('open_postponement', [('teacher-class', self.ORIGINAL), ('teacher-class', '更正：兴趣班回执延期交回，时间另行通知；' + meeting)], (1, 2), ()),
+            ('two_forms_vague_cancel', [('teacher-class', '请家长10月22日前交回兴趣班回执。请家长10月22日前交回安全回执。10月23日19:00召开家长会。'),
+                                        ('teacher-class', '更正：回执不用交了；' + meeting)], (1, 2), (self.SAFETY,)),
+            ('restored_later', [('teacher-class', self.ORIGINAL), ('teacher-class', self.CANCEL_FIX),
+                                ('teacher-class', '通知：兴趣班回执仍按原要求交回。')], (1, 2, 3), ())]
+        for label, notices, evidence, extra in cases:
+            with self.subTest(label):
+                self.cancel_reply(notices, evidence, extra)
+                rows, tasks = self.school_rows()
+                forms = [r for r in rows if '兴趣班回执' in r['title']]
+                self.assertEqual(len(forms), 1)
+                brief = json.loads(forms[0]['plan'])['school_task']
+                self.assertEqual((forms[0]['task_id'], brief['state'], brief['change']), ('', 'review', 'cancel'), 'the cancel still waits for the parent')
+                self.assertNotIn('明确取消本项', brief['reason'])
+                self.assertFalse(any('兴趣班回执' in t['title'] + t['action'] for t in tasks))
+
+    def test_first_batch_cancel_proof_is_read_again_under_the_write(self):
+        from unittest import mock
+        answers = iter([True])
+        with mock.patch.object(agent, '_school_first_batch_cancel', side_effect=lambda *a, **k: next(answers, False)) as proof:
+            try:
+                self.cancel_reply([('teacher-class', self.ORIGINAL), ('teacher-class', self.CANCEL_FIX)])
+            except AssertionError:
+                pass  # the write refused the earlier proof: the batch waits for a fresh reading
+        self.assertGreaterEqual(proof.call_count, 2, 'proven on selection and again on the stored originals')
+        rows, tasks = self.school_rows()
+        self.assertFalse([r for r in rows if '兴趣班回执' in r['title'] and json.loads(r['plan'] or '{}').get('school_task', {}).get('state') == 'reference'])
+        self.assertFalse(any('兴趣班回执' in t['title'] + t['action'] for t in tasks))
+
 
 CLEAR_EN_GOAL = '今晚将课本第20页的对话朗读三遍；请家长听完后在这一页签字；明天早读检查。'
 # Root's frozen step-layout truth (fully fictional FROZEN-CARDS.json sha256 708277b0…61e5, TRUTH.json cf33805e…6274) for

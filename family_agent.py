@@ -5154,6 +5154,21 @@ def _school_own_cancelled(quote,cited):
     return False
 
 
+def _school_first_batch_cancel(quote,cited,known=()):
+    """Whether a cancel reply with no original to point at is only its own batch's proven withdrawal of one whole object.
+
+    Every cited original is a fully read text message (nothing unread, incomplete, recalled or attached), no listed saved task
+    or pending item cites one of them or names this object, and one teacher's strictly later message of the same source
+    withdraws this item's one whole object (_school_own_cancelled). Anything less keeps the cancel for the parent's review.
+    """
+    if not quote or len(cited)<2 or any(e.get('kind','text')!='text' or e.get('content_incomplete') or e.get('unread') or e.get('attachments')
+                                        for e in cited):return False
+    objects={_school_role_object(c) for c in re.split(r'[，,。；;！!？?\n]',quote) if c.strip() and _school_clause_roles(c)}
+    listed=[json.dumps(t,ensure_ascii=False,default=str) for t in known]
+    if any(json.dumps(e['ref']) in text for e in cited for text in listed) or any(o and o[-2:] in text for o in objects for text in listed):
+        return False
+    return _school_own_cancelled(quote,cited)
+
 def _school_own_due(quote,cited,others):
     """The due this item's own words prove when its reply gave none, or ''.
 
@@ -8557,6 +8572,13 @@ def _school_native_saved(items,evidence):
     for item in items:
         plan=item.get('plan',{});saved=plan.get('school_native_action');brief=plan.get('school_task',{})
         notice=plan.get('school_native_notice')
+        if (plan.get('school_selection_receipt') or {}).get('change')=='cancel' and brief.get('change')=='new' and brief.get('state')=='reference':
+            # A cancel reply kept as its first batch's reference is proven again on the stored originals of this write, never on the
+            # earlier read: a changed, unread, reordered or now bound original keeps the whole batch for a fresh reading.
+            if (saved or notice or plan.get('school_native_cover') or plan.get('school_pending_of') or brief.get('target_id')
+                    or not _school_first_batch_cancel(plan.get('school_date_quote',''),[e for e in evidence if e['ref'] in {q.get('ref') for q in item.get('evidence',[])}])):
+                raise AgentError('学校同批取消的保存依据已变化，整批未写入',409,'school_action_coverage')
+            continue
         if notice:
             # Located words kept as a review notice of one listed original (its saved task, or a program-bound pending item), or as
             # the ready repeat the saved-same reading proved on its saved basis (target_basis), which apply_school_same revalidates.
@@ -8921,12 +8943,20 @@ def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_
                 # Nor one another cited original changes, defers or cancels (another teacher, 另行通知, 不用交).
                 if borrowed(due) or due and len(cited_evidence)>1 and dated_quote and not _school_others_settled(dated_quote,cited_evidence):due=''
                 item['due']=due
-            if (not historical and not native_action and dated_quote and brief.get('change')=='new' and brief['state']!='reference'
-                    and _school_own_cancelled(dated_quote,cited_evidence)):
+            # A cancel reply naming no saved task and bound to no pending item is that same withdrawal only on the whole proof of
+            # its own fully read originals (_school_first_batch_cancel); any doubt keeps it the cancel review it was.
+            first_cancel=(raw_change=='cancel' and brief.get('change')=='cancel' and not raw_target and not brief.get('target_id')
+                          and pending_target is None and not item.get('plan',{}).get('school_native_notice'))
+            if (not historical and not native_action and dated_quote and brief['state']!='reference'
+                    and (brief.get('change')=='new' and _school_own_cancelled(dated_quote,cited_evidence)
+                         or first_cancel and _school_first_batch_cancel(dated_quote,cited_evidence,[*school_tasks,*school_pending]))):
                 # One teacher's own later words withdraw this very object (更正：兴趣班回执不用交了): its originals and the reason
-                # stay as reference, never a current todo nor a review asking the parent to confirm the cancel again.
+                # stay as reference, never a current todo nor a review asking the parent to confirm the cancel again. A first-batch
+                # cancel reply goes the same way, its reply kept in the receipt, and is proven again when saved (_school_native_saved).
                 due=item['due']='';uncertain_due=ambiguous_due=False
-                brief.update(state='reference',reason=brief['reason'][:300]+' 同一老师后续消息已明确取消本项，不生成待办；原消息与原要求保留。')
+                if first_cancel:item.setdefault('plan',{}).setdefault('school_date_quote',dated_quote)
+                reason=str(proposal.get('task_reason') or '')[:300] if first_cancel else brief['reason'][:300]
+                brief.update(state='reference',change='new',reason=reason+' 同一老师后续消息已明确取消本项，不生成待办；原消息与原要求保留。')
             target=next((t for t in school_tasks if t['id']==raw_target),None)
             if (uncertain_due and brief.get('change')=='append' and brief['state']=='ready'
                     and brief.get('target_basis') and not relative
