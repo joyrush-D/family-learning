@@ -3394,21 +3394,22 @@ def _school_units_differ(text, facts):
 
 # A concrete step's polarity (PRD 3.2 requirement units). An exemption word bound to the step in its own part (不用抄题、不需要再
 # 打印、不用家长签字、家长不用签字、今天不交) excuses it; a step whose own part (after the last 但/而/并/、) holds no exemption word is
-# required (要抄题、抄题、明天交); an exemption word there bound to something else (别忘了交、暂不要求家长签字、不会的题抄) leaves it
-# unknown. Read by step group, never by sentence: a word overlap (抄 in 不用抄题 and 要抄题) proves nothing of either polarity.
-_SCHOOL_STEP_EXEMPT=r'不用|不需要?|无需|无须|不必|不要|用不着|免|别|勿|不'
+# required (要抄题、抄题、明天交), as is one after a bare 不 negating its own other verb (不参加都交、不会的题抄); an exemption modal
+# there bound to something else (别忘了交、暂不要求家长签字、不用把题目抄下来) leaves it unknown. Read by step group, never by
+# sentence: a word overlap (抄 in 不用抄题 and 要抄题) proves nothing of either polarity.
+_SCHOOL_STEP_EXEMPT=r'不用|不需要?|无需|无须|不必|不要|用不着|免|别|勿'
 
 
 def _school_step_polarity(text):
     """{concrete step group (_SCHOOL_SAME_STEPS): {True required, False excused, None unknown}} of the text's own clauses."""
     found={}
-    bound=re.compile(r'(?:'+_SCHOOL_STEP_EXEMPT+r')(?:再|另外|另行|另|又|都|也|就|还)?(?:'+_SCHOOL_UNIT_ACTOR.pattern+r')?$')
+    bound=re.compile(r'(?:'+_SCHOOL_STEP_EXEMPT+r'|不)(?:再|另外|另行|另|又|都|也|就|还)?(?:'+_SCHOOL_UNIT_ACTOR.pattern+r')?$')
     for clause in re.split(r'[，,。；;！!？?\n]',text):
         blank=re.sub(r'《[^》]{0,40}》',lambda m:'_'*len(m[0]),clause)
         for g,group in enumerate(_SCHOOL_SAME_STEPS):
             for m in re.finditer(group,blank):
                 part=re.split(r'但|可是|却|而|并|且|同时|然后|以及|、',blank[:m.start()])[-1]
-                found.setdefault(g,set()).add(True if not re.search(_SCHOOL_STEP_EXEMPT,part) else False if bound.search(part) else None)
+                found.setdefault(g,set()).add(False if bound.search(part) else None if re.search(_SCHOOL_STEP_EXEMPT,part) else True)
     return found
 
 
@@ -3841,9 +3842,9 @@ def _school_restated_reason(said, facts, summary):
     and after acceptance."""
     said=_school_literal_excuses_dropped(said,facts)
     if _school_same_changes(said,facts):return _SCHOOL_CHANGED_REASON
-    if _school_polarity_flipped(said,facts):return '提醒把原事项中某一步的要做/免做改成了相反的要求，或读不出是否要做，不能当作重复提醒；原事项和提醒原文都保留。'
     if _school_same_unstated(said,facts):return '提醒写了原事项没有的要求或完成标准，不能只当作重复提醒；原事项和提醒原文都保留。'
     if _school_units_differ(said,facts):return '提醒中由谁做哪一步与原事项不一致（主体和动作对调或改变），不能当作重复提醒；原事项和提醒原文都保留。'
+    if _school_polarity_flipped(said,facts):return '提醒把原事项中某一步的要做/免做改成了相反的要求，或读不出是否要做，不能当作重复提醒；原事项和提醒原文都保留。'
     old=_school_counts(facts,bound=True)
     for value in (said,summary):
         if (not _school_named_objects(value).issubset(_school_named_objects(facts))
