@@ -1551,7 +1551,8 @@ def enrich(app,c,tasks):
         task['agenda']=metadata(app,c,owners.get(task['child'],''),task.get('original_title',task['title']),due,refs,focus,purpose,publication_ref=publication_ref,date_quote=date_quote,goal=goal,date_header=date_header,school_focus=school_focus,date_siblings=date_siblings,originals=originals,action=task.get('action',''),reminders=reminders,cleared=_focus_cleared(c,task['id']),school_action=task.get('original_action',task.get('action','')))
         if task.get('school_origin') and proposal is not None:
             # Each source's proven read: the item's own scope, or this card's provenance read as its whole original only.
-            reads=_source_reads(c,task,proposal,refs)
+            # Own scope stays the existing default (unmarked: Publication.task_id ?? the item's task); only provenance is marked.
+            reads={ref:v for ref,v in _source_reads(c,task,proposal,refs).items() if v=='source'}
             if reads:task['agenda']['publications']=[dict(p,read=reads[p['ref']]) if p['ref'] in reads else p for p in task['agenda']['publications']]
         # The latest confirmed updates on the task's current day decide its role: a later one moving no role on that same day
         # (只做第2题) keeps the earlier proven 交回; an update to another day ends the search (a parent's day reads as before).
