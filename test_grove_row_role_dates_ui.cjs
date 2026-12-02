@@ -48,7 +48,26 @@ assert.match(jiao,/grove-badge is-bring">明天交</);
 assert.deepEqual(chips(jiao),{visible:['due:明天交回','due:明天检查','check:明天核对'],sr:[]},'明天交 does not equal 交回/检查/核对; next_morning keeps each role word');
 assert.deepEqual(chips(row({lines:['明早交。'],facts:[{role:'submit',label:'交',value:'2026-11-05',known:true}]})).visible,[],'identical visible 明天交 wording once');
 assert.deepEqual(chips(row({lines,facts:[{role:'submit',label:'交',value:'2026-11-05',known:true}]})).visible,['submit:明天交'],'without that badge the submit is visible');
-assert.deepEqual(chips(row({lines,facts:[{role:'due',label:'截止',state:'next_morning',value:'2026-11-05',known:true}]})).visible,['due:明天交'],'plain next-morning deadline keeps 明天交');
+// next_morning is only the time 明天; the action comes from the fact's own saved role/kind/label. A plain work deadline (typed
+// deadline or untyped 截止) reads 明天截止 and never gains an invented 交, so a literal 明天交 badge does not swallow it either.
+for(const f of [{role:'due',label:'截止',state:'next_morning',value:'2026-11-05',known:true},{role:'due',kind:'deadline',label:'截止',state:'next_morning',value:'2026-11-05',known:true}]){
+ const v=chips(row({lines,facts:[f]})).visible;
+ assert.deepEqual(v,['due:明天截止'],'plain next-morning deadline reads 明天截止');assert(!v.some(x=>/交/.test(x)),'a plain deadline is never a handback');
+ assert.deepEqual(chips(row({lines:['明早交。'],facts:[f]})).visible,['due:明天截止'],'a literal 明天交 badge is not the same action as a plain deadline');
+}
+// Each next_morning role word, read from the shared helper: its own saved meaning; an unknown action stays the bare time.
+const word=(f,extra={})=>vm.runInContext('groveRowFactWords',ctx)({value:'2026-11-05',known:true,state:'next_morning',...f,...extra},'2026-11-04');
+for(const [f,w] of [[{role:'due',kind:'deadline',label:'截止'},'明天截止'],[{role:'due',label:'截止'},'明天截止'],[{role:'due',label:'完成'},'明天截止'],
+ [{role:'due',kind:'handback',label:'交回'},'明天交回'],[{role:'due',kind:'handback'},'明天交回'],[{role:'due',kind:'bring',label:'带来'},'明天带来'],
+ [{role:'due',kind:'inspection',label:'检查'},'明天检查'],[{role:'check',label:'核对'},'明天核对'],[{role:'complete',label:'完成'},'明天完成'],
+ [{role:'submit',label:'先提交'},'明天交'],[{role:'other'},'明天']])assert.equal(word(f),w,'next_morning word '+JSON.stringify(f));
+assert.equal(word({role:'due',kind:'deadline',label:'截止'},{state:''}),'明天截止','a plain deadline reads the same with or without next_morning');
+// The status pill helper shares the same words (plain deadline 明天截止; bring/handback keep theirs).
+vm.runInContext(cut(cal,'function groveStatusHTML(r){','// 家庭安排是家长自己的计划'),ctx);
+const pill=f=>vm.runInContext('groveStatusHTML',ctx)({when:'later',facts:[{value:'2026-11-05',known:true,state:'next_morning',...f}]}).replace(/<[^>]*>/g,'');
+assert.equal(pill({role:'due',kind:'deadline',label:'截止'}),'明天截止','status: plain deadline is not 明天交');
+assert.equal(pill({role:'due',kind:'bring',label:'带来'}),'明天带来','status: bring keeps 带来');
+assert.equal(pill({role:'due',kind:'handback',label:'交回'}),'明天交回','status: handback keeps 交回');
 // Overdue role dates keep their role word; two different roles overdue by the same days are not one chip.
 const late={value:'2026-11-03',state:'overdue',known:true};
 assert.deepEqual(chips(row({lines,facts:[{...handback,...late},{role:'check',label:'核对',...late},{role:'due',label:'截止',...late}]})).visible,
@@ -70,4 +89,16 @@ ctx.grovePlanBadgeHTML=()=>null;
 assert.deepEqual(chips(row({lines,__spanHTML:'<div class="grove-span"></div>',facts:[{...complete,value:'2026-11-06'},{...handback,value:'2026-11-07'}]})).visible,['due:周六交回'],'span keeps handback only');
 // Closed and cancelled rows add no new visible date reminder.
 for(const extra of [{closed:true},{status:'cancelled'}])assert.deepEqual(chips(row({lines,...extra,facts:[complete,handback]})),{visible:[],sr:['complete:今天完成','due:明天交回']},'closed/cancelled stay quiet');
+// Root's trigger with the REAL span helpers in place of the stubs above: published 11/4, a plain typed deadline next_morning
+// and a 明天带 line. The bring badge keeps the actual span empty, so the deadline stays a visible 明天截止, never 明天交.
+const stubSpan=ctx.groveSpanHTML,stubInfo=ctx.groveSpanInfo;
+vm.runInContext(cut(cal,'function groveDatePart(v){','function groveSpanSummary(r){'),ctx);
+assert(vm.runInContext('groveSpanHTML',ctx)!==stubSpan&&vm.runInContext('groveSpanInfo',ctx)!==stubInfo,'actual span helpers replace the stubs');
+const trigger={lines:['完成数学《计算小卡》第4页第1—6题。','明天带《订正本》。'],facts:[{role:'published',label:'发布',value:'2026-11-04 15:50',known:true},
+ {role:'due',kind:'deadline',label:'截止',value:'2026-11-05',known:true,state:'next_morning'}]};
+const triggerRow=row(trigger);
+assert.equal(vm.runInContext('groveSpanHTML',ctx)(Object.assign({id:'AGENT-x',title:'数学：完成《计算小卡》第4页1—6题',subject:'数学',category:'school',kind:'task'},trigger)),'','actual span is empty here');
+assert.match(triggerRow,/grove-badge is-bring">明天带</);
+assert.deepEqual(chips(triggerRow),{visible:['due:明天截止'],sr:[]},'the plain deadline stays visible as 明天截止');
+assert.doesNotMatch(triggerRow,/明天交/,'no invented handback on the row');
 console.log('grove row role dates ok');
