@@ -1023,11 +1023,23 @@ class AdminReminderSameAffairTests(unittest.TestCase):
     _kept = SameReminderIndependentExemptionTests._kept
     TABLES = SameReminderIndependentExemptionTests.TABLES
 
-    def _adopted(self, text, title, due):
+    def _adopted(self, text, title, due, subject='', purpose='admin', auto=False):
         self.now = dt.datetime(2026, 11, 4, 15, 50, tzinfo=agent.TZ)
         row = self._candidate(11, text, source='synthetic-qq', platform='qq', publisher='synthetic-teacher-a', due=due, title=title,
-                              goal=text, subject='', purpose='admin')
-        task_id = self.store.act(dict(id=row['id'], action='accept'))['task_id']
+                              goal=text, subject=subject, purpose=purpose)
+        if auto:
+            # The normal first intake: the ready reply is adopted by the refresh tick itself, never by a parent's accept.
+            plan = json.loads(row['plan'])
+            self.assertEqual(plan['school_task']['state'], 'ready', plan['school_task'].get('reason'))
+            self.assertFalse(plan.get('school_learning'))
+            self.assertEqual(self._refresh()['created'], 1)
+            with self.app.connect() as c:
+                state, task_id = c.execute('SELECT state, task_id FROM agent_items WHERE id=?', (row['id'],)).fetchone()
+                self.assertEqual((state, bool(task_id), len(self._child_tasks(c))), ('accepted', True, 1))
+            task = self._saved(task_id)[0]
+            self.assertEqual((task['agenda']['due_on'], task['agenda']['due_kind']), (due, 'event'))
+        else:
+            task_id = self.store.act(dict(id=row['id'], action='accept'))['task_id']
         with self.app.connect() as c: focus = next(t for t in self.app.tasks(c) if t['id'] == task_id)['focus']
         agent.family_task_focus.save(self.app, dict(id=task_id, version=focus['version'], request_key='synthetic-admin-arranged', mode='waiting',
             next_action='保留家长安排：晚饭后处理', waiting_for='等虚构家长回家', review_on='2026-11-04', scheduled_on='2026-11-04', box='inbox'))
@@ -1036,14 +1048,14 @@ class AdminReminderSameAffairTests(unittest.TestCase):
         self.now = dt.datetime(2026, 11, 4, 18, 15, tzinfo=agent.TZ)
         return row, task_id, record
 
-    def _remind(self, task_id, text, title, due):
+    def _remind(self, task_id, text, title, due, subject='', purpose='admin', **_):
         return self._candidate(12, text, source='synthetic-qq', platform='qq', publisher='synthetic-teacher-a', change='same', target=task_id,
-                               due=due, title=title, goal=text, subject='', purpose='admin')
+                               due=due, title=title, goal=text, subject=subject, purpose=purpose)
 
-    def _same(self, text, title, due, reminder, kept_words):
-        original, task_id, record = self._adopted(text, title, due)
+    def _same(self, text, title, due, reminder, kept_words, **adopt):
+        original, task_id, record = self._adopted(text, title, due, **adopt)
         before, rows = self._saved(task_id)
-        row = self._remind(task_id, reminder, title, due)
+        row = self._remind(task_id, reminder, title, due, **adopt)
         brief = json.loads(row['plan'])['school_task']
         self.assertEqual((brief['state'], brief['change'], brief['target_id']), ('ready', 'same', task_id))
         with self.app.connect() as c, patch.object(agent, '_now', return_value=self.now):
@@ -1069,10 +1081,10 @@ class AdminReminderSameAffairTests(unittest.TestCase):
         self.assertEqual(self._refresh()['created'], 0)
         self.assertEqual(self._saved(task_id)[1], later)
 
-    def _stays(self, text, title, due, reminder):
-        original, task_id, record = self._adopted(text, title, due)
+    def _stays(self, text, title, due, reminder, **adopt):
+        original, task_id, record = self._adopted(text, title, due, **adopt)
         before, rows = self._saved(task_id)
-        row = self._remind(task_id, reminder, title, due)
+        row = self._remind(task_id, reminder, title, due, **adopt)
         self.assertEqual(self._refresh()['created'], 0)
         after, later = self._saved(task_id)
         self.assertEqual((after['action'], after['source']), (before['action'], before['source'])); self._kept(before, after)
@@ -1126,3 +1138,54 @@ class AdminReminderSameAffairTests(unittest.TestCase):
 
     def test_p06_new_signer_stays_for_the_parent(self):
         self._stays(P06_ORIGINAL, P06_TITLE, '2026-11-04', '班务：《阅读回执》今晚请孩子签字，不用交，留在家里。')
+
+    # ROOT followup-02 (fictional): D03 a reminder's own message count, D04 an unquoted attended event on its first normal intake.
+    def test_d03_the_reminders_own_message_count_is_no_task_count(self):
+        self._same(D03_ORIGINAL, D03_TITLE, '2026-11-04', D03_REMINDER, ('今晚填写《叶片观察卡》A栏', '明天带来原卡', '不用交给老师'), **SCIENCE)
+
+    def test_d03_a_real_count_or_handback_in_the_same_clause_stays_for_the_parent(self):
+        self.assertEqual(agent._school_relation_body('再提醒一次：科学今晚填写A栏，19:30前完成。')[0], '科学今晚填写A栏，19:30前完成。')
+        for reminder in ('再提醒一次：科学今晚填写《叶片观察卡》A栏两次，明天带来原卡，不用交给老师。',
+                         '再提醒一次：科学今晚填写《叶片观察卡》A栏，明天带来原卡交给老师。'):
+            with self.subTest(reminder=reminder):
+                self.setUp()
+                self._stays(D03_ORIGINAL, D03_TITLE, '2026-11-04', reminder, **SCIENCE)
+
+    def test_d04_unquoted_attended_event_is_no_learning_step_but_learning_outside_it_stays(self):
+        def learning(text):
+            read = agent._school_learning_text([text])
+            return agent._LEARNING_ACTIVITY.search(read) or agent._LEARNING_ACTION.search(read)
+        for text in (D04_ORIGINAL, P05_ATTEND, D04_TITLE): self.assertFalse(learning(text), text)
+        for text in ('会前阅读第3章，再参加亲子阅读会。', '参加亲子阅读会后朗读课文两遍。', '举行亲子阅读会，请孩子阅读《小王子》第3章。'):
+            self.assertTrue(learning(text), text)
+
+    def test_d04_unquoted_event_first_normal_intake_is_one_todo_and_its_unchanged_reminder_folds(self):
+        self._same(D04_ORIGINAL, D04_TITLE, '2026-11-05', D04_ORIGINAL + '再提醒一下，不另加活动。',
+                   ('11月5日19:30', '亲子阅读会', '请一位家长参加', '孩子不用参加'), auto=True)
+
+    def test_p05_attending_word_order_first_normal_intake_keeps_its_event_day_and_folds(self):
+        self._same(P05_ATTEND, D04_TITLE, '2026-11-05', P05_ATTEND + '再提醒一下，不另加活动。',
+                   ('11月5日19:30参加亲子阅读会', '地点是教室', '请一位家长参加', '孩子不用参加'), auto=True)
+
+    def test_d04_auto_adopted_event_with_a_moved_day_or_new_attendee_stays_for_the_parent(self):
+        for reminder in ('班务：11月6日19:30在教室举行亲子阅读会，请一位家长参加，孩子不用参加。',
+                         '班务：11月5日19:30在教室举行亲子阅读会，请一位家长和孩子一起参加。'):
+            with self.subTest(reminder=reminder):
+                self.setUp()
+                self._stays(D04_ORIGINAL, D04_TITLE, '2026-11-05', reminder, auto=True)
+
+    def test_attendance_binds_a_day_only_to_a_requested_positive_attendance(self):
+        held = __import__('family_agenda')._held_events
+        self.assertEqual({v for v, _ in held(P05_ATTEND, '2026-11-04')}, {'2026-11-05'})
+        for text in ('班务：11月5日19:30孩子不用参加亲子阅读会，请一位家长参加。', '班务：11月5日19:30参加亲子阅读会的名单已公布。',
+                     '班务：11月5日19:30参加亲子阅读会，11月6日参加家长会，请一位家长参加。'):
+            self.assertEqual(held(text, '2026-11-04'), [], text)
+
+
+D03_ORIGINAL = '科学：今晚填写《叶片观察卡》A栏，明天带来原卡，不用交给老师。'
+D03_REMINDER = '再提醒一次：科学今晚填写《叶片观察卡》A栏，明天带来原卡，不用交给老师。要求不变。'
+D03_TITLE = '科学：填写《叶片观察卡》A栏'
+SCIENCE = dict(subject='科学', purpose='learning')
+D04_ORIGINAL = '班务：11月5日19:30在教室举行亲子阅读会，请一位家长参加，孩子不用参加。'
+D04_TITLE = '班务：参加亲子阅读会'
+P05_ATTEND = '班务：11月5日19:30参加亲子阅读会，地点是教室，请一位家长参加，孩子不用参加。'
