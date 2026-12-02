@@ -1167,6 +1167,10 @@ class AdminReminderSameAffairTests(unittest.TestCase):
         self._same(P05_ATTEND, D04_TITLE, '2026-11-05', P05_ATTEND + '再提醒一下，不另加活动。',
                    ('11月5日19:30参加亲子阅读会', '地点是教室', '请一位家长参加', '孩子不用参加'), auto=True)
 
+    def test_p05_direct_dated_attendance_without_a_role_clause_is_one_auto_todo_and_its_reminder_folds(self):
+        self._same(P05_NO_ROLE, D04_TITLE, '2026-11-05', P05_NO_ROLE + '再提醒一下，不另加活动。',
+                   ('11月5日19:30参加亲子阅读会', '地点是教室'), auto=True)
+
     def test_d04_auto_adopted_event_with_a_moved_day_or_new_attendee_stays_for_the_parent(self):
         for reminder in ('班务：11月6日19:30在教室举行亲子阅读会，请一位家长参加，孩子不用参加。',
                          '班务：11月5日19:30在教室举行亲子阅读会，请一位家长和孩子一起参加。'):
@@ -1177,6 +1181,9 @@ class AdminReminderSameAffairTests(unittest.TestCase):
     def test_attendance_binds_a_day_only_to_a_requested_positive_attendance(self):
         held = __import__('family_agenda')._held_events
         self.assertEqual({v for v, _ in held(P05_ATTEND, '2026-11-04')}, {'2026-11-05'})
+        # The direct dated instruction is its own request; another whole event's cancellation never cancels this one.
+        for text in (P05_NO_ROLE, '班务：11月5日19:30参加亲子阅读会，请一位家长参加。现通知亲子阅读会筹备会议取消。'):
+            self.assertEqual({v for v, _ in held(text, '2026-11-04')}, {'2026-11-05'}, text)
         for text in ('班务：11月5日19:30孩子不用参加亲子阅读会，请一位家长参加。', '班务：11月5日19:30参加亲子阅读会的名单已公布。',
                      '班务：11月5日19:30参加亲子阅读会，11月6日参加家长会，请一位家长参加。',
                      '班务：11月5日19:30参加亲子阅读会，请一位家长参加。现通知该亲子阅读会取消。',
@@ -1191,3 +1198,4 @@ SCIENCE = dict(subject='科学', purpose='learning')
 D04_ORIGINAL = '班务：11月5日19:30在教室举行亲子阅读会，请一位家长参加，孩子不用参加。'
 D04_TITLE = '班务：参加亲子阅读会'
 P05_ATTEND = '班务：11月5日19:30参加亲子阅读会，地点是教室，请一位家长参加，孩子不用参加。'
+P05_NO_ROLE = '班务：11月5日19:30参加亲子阅读会，地点是教室。'

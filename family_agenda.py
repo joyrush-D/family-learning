@@ -276,7 +276,8 @@ _EVENT_OTHER_DAY=(r'(?:'+_EVENT_DAY+r')\s*(?:[（(][^）)]*[）)])?\s*版(?!画)
 def _event_names(event):
     """The held event's own names in its clause: the words before its day or place (家长会定于… → 家长会) and after 举行."""
     cut=r'(?:'+_EVENT_DAY+r')|[\d\s：:（）()]|(?:定|将|拟|计划|安排|暂定|初定|原定)?(?:于|在)|暂定|初定|原定|举行|召开|举办|不是|并非|不'
-    return [p for p in re.split(cut,event) if len(p)>=2][:1]+re.findall(r'(?:举行|召开|举办)([^\d\s：:（）()]{2,})',event)
+    # The object an attending clause names (…19:30参加亲子阅读会 → 亲子阅读会) is that event's own name too, as after 举行.
+    return [p for p in re.split(cut,event) if len(p)>=2][:1]+re.findall(r'(?:举行|召开|举办|参加|出席)([^\d\s：:（）()]{2,})',event)
 
 
 def _event_mention(event):
@@ -399,8 +400,12 @@ def _held_events(text,published):
         # Only where no clause holds an event: its day bound to attending the named event at that time (11月5日19:30参加…会).
         # Nothing but a time of day or a place may stand between: 10月24日前参加…筹备会议 is another action's deadline,
         # …前确认是否参加… a confirmation, 孩子不用参加 no attending; each still needs the attendance request below.
-        if not held:held=[n for n,c in enumerate(clauses) if re.search(r'(?:'+_EVENT_DAY+r')'+_ATTEND_AT+r'(?:参加|出席)'
-                                                                       r'[^，,]{0,16}?(?:(?<!参)会|讲座|活动|典礼|仪式|比赛|开放日)',c)]
+        # That clause, ending at its event (no 的名单已公布 after it), is itself the instruction to attend: no other request needed.
+        attended=False
+        if not held:
+            held=[n for n,c in enumerate(clauses) if re.search(r'(?:'+_EVENT_DAY+r')'+_ATTEND_AT+r'(?:参加|出席)'
+                                                               r'[^，,]{0,16}?(?:(?<!参)会|讲座|活动|典礼|仪式|比赛|开放日)\s*$',c)]
+            attended=bool(held)
         # Who attends may be asked in the very next sentence when it names no day (…学校报告厅。每家一位家长参加，孩子不用来。).
         following=sentences[at+1] if at+1<len(sentences) else ''
         if (not re.search(_ATTEND_REQUEST,sentence) and re.search(_ATTEND_REQUEST,following) and not re.search(_DAY_WORDS,following)
@@ -408,7 +413,7 @@ def _held_events(text,published):
                 # …unless it names another event (讲座定在…。另一个家长会每家一位家长参加): that attending is not this event's.
                 and not re.search(r'(?<!参)会|讲座|活动|典礼|仪式|比赛|开放日',re.sub('|'.join(map(re.escape,_event_names(clauses[held[0]]))) or '$^','',following))):
             sentence=sentence+'，'+following;clauses=clauses+[c for c in re.split(r'[，,]',following) if c.strip()]
-        if len(values)!=1 or '' in values or len(held)!=1 or not re.search(_ATTEND_REQUEST,sentence):continue
+        if len(values)!=1 or '' in values or len(held)!=1 or not (attended or re.search(_ATTEND_REQUEST,sentence)):continue
         value=next(iter(values));event=clauses[held[0]]
         if (anchor and value<anchor or re.search(_EVENT_STATE,event) or re.search(_EVENT_OTHER_DAY,event)
                 or re.search(r'(?:不是|并非|而非|并不在|不在|不于|不会在)\s*(?:于|在)?\s*(?:'+_EVENT_DAY+r')|(?:不|未|没有?|无法|不能|不会|不再)\s*(?:如期|按时|正常)?\s*(?:举行|召开|举办)',event)
@@ -2385,7 +2390,12 @@ def _restatement_covered(said,basis,facts=''):
     # Polarity kept apart: a required clause is proven only by the originals' required parts, an excused one only by their own
     # excused parts (要抄题 is never covered by 不用抄题's characters).
     required,excused,_=F._school_polarity_parts(basis)
-    kept=_RESTATE_STRIP.sub('',''.join(required));spared=[_RESTATE_STRIP.sub('',x) for x in excused]
+    # A scope the adopted originals themselves leave for later (family_agent._SCHOOL_SCOPE_DEFERRED: 范围由老师明天再说) is restated
+    # by that same deferral in other words (范围还没定), read as the one contract on both sides, and a clause only saying more is
+    # told later (等明天另行通知) restates it too. A scope the originals state, or one the notice states itself, stays literal.
+    deferred=bool(re.search(F._SCHOOL_SCOPE_DEFERRED,basis))
+    def scoped(value):return re.sub(F._SCHOOL_SCOPE_DEFERRED,'范围待定',value) if deferred else value
+    kept=_RESTATE_STRIP.sub('',''.join(scoped(x) for x in required));spared=[_RESTATE_STRIP.sub('',x) for x in excused]
     # Clause by clause, only requirement units are proven: a clause holding nothing but this notice's relation to the earlier
     # one (family_agent._school_relation_body, the one contract a saved task's and a pending item's reminder read: 提醒一次、
     # 不另加题 while its 题 is restated) is set aside here as there. The whole notice still decides objects, counts, signers,
@@ -2401,11 +2411,11 @@ def _restatement_covered(said,basis,facts=''):
     def rest(clause):
         if facts:
             clause=re.sub('各(?=('+_RESTATE_COUNT+'))',lambda m:'' if re.search('各[^，,。；;！!？?\n]{0,2}?'+re.escape(m[1]),flat) else m[0],clause)
-        words=_RESTATE_STRIP.sub('',clause)
+        words=_RESTATE_STRIP.sub('',scoped(clause))
         return _RESTATE_STILL.sub('',words) if facts else words
     def covered(clause):
         words=rest(clause)
-        if not words:return True
+        if not words or deferred and not re.sub(F._SCHOOL_LATER_WORD,'',words):return True
         return any(words in x for x in spared) if F._school_polarity_parts(clause)[1] else words in kept
     return all(covered(clause) for clause in re.split(r'[，,。；;！!？?\n：:、]',own))
 
