@@ -1517,7 +1517,10 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
     MREM = '数学《计算小卡》第4页第1—4题，今晚做完，不用抄题，直接写得数，明天交。再提醒一下，不另加题。'
     MCUR = ('数学：完成《计算小卡》第4页第1—3题', '今晚完成数学《计算小卡》第4页第1—3题；第4题不做。\n不用抄题，直接写得数。\n明天交。')
 
-    def _units(self, original, current, reminder, sent, fix=False):
+    X02 = '数学《计算小卡》第4页，第4题也做，今晚做完，明天交。再提醒一下，不另加题。'
+    U13 = '数学《计算小卡》第4页第1—3题，第4题不做，今晚做完，不用抄题，直接写得数，明天交。再提醒一下，不另加题。'
+
+    def _units(self, original, current, reminder, sent, fix=False, title=None):
         import family_agent
         f = self._store('2026-11-04T18:30:00+08:00')
         (f.data / 'agent.json').write_text(json.dumps({'enabled': True, 'sources': [self.QQ, self.WXS]}))
@@ -1538,7 +1541,7 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         with f.app.connect() as c: before = [t for t in f.app.tasks(c) if t['id'] == task_id][0]
         late = self._put(f, self.QQ, 'u-3', sent, reminder, 'synthetic-math-qq')
         # The reply restates the reminder's own title, as a model reply does (第1—4题 for the math reminder).
-        title = '数学：完成《计算小卡》第4页第1—4题' if fix else current[0]
+        title = title or ('数学：完成《计算小卡》第4页第1—4题' if fix else current[0])
         pending = self._save(f, 'u-late', title, reminder, '2026-11-05', [(late, reminder)], change='same', target=task_id, state='review', quote=reminder)
         with f.store._db() as c: c.execute('UPDATE agent_messages SET processed=1 WHERE source_id IN (?,?)', (self.QQ['id'], self.WXS['id']))
         return dict(f=f, task_id=task_id, before=before, late=late, first=first, refs=refs, pending=pending, said=reminder, source=self.QQ)
@@ -1547,7 +1550,11 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         cases = (('unlisted step reversed', (self.ART[0], self.ART[2], self.ART[1], '2026-11-04T18:15:00+08:00'), {}, 'review'),
                  ('newer reminder of the superseded range', (self.M0, self.MCUR, self.MREM, '2026-11-04T18:00:00+08:00'), dict(fix=True), 'review'),
                  ('older reminder of the superseded range', (self.M0, self.MCUR, self.MREM, '2026-11-04T16:00:00+08:00'), dict(fix=True), 'history'),
-                 ('unchanged with its own exemption', (self.SCI[0], self.SCI[2], self.SCI[1], '2026-11-04T18:15:00+08:00'), {}, 'same'))
+                 ('unchanged with its own exemption', (self.SCI[0], self.SCI[2], self.SCI[1], '2026-11-04T18:15:00+08:00'), {}, 'same'),
+                 ('newer reminder making the excused 4th required', (self.M0, self.MCUR, self.X02, '2026-11-04T18:00:00+08:00'),
+                  dict(fix=True, title='数学：《计算小卡》第4页第4题也做'), 'review'),
+                 ('newer unchanged reminder of the current 1—3 and 4th excused', (self.M0, self.MCUR, self.U13, '2026-11-04T18:00:00+08:00'),
+                  dict(fix=True, title='数学：完成《计算小卡》第4页第1—3题'), 'same'))
         for name, args, kwargs, expected in cases:
             with self.subTest(name):
                 r = self._units(*args, **kwargs); before = self._state(r['before'])
@@ -1574,6 +1581,15 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
                         state = self._tick(r)
                         if expected == 'review': self.assertEqual(state[0], 'pending')
                         else: self.assertEqual(state, ('accepted', r['task_id']))
+
+    def test_unit_polarity_is_bound_to_its_own_step(self):
+        import family_agent
+        pol = lambda text, g=-1: [u[4] for u in family_agent._school_units(text).get(len(family_agent._SCHOOL_UNIT_STEPS) + g if g < 0 else g, [])]
+        self.assertEqual(pol('第4题不做'), [False]); self.assertEqual(pol('第4题也做'), [True]); self.assertEqual(pol('只做第1—3题'), [True])
+        self.assertEqual(pol('《不必赶路》今晚读两遍', 1), [True]); self.assertEqual(pol('秋游回执参加、不参加都交', 0), [True])
+        self.assertEqual(pol('周五别忘交', 0), [True]); self.assertEqual(pol('不用把题目抄下来', 9), [None])
+        self.assertTrue(family_agent._school_units_differ('第4题也做', self.MCUR[0] + '\n' + self.MCUR[1]))
+        self.assertFalse(family_agent._school_units_differ('第4题不做，今晚做完', self.MCUR[0] + '\n' + self.MCUR[1]))
 
     def test_the_relation_unit_reads_only_a_restated_denied_count_unit(self):
         import family_agent, family_agenda

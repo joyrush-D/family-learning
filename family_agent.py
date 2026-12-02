@@ -3361,13 +3361,23 @@ def _school_units(text):
                 else:loose.append(clause[a:b])
                 continue
             for n,(at,stop,g) in enumerate(kept):
-                found.append([a+at,g,clause[a+(kept[n-1][1] if n else 0):a+(kept[n+1][0] if n+1<len(kept) else b-a)],a])
+                found.append([a+at,g,clause[a+(kept[n-1][1] if n else 0):a+(kept[n+1][0] if n+1<len(kept) else b-a)],a,blank[a+(kept[n-1][1] if n else 0):a+at]])
         if found and loose:found[0][2]=''.join(loose)+found[0][2]
-        for at,g,words,part in found:
+        for at,g,words,part,lead in found:
             actor=[a for p,a,received in actors if p<at and (not received or p>=part)];before=list(_SCHOOL_UNIT_DAY.finditer(clause[:at]))
             units.setdefault(g,[]).append((actor[-1] if actor else '',frozenset(_school_counts(words)),frozenset(_school_named_objects(words)),
-                                           frozenset(_school_unit_days(words) or (_school_unit_days(before[-1][0]) if before else set()))))
+                                           frozenset(_school_unit_days(words) or (_school_unit_days(before[-1][0]) if before else set())),_school_unit_polarity(lead)))
     return units
+
+
+# A unit's own polarity, bound to its step and nothing else: the words between the step and the part's start (or the step
+# before it), titles blanked (《不必赶路》 negates nothing). An exemption modal or a bare 不 right before the step (第4题不做、不用抄题、
+# 家长不用签字、不用家长签字) excuses it; a negated forgetting (别忘交) asserts it; a bare 不 on another verb (不参加都交) leaves it
+# required; an exemption modal bound to something else (不用把题目抄下来) leaves it unknown, and an unknown unit proves nothing.
+def _school_unit_polarity(lead):
+    lead=re.sub(r'(?:'+_SCHOOL_EXEMPT+r'|千万别|千万不要)忘(?:记|掉|了)*','',re.sub(r'\s+','',lead))
+    if re.search(r'(?:'+_SCHOOL_EXEMPT+r'|不)(?:再|另外|另行|另|又|都|也|就|还|先)*(?:'+_SCHOOL_UNIT_ACTOR.pattern+r')?$',lead):return False
+    return None if re.search(_SCHOOL_EXEMPT,lead) else True
 
 
 def _school_units_differ(text, facts):
@@ -3380,8 +3390,9 @@ def _school_units_differ(text, facts):
     said,own=_school_units(text),_school_units(facts)
     def counted(value,values):n,u=value;return any(n==m and (u==v or not u or not v) for m,v in values)
     def fits(unit,other):
-        (actor,counts,objects,days),(o_actor,o_counts,o_objects,o_days)=unit,other
-        return ((not actor or not o_actor or actor==o_actor) and (not counts or not o_counts or all(counted(c,o_counts) for c in counts))
+        (actor,counts,objects,days,polarity),(o_actor,o_counts,o_objects,o_days,o_polarity)=unit,other
+        # The same polarity, proven on both sides: 第4题也做 never fits 第4题不做, and an unknown one fits nothing.
+        return (polarity is not None and polarity==o_polarity and (not actor or not o_actor or actor==o_actor) and (not counts or not o_counts or all(counted(c,o_counts) for c in counts))
                 and (not objects or not o_objects or objects<=o_objects) and (not days or not o_days or days<=o_days))
     def pool(unit,others):
         # A field the reminder states is matched only by a task unit stating that field too, while any task unit of this step
