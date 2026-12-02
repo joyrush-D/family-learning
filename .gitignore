@@ -10,6 +10,7 @@
 !/test_app.py
 !/test_archive_child_ui.cjs
 !/test_grove_role_badges_ui.cjs
+!/test_grove_row_role_dates_ui.cjs
 !/test_grove_later_open_ui.cjs
 !/test_projection_perf.py
 !/test_day_material_holds.py

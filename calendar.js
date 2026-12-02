@@ -737,15 +737,27 @@ function groveRowHTML(r){
  // 徽章：行内约束 + 计划（最多 4 个，多的 +N）；日期事实仍放在 .grove-chips[data-fact] 里（既有测试/读屏依赖），
  // 视觉上与徽章同一行（CSS display:contents），并去掉与徽章重复的词，长句留给详情。
  const factChipsRaw=(r.facts||[]).filter(f=>['due','submit','check','complete'].includes(f.role))
-  .map(f=>({label:groveRowFactWords(f,today),state:f.state,role:f.role})).filter(x=>x.label);
+  .map(f=>({label:groveRowFactWords(f,today),state:f.state,role:f.role,known:!!f.known&&!!String(f.value??'').trim(),
+   work:f.role==='complete'||(f.role==='due'&&(!f.label||['截止','完成'].includes(f.label))&&f.kind!=='bring')})).filter(x=>x.label);
  const workProgress=groveWorkProgressHTML(r);
  const allBadges=[];
  if(planBadge)allBadges.push(planBadge);
- for(const b of badges.shown)allBadges.push({label:b.label,html:`<span class="grove-badge is-${b.kind}">${esc(b.label)}</span>`});
+ for(const b of badges.shown)allBadges.push({label:b.label,kind:b.kind,html:`<span class="grove-badge is-${b.kind}">${esc(b.label)}</span>`});
  const seenBadge=new Set(),capped=[];let hiddenBadges=badges.extra;
  for(const b of allBadges){if(seenBadge.has(b.label))continue;seenBadge.add(b.label);if(capped.length<4)capped.push(b);else hiddenBadges++}
- const factChips=factChipsRaw.filter(x=>!seenBadge.has(x.label))
-  .map(x=>`<span class="grove-chip is-fact${x.state==='next_morning'||x.state==='overdue'?' is-coral':''}" data-fact="${esc(x.role)}">${esc(x.label)}</span>`).join('');
+ // 必要的角色日期（今天完成 / 明天交回 / 明天核对…）要在清单行上看得见，不能只给读屏：未完成、未取消的卡上，日期已写明的
+ // 完成/交回/提交/检查各一枚可见小签（同字只一枚）。已有徽章已说出同一天的交/带（明天交、周五交、明天带），或跨天标尺已画出
+ // 做完那天，就不再重复；未写明日期、已完成/已取消卡上的日期仍只给读屏，不变成新的提醒，也不猜日期。
+ const spanShown=!!groveSpanHTML(r),dayWord=s=>(String(s||'').match(/^(今天|明天|后天|周[日一二三四五六])/)||[])[1]||'';
+ const returnDays=new Set(capped.filter(b=>b.kind==='bring'||b.kind==='due').map(b=>dayWord(b.label)).filter(Boolean));
+ const chipHTML=x=>`<span class="grove-chip is-fact${x.state==='next_morning'||x.state==='overdue'?' is-coral':''}" data-fact="${esc(x.role)}">${esc(x.label)}</span>`;
+ const seenFact=new Set(),shownFacts=[],srFacts=[];
+ for(const x of factChipsRaw){
+  if(seenBadge.has(x.label)||seenFact.has(x.label))continue;seenFact.add(x.label);
+  const show=!r.closed&&!groveIsCancelled(r)&&x.known&&!(x.work&&spanShown)&&!(!x.work&&x.role!=='check'&&returnDays.has(dayWord(x.label)));
+  (show?shownFacts:srFacts).push(x);
+ }
+ const factChips=shownFacts.map(chipHTML).join(''),srFactChips=srFacts.map(chipHTML).join('');
  const more=pts.rest?`<span class="grove-point-more">还有 ${pts.rest} 条 · 查看详情 ›</span>`:'';
  const state=r.closed?'done':groveIsCancelled(r)?'cancelled':(r.when==='overdue'||(r.facts||[]).some(f=>f.role==='due'&&f.state==='overdue'))?'overdue':'open';
  const stateWords={open:'未完成',done:'已完成',overdue:'已过期',cancelled:'已取消'}[state];
@@ -760,7 +772,8 @@ function groveRowHTML(r){
   +`<span class="grove-title">${esc(groveTitleText(r))}</span>`
   +(pts.points.length?`<span class="grove-points">${pts.points.map((p,i)=>`<span class="grove-point">${pts.points.length>1?groveMark(i)+' ':''}${esc(p)}</span>`).join('')}${more}</span>`:'')
   +((capped.length||workProgress)?`<span class="grove-badges">${capped.map(b=>b.html).join('')}${workProgress}${hiddenBadges?`<span class="grove-badge is-more">+${hiddenBadges}</span>`:''}</span>`:'')
-  +(factChips?`<span class="grove-chips is-facts grove-sr">${factChips}</span>`:'')
+  +(factChips?`<span class="grove-chips is-facts" data-row-dates>${factChips}</span>`:'')
+  +(srFactChips?`<span class="grove-chips is-facts grove-sr">${srFactChips}</span>`:'')
   +(workGap?`<span class="grove-badges is-work-gap"><span class="grove-badge is-gap" data-work-gap="${esc(workGap.kind||'photo')}">待补照片</span></span>`:'')
   +groveSpanHTML(r)
   +((times||r.pending_review)?`<span class="grove-chips is-times">${times}${r.pending_review?'<span class="grove-chip is-coral">待核对</span>':''}</span>`:'')
