@@ -21,7 +21,7 @@ def check():
         data = root / 'private'
         data.mkdir()
         files = ('index.html', 'app.js', 'reading.js', 'calendar.js', 'child-access.js',
-                 'learning.js', 'study.js', 'homework-input.js', 'settings.js', 'guided.js', 'teachers.js', 'goals.js', 'wrong-review.js', 'startup.js', 'ui.css', 'learning.css', 'study.css', 'homework-input.css', 'teachers.css', 'wrong-review.css', 'growth-world.js',
+                 'learning.js', 'study.js', 'homework-input.js', 'settings.js', 'guided.js', 'teachers.js', 'goals.js', 'wrong-review.js', 'topic-diagnosis.js', 'startup.js', 'ui.css', 'learning.css', 'study.css', 'homework-input.css', 'teachers.css', 'wrong-review.css', 'growth-world.js',
                  'vendor/three.module.min.js', 'vendor/three.core.min.js',
                  'child.html', 'child.js', 'child.css')
         for name in files:
@@ -75,7 +75,7 @@ def check():
                     assert unchanged['content-security-policy'] == csp
 
                 status, _, body = request('/app.bundle.js', {'Accept-Encoding': 'gzip'})
-                names = ('app.js', 'reading.js', 'calendar.js', 'child-access.js', 'learning.js', 'study.js', 'homework-input.js', 'settings.js', 'guided.js', 'teachers.js', 'goals.js', 'wrong-review.js')
+                names = ('app.js', 'reading.js', 'calendar.js', 'child-access.js', 'learning.js', 'study.js', 'homework-input.js', 'settings.js', 'guided.js', 'teachers.js', 'goals.js', 'wrong-review.js', 'topic-diagnosis.js')
                 expected = b'(()=>{\n' + b'\n;\n'.join((root / name).read_bytes() for name in names) + b'\n})();\n'
                 assert status == 200 and gzip.decompress(body) == expected
 
@@ -211,7 +211,7 @@ def _isolated_projection_cache():
     before = set(threading.enumerate())
     with tempfile.TemporaryDirectory(prefix='synthetic-cold-projection-') as folder, \
             patch.multiple(app, DB=Path(folder) / 'family.sqlite3', _PROJ_CACHE=OrderedDict(), _PROJ_INFLIGHT={},
-                           _PROJ_REFRESHING=set(), _PROJ_GENERATION=0,
+                           _PROJ_REFRESHING=set(), _PROJ_GENERATION=0, _PROJ_WARMING=False,
                            _PROJ_STATS={'hits': 0, 'misses': 0, 'stale': 0, 'refreshes': 0, 'refresh_ms_last': 0.0}):
         try:
             yield
@@ -306,19 +306,45 @@ def check_cold_projection_coalesce():
         assert second_results == [('ok', b'{"version": "after clear"}')]
         assert app._cached_projection(*same, new, serialize=True) == b'{"version": "after clear"}' and new.calls == 1
 
-    with _isolated_projection_cache():   # an older warm rebuild that finishes last does not replace the newer one
-        warms = [_Gate({'warm': 1}), _Gate({'warm': 2})]
+    with _isolated_projection_cache():   # clears during a held warm rebuild start no second warmer; the older generation
+        warms = [_Gate({'warm': 1}), _Gate({'warm': 2})]   # that finishes last is never stored, then the newest is rebuilt
         order = iter(warms)
         with patch.object(app, 'snapshot', lambda: next(order)()):
             app._clear_projection_cache()
             assert warms[0].entered.wait(5)
-            app._clear_projection_cache()
-            assert warms[1].entered.wait(5)
-            warms[1].release.set()
-            _wait_until(lambda: len(app._PROJ_CACHE) == 1)
+            for _ in range(5):
+                app._clear_projection_cache()
+            assert _warmers() == 1 and warms[0].calls == 1 and not warms[1].entered.is_set()
             warms[0].release.set()
-            _wait_until(lambda: not app._PROJ_INFLIGHT)
-        assert [entry[1] for entry in app._PROJ_CACHE.values()] == [b'{"warm": 2}'] and app._PROJ_GENERATION == 2
+            assert warms[1].entered.wait(5)
+            assert not app._PROJ_CACHE and _warmers() == 1   # the older rebuild finished last and stored nothing
+            warms[1].release.set()
+            _wait_until(lambda: not app._PROJ_WARMING)
+        assert [entry[1] for entry in app._PROJ_CACHE.values()] == [b'{"warm": 2}'] and app._PROJ_GENERATION == 6
+        assert warms[0].calls == 1 and warms[1].calls == 1
+
+    with _isolated_projection_cache():   # a warm whose database moved under it stores nothing; a failed warm is logged,
+        held = _Gate({'warm': 'before write'})   # not retried by itself, and the next clear rebuilds
+        with patch.object(app, 'snapshot', held):
+            app._clear_projection_cache()
+            assert held.entered.wait(5)
+            app.DB.write_bytes(b'synthetic committed write')   # a new database signature, no clear
+            held.release.set()
+            _wait_until(lambda: not app._PROJ_WARMING)
+        assert held.calls == 1 and not app._PROJ_CACHE and not app._PROJ_INFLIGHT
+        failing = _Gate(ValueError('synthetic warm failure'))
+        failing.release.set()
+        with patch.object(app, 'snapshot', failing), patch.object(app.traceback, 'print_exc') as logged:
+            app._clear_projection_cache()
+            _wait_until(lambda: not app._PROJ_WARMING)
+        assert failing.calls == 1 and logged.call_count == 1 and not app._PROJ_CACHE and not app._PROJ_INFLIGHT
+        recovered = _Gate(value)
+        recovered.release.set()
+        with patch.object(app, 'snapshot', recovered):
+            app._clear_projection_cache()
+            _wait_until(lambda: not app._PROJ_WARMING)
+            assert app._cached_projection('state', None, None, app.snapshot, serialize=True) == body
+        assert recovered.calls == 1 and failing.calls == 1 and app._PROJ_GENERATION == 3
 
     with _isolated_projection_cache():   # the 8-entry bound and the stale-while-revalidate TTL path are unchanged
         for index in range(9):
@@ -338,7 +364,66 @@ def check_cold_projection_coalesce():
     print('Cold projection reads share one computation; clears, signatures, failures, TTL and bound hold: OK')
 
 
+def _warmers():
+    return sum(thread.name == 'projection-warmer' and thread.is_alive() for thread in threading.enumerate())
+
+
+def check_refused_posts_never_warm():
+    # The actual Handler over loopback with a held fictional snapshot: a POST refused by authorization, bridge
+    # authorization or CSRF starts no rebuild; a burst of accepted POSTs shares one warmer; a read after them computes the
+    # newest generation itself instead of joining the held pre-write one, and the old one is never stored.
+    value = {'fictional': True}
+    gate = _Gate(value)
+    with _isolated_projection_cache(), tempfile.TemporaryDirectory(prefix='synthetic-refused-post-') as folder, \
+            patch.object(app, 'DATA', Path(folder)), patch.object(app, 'snapshot', gate), \
+            patch.dict(os.environ, {'FAMILY_PRINT_BRIDGE_TOKEN': 'fictional-bridge-secret'}):
+        server = app.ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+
+        def call(method, path, headers=None, body=None):
+            conn = HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+            try:
+                conn.request(method, path, body, headers or {})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        try:
+            csrf = (403, {'error': '连接已更新，请重试当前操作。填写已保留。', 'code': 'csrf_expired', 'token': app.TOKEN})
+            for _ in range(6):
+                assert call('POST', '/api/task', {'X-Family-Token': 'fictional-invalid-token'}, b'{}') == csrf
+            assert call('POST', '/api/print/bridge/claim', {'Authorization': 'Bearer fictional-wrong'}, b'{}') == \
+                (403, {'error': '打印桥接未授权'})
+            assert call('POST', '/api/task', {'X-Family-Token': app.TOKEN, 'X-Child-CSRF': 'fictional'}, b'{}')[0] == 403
+            assert call('POST', '/api/task', {'X-Family-Token': app.TOKEN, 'Host': 'untrusted.example.invalid'}, b'{}')[0] == 403
+            assert gate.calls == 0 and app._PROJ_GENERATION == 0 and _warmers() == 0 and not app._PROJ_WARMING
+            assert call('POST', '/api/task', {'X-Family-Token': app.TOKEN}, b'')[0] == 400   # accepted, then refused as empty
+            assert gate.entered.wait(5) and app._PROJ_GENERATION == 2
+            for _ in range(5):
+                assert call('POST', '/api/task', {'X-Family-Token': app.TOKEN}, b'')[0] == 400
+            assert gate.calls == 1 and _warmers() == 1 and app._PROJ_GENERATION == 12
+            got = []
+            reader = threading.Thread(target=lambda: got.append(call('GET', '/api/state')), daemon=True)
+            reader.start()
+            _wait_until(lambda: gate.calls == 2)
+            gate.release.set()
+            reader.join(10)
+            assert got == [(200, value)]
+            _wait_until(lambda: not app._PROJ_WARMING)
+            assert gate.calls == 2 and not app.DB.exists()
+            assert [entry[1] for entry in app._PROJ_CACHE.values()] == [json.dumps(value).encode()]
+        finally:
+            gate.release.set()
+            server.shutdown()
+            server.server_close()
+            serving.join(5)
+    print('Refused POSTs start no rebuild; accepted bursts share one warmer; a later read is fresh: OK')
+
+
 if __name__ == '__main__':
     check_cold_projection_coalesce()
+    check_refused_posts_never_warm()
     check()
     check_listen_queue()
