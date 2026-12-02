@@ -1562,7 +1562,8 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
                         shown = json.dumps(row, ensure_ascii=False)
                         for ref in r['refs'] + [r['late']]: self.assertIn(ref, shown)
                     else:
-                        self.assertNotIn('version', row, turn); self.assertEqual(snap['pending_count'], 0)
+                        # A same card waits for the ordinary fold (only history is answered on read); after the tick none is left.
+                        self.assertNotIn('version', row, turn); self.assertEqual(snap['pending_count'], 1 if expected == 'same' and turn == 'saved' else 0)
                         self.assertEqual(before[:1] + before[2:], after[:1] + after[2:])
                         self.assertTrue(after[1].startswith(before[1]), after[1])
                         if expected == 'history': self.assertEqual(before, after)
