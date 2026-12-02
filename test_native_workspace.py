@@ -98,7 +98,9 @@ class NativeWorkspaceProjectionTests(unittest.TestCase):
             task = tasks.get(item['task_id'])
             if not task: continue
             pubs = task.get('agenda', {}).get('publications') or []
-            self.assertEqual(item['publications'], [dict(ref=p['ref'], source_name=p['source_name'], sender=p['sender'], time=p['time']) for p in pubs])
+            self.assertEqual(item['publications'], [dict(ref=p['ref'], source_name=p['source_name'], sender=p['sender'], time=p['time'],
+                                                         **({'read': p['read']} if p.get('read') else {}),
+                                                         **({'task_id': ''} if p.get('read') == 'source' else {})) for p in pubs])
             self.assertEqual(item['progress'], task.get('progress'))
         c = view['counts']
         self.assertEqual(c['open'], len(rows))

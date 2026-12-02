@@ -1489,6 +1489,21 @@ def _same_reminders(c,store,task,proposal):
     return refs
 
 
+def _source_reads(c,task,proposal,refs):
+    """How each of this task's own refs is read, by the same owner rule its scoped original reader proves
+    (family_agent.school_original_source_row): the original's own evidence, or the one accepted change/repeat of it holding
+    the ref, is the item's own scope (read='task'). A ref of this task held only by other accepted rows of this same child's
+    task (an earlier reminder kept as this card's provenance) is read as its whole original message only (read='source'):
+    never as this item's material. A ref no accepted row of this task holds stays unmarked (its scoped read still refuses)."""
+    canonical={e['ref'] for e in json.loads(proposal['evidence'])};owners={};held=set()
+    for row in c.execute("SELECT plan,evidence FROM agent_items WHERE child_id=? AND task_id=? AND kind='school' AND state='accepted'",
+                         (proposal['child_id'],task['id'])):
+        plan=json.loads(row['plan']);own={e['ref'] for e in json.loads(row['evidence'])};held|=own
+        if plan.get('school_change_of')==proposal['id'] or plan.get('school_duplicate_of')==proposal['id']:
+            for ref in own:owners[ref]=owners.get(ref,0)+1
+    return {ref:'task' if ref in canonical or owners.get(ref)==1 else 'source' for ref in refs if ref in canonical or ref in held}
+
+
 def enrich(app,c,tasks):
     owners={p['name']:p['id'] for p in app.profiles(c)}
     reported={r['task_id']:(r['child_id'],r['day'],r['report'],r['subject']) for r in c.execute('SELECT task_id,child_id,day,report,subject FROM study_items WHERE id=task_id')} if c.execute("SELECT 1 FROM sqlite_master WHERE name='study_items'").fetchone() else {}
@@ -1534,6 +1549,10 @@ def enrich(app,c,tasks):
             if teacher.get('handback_on'):focus['due_on']=teacher['handback_on']
             saved_subject=captured[3] or ''
         task['agenda']=metadata(app,c,owners.get(task['child'],''),task.get('original_title',task['title']),due,refs,focus,purpose,publication_ref=publication_ref,date_quote=date_quote,goal=goal,date_header=date_header,school_focus=school_focus,date_siblings=date_siblings,originals=originals,action=task.get('action',''),reminders=reminders,cleared=_focus_cleared(c,task['id']),school_action=task.get('original_action',task.get('action','')))
+        if task.get('school_origin') and proposal is not None:
+            # Each source's proven read: the item's own scope, or this card's provenance read as its whole original only.
+            reads=_source_reads(c,task,proposal,refs)
+            if reads:task['agenda']['publications']=[dict(p,read=reads[p['ref']]) if p['ref'] in reads else p for p in task['agenda']['publications']]
         # The latest confirmed updates on the task's current day decide its role: a later one moving no role on that same day
         # (只做第2题) keeps the earlier proven 交回; an update to another day ends the search (a parent's day reads as before).
         for event in reversed(confirmed):
@@ -2728,8 +2747,11 @@ def day_role(agenda, day):
 def publications(agenda):
     """Who published it and when that own message was sent, as read for the item (source name, sender, message ref, time;
     an unknown time stays ''); nothing is re-read, borrowed from the item's published_at or shortened by guess."""
+    # A proven read intent travels as is: read='task' is the item's own scope; read='source' is this card's provenance only, read
+    # as its whole original message from the first request (task_id '' - Publication.task_id's existing no-scope value).
     return [dict(ref=str(p.get('ref') or ''), source_name=str(p.get('source_name') or ''), sender=str(p.get('sender') or ''),
-                 time=str(p.get('time') or ''))
+                 time=str(p.get('time') or ''), **({'read': p['read']} if p.get('read') in ('task', 'source') else {}),
+                 **({'task_id': ''} if p.get('read') == 'source' else {}))
             for p in (agenda or {}).get('publications') or [] if isinstance(p, dict)]
 
 
@@ -2887,13 +2909,15 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
             members = heads[key]
             head = next((r for r, _ in members if r['task_id'] == key), members[0][0])
             # Only a grouped row names each publication's own task; every other row keeps its exact shape.
-            if len(members) > 1: head['publications'] = [dict(p, task_id=head['task_id']) for p in head['publications']]
+            # A provenance-only source (read='source') keeps its no-scope task_id: no member's task makes it this item's material.
+            scope_of = lambda p, task_id: '' if p.get('read') == 'source' else task_id
+            if len(members) > 1: head['publications'] = [dict(p, task_id=scope_of(p, head['task_id'])) for p in head['publications']]
             for r, _ in members:
                 if r is head: continue
                 head.setdefault('members', []).append(dict(id=r['id'], task_id=r['task_id'], title=r['title'], status=r['status'], closed=r['closed'],
                                                          publications=r['publications'], progress=r['progress']))
                 known = {(p['ref'], p['task_id']) for p in head['publications']}
-                head['publications'] = head['publications'] + [dict(p, task_id=r['task_id']) for p in r['publications'] if (p['ref'], r['task_id']) not in known]
+                head['publications'] = head['publications'] + [dict(p, task_id=scope_of(p, r['task_id'])) for p in r['publications'] if (p['ref'], scope_of(p, r['task_id'])) not in known]
                 head['records'] = sorted(head['records'] + r['records'], key=lambda f: (f.get('created') or '', f['id']))
                 head['wrong'] = head['wrong'] + r['wrong']
                 head['progress'] = _merged_progress(head['progress'], r['progress'])
