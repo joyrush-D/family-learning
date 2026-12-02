@@ -3394,8 +3394,8 @@ def _school_units_differ(text, facts):
 
 # A concrete step's polarity (PRD 3.2 requirement units). An exemption word bound to the step in its own part (不用抄题、不需要再
 # 打印、不用家长签字、家长不用签字、今天不交) excuses it; a step whose own part (after the last 但/而/并/、) holds no exemption word is
-# required (要抄题、抄题、明天交), as is one after a bare 不 negating its own other verb (不参加都交、不会的题抄); an exemption modal
-# there bound to something else (别忘了交、暂不要求家长签字、不用把题目抄下来) leaves it unknown. Read by step group, never by
+# required (要抄题、抄题、明天交), as is one after a bare 不 negating its own other verb (不参加都交、不会的题抄) or a negated
+# forgetting (别忘交); an exemption modal there bound to something else (暂不要求家长签字、不用把题目抄下来) leaves it unknown. Read by step group, never by
 # sentence: a word overlap (抄 in 不用抄题 and 要抄题) proves nothing of either polarity.
 _SCHOOL_STEP_EXEMPT=r'不用|不需要?|无需|无须|不必|不要|用不着|免|别|勿'
 
@@ -3409,6 +3409,8 @@ def _school_step_polarity(text):
         for g,group in enumerate(_SCHOOL_SAME_STEPS):
             for m in re.finditer(group,blank):
                 part=re.split(r'但|可是|却|而|并|且|同时|然后|以及|、',blank[:m.start()])[-1]
+                # A negated forgetting (别忘交、不要忘了签字) asserts the step: it is no exemption of it.
+                part=re.sub(r'(?:'+_SCHOOL_STEP_EXEMPT+r'|千万别|千万不要)忘(?:记|掉|了)*','',part)
                 found.setdefault(g,set()).add(False if bound.search(part) else None if re.search(_SCHOOL_STEP_EXEMPT,part) else True)
     return found
 
