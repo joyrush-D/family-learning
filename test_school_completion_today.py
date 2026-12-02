@@ -1639,6 +1639,53 @@ class OwnedEventAndCorrectionTests(unittest.TestCase):
                 with self.store._db() as c:
                     self.assertEqual([dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')], records, 'the replay changes nothing')
 
+    def test_a_parent_task_of_the_original_made_between_reading_and_writing_keeps_the_cancel_a_review(self):
+        from unittest import mock
+        real = agent._select
+
+        def kept(task_id):  # the task's whole row and every status, focus or history row naming it
+            with self.store._db() as c:
+                tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+                return {t: [dict(r) for r in c.execute('SELECT * FROM "%s"' % t) if task_id in [str(v) for v in dict(r).values()]]
+                        for t in tables if t.startswith('task') or t == 'manual_tasks'}
+        for label, child, cited, held in (('same_child_same_original', '示例甲', 0, True), ('same_child_unrelated_original', '示例甲', 1, False),
+                                          ('another_child_same_original', '示例乙', 0, False)):
+            with self.subTest(label):
+                made = []
+
+                def after_select(*args, **kwargs):  # the batch is read; the parent adds the homework before it is written
+                    result = real(*args, **kwargs)
+                    if not made:
+                        obj = dict(child=child, title='美术：家长记下的落叶作业', action='带两片落叶，夹在旧书里', due='2026-10-22', category='homework',
+                                   source=self.refs[cited], request_key='leaf-task-%s' % label.replace('_', '-'))
+                        try:
+                            task = self.app.new_task(dict(obj))
+                            made.append((obj, task['id'], kept(task['id'])))
+                        except ValueError as error:
+                            made.append((obj, None, str(error)))
+                    return result
+                with mock.patch.object(agent, '_select', side_effect=after_select):
+                    row, plan, evidence, rows, tasks = self.first_batch(self.LEAF, self.LEAF_CANCEL, self.leaf_proposal((1, 3)))
+                self.assertEqual(len(made), 1, 'the task was made after the batch was read')
+                obj, task_id, before = made[0]
+                brief = plan['school_task']
+                if held:
+                    self.assertIsNotNone(task_id, before)
+                    self.assertEqual((row['task_id'], brief['state'], brief['change']), ('', 'review', 'cancel'), 'no history over the parent task')
+                    self.assertIn('写入时', brief['reason'])
+                else:
+                    self.assertEqual(brief['state'], 'reference', 'another child or another original proves nothing of this one')
+                self.assertEqual([e['ref'] for e in evidence], [self.refs[0], self.refs[2]])
+                if task_id is None:
+                    # The normal task entry itself refused another child's task on this child's message: nothing exists to keep.
+                    self.assertFalse([t for t in tasks if t['source'] == obj['source'] and t['child'] == child], before)
+                    continue
+                self.assertEqual(kept(task_id), before, 'the parent task, its status, focus and history are untouched')
+                self.assertEqual([t['id'] for t in tasks if t['title'] == obj['title']], [task_id])
+                self.app.new_task(dict(obj))  # the same request replayed
+                self.assertEqual(kept(task_id), before, 'the replay changes nothing')
+                self.assertEqual([t['id'] for t in self.school_rows()[1] if t['title'] == obj['title']], [task_id], 'and adds no task')
+
 
 CLEAR_EN_GOAL = '今晚将课本第20页的对话朗读三遍；请家长听完后在这一页签字；明天早读检查。'
 # Root's frozen step-layout truth (fully fictional FROZEN-CARDS.json sha256 708277b0…61e5, TRUTH.json cf33805e…6274) for
