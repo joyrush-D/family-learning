@@ -3248,7 +3248,8 @@ def _school_counts(value, bound=False):
 # new/another claim and closed nouns (作业、任务、通知、要求). Any other word (须注明地图方向、状态为、a quote, a count or date
 # outside a denied new claim) keeps the whole clause a requirement unit; nothing is inferred from what a clause lacks.
 _SCHOOL_RELATION_ONE=re.compile(r'(?:同一|同样一|那一?|这一?)(?:件|份|张|条|项|个)(?:事情?|作业|任务|通知|消息|回执|表格?)?')
-_SCHOOL_RELATION_NOUN=r'(?:事情?|作业|任务|通知|消息|回执|表格?|要求|内容|安排)'
+# 活动 names a whole affair as 作业 or 表格 does (不另加活动 denies another item, as 不另加表格), never a step of its own.
+_SCHOOL_RELATION_NOUN=r'(?:事情?|作业|任务|通知|消息|回执|表格?|要求|内容|安排|活动)'
 _SCHOOL_RELATION_REF=(r'(?:(?:QQ|qq|微信|钉钉|企业微信|班级|家长|年级|学校|原来?的?)?群(?:里|内|中|上)?'
     r'|(?:语文|数学|英语|物理|化学|生物|历史|地理|政治|道法|科学|音乐|美术|体育|信息|劳动|[一-鿿])?老师|班主任|学校|班级'
     r'|原来?的?|之前的?|前面的?|上面的?|刚才的?|刚刚|今天|今日|上午|下午|早上|中午|昨天'
