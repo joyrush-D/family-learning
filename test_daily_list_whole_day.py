@@ -1483,8 +1483,12 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         seen = self._read(r)
         self.assertNotIn('version', seen['row']); self.assertEqual(self._state(r['before']), self._state(seen['after']))
         self.assertEqual(self._tick(r), ('accepted', r['task_id']))
-        seen = self._read(r)
-        self.assertNotIn('version', seen['row']); self.assertEqual(self._state(r['before']), self._state(seen['after']))
+        seen = self._read(r); before, after = self._state(r['before']), self._state(seen['after'])
+        self.assertNotIn('version', seen['row'])
+        # The existing fold of a later proven same reminder keeps every original line and adds only its own dated original.
+        self.assertEqual(before[:1] + before[2:], after[:1] + after[2:])
+        self.assertTrue(after[1].startswith(before[1]), after[1])
+        self.assertIn('18:15', after[1][len(before[1]):]); self.assertIn('不用抄题', after[1][len(before[1]):])
 
     def test_step_polarity_is_read_per_step_never_by_word_overlap(self):
         import family_agent
