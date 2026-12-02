@@ -2344,6 +2344,9 @@ def _restatement_covered(said,basis,facts=''):
     # Each concrete step keeps its polarity (family_agent._school_polarity_flipped, the saved and pending reminder's own reading):
     # 要抄题 never restates 不用抄题, however its characters stand in the originals below.
     if F._school_polarity_flipped(text,facts or basis):return False
+    # Every requirement unit of the notice (step, doer, count, object, day and polarity: 第4题也做) must be one of the effective
+    # words' own units; a clause emptied by the strip below proves nothing a unit of it does not.
+    if F._school_units_differ(text,facts or basis):return False
     own=re.sub(r'\s+','',text)
     def rest(clause):
         if facts:
@@ -2524,7 +2527,8 @@ def _one_affair_versions(c,items,store,proved=None):
         # task's own same contract sets it aside (family_agent._school_literal_excuses_dropped), read against the item's own
         # words without this notice (_affair_facts). A literal conflict (不用读了), a mixed excuse and every cancel word count.
         heard=family_agent._school_literal_excuses_dropped(said,_affair_facts(c,task,pending_refs,folded_refs)) if rel['change']=='same' else said
-        if re.search(_VERSION_CANCEL,said) or not _negated_actions(heard)<=_negated_actions(original):why.append('含取消或停止原要求')
+        # A negation the item's current words already state (第4题不做 after the adopted correction) cancels nothing new.
+        if re.search(_VERSION_CANCEL,said) or not _negated_actions(heard)<=_negated_actions(original+'\n'+str(task.get('title') or '')+'\n'+str(task.get('body') or '')):why.append('含取消或停止原要求')
         # The latest is a whole requirement: every unchanged original unit kept, or only a proven count change put in.
         old_lines=[l.strip() for l in str(task.get('body') or '').splitlines() if l.strip()];lines=list(rel['lines']);composed=False
         own_words=_notice_own_words(_saved_quote(c,item_id=x['id']),said) or said
