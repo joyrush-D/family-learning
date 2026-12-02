@@ -934,9 +934,11 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
         self.assertEqual(json.loads(linked['evidence'])[0]['ref'], 'message:synthetic-qq:12')
         # No extra review on the day, and reading it writes nothing.
         snapshot, view = self._read()
-        self.assertEqual(snapshot['pending_count'], 0); self.assertFalse(view.get('school_pending'))
+        self.assertEqual(snapshot['pending_count'], 0)
+        self.assertEqual(next(x for x in snapshot['items'] if x['id'] == row['id'])['state'], 'accepted')
         cards = [i for g in view['groups'] for i in g['items'] if i.get('task_id') == task_id]
         self.assertEqual(len(cards), 1); self.assertNotEqual((cards[0].get('version') or {}).get('state'), 'review')
+        self.assertNotEqual((cards[0].get('version') or {}).get('pending_id'), row['id'])
         with self.app.connect() as c:
             self.assertEqual(len(self._child_tasks(c)), 1)
             self.assertEqual({name: self._rows(c, name) for name in self.TABLES}, later)
