@@ -2539,7 +2539,12 @@ def _one_affair_versions(c,items,store,proved=None):
                 # (save_record → link_record_task keeps the parent's own source and sets linked_task_id); neither is rewritten.
                 if c.execute("SELECT 1 FROM records WHERE source=? OR linked_task_id=? LIMIT 1",('事项:'+task_id,task_id)).fetchone():why.append('家庭已有反馈')
             except Exception:why.append('家庭记录暂时无法核对')
-        if subject_key(a)!=subject_key(m) or a.get('subject_state') not in ('known','general'):why.append('科目或事务不能确认相同')
+        # An unknown filing is no action of its own: a same reminder filed exactly as unknown as its item adds no subject, so it
+        # is not refused for that alone. It may then become the item's provenance only through its own whole restatement proof
+        # below (same child, read originals, publisher, every step, doer, signer, recipient, object, count, day and polarity);
+        # it never proves a late history, update, cancel or another known subject, and nothing is guessed from its purpose.
+        unknown_alike=rel['change']=='same' and subject_key(a)==subject_key(m)==SUBJECT_UNKNOWN and a.get('subject_state')==m.get('subject_state')=='unknown'
+        if (subject_key(a)!=subject_key(m) or a.get('subject_state') not in ('known','general')) and not unknown_alike:why.append('科目或事务不能确认相同')
         if not own or '' in senders or senders!={_read_publisher(c,own[0])}:why.append('发布者不同或未核实')
         # Only a wholly read notice on a wholly read original is a clear latest requirement: a linked original still unread
         # (an attached PNG with no saved reading) may hold the very standard the text points to.
@@ -2615,7 +2620,7 @@ def _one_affair_versions(c,items,store,proved=None):
         # already hold (same), else a visible review version. The reply's own change/state/reason is never the authority.
         kind=''
         if why and set(why)<=_RESTATEMENT_ANSWERED:
-            kind=('history' if _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs,holders=holder_index)
+            kind=('history' if not unknown_alike and _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs,holders=holder_index)
                   else 'same' if rel['change']=='same' and _older_restatement(c,store,task,group,tasks,shifts=shifts,pending=pending_refs,folded=folded_refs,older=False,holders=holder_index)
                   else '')
         if kind:
