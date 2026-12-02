@@ -1346,6 +1346,8 @@ class ReminderRelationProofTests(_p8_unittest.TestCase):
         late = self._put(f, source, 'r-w1', '2026-11-04T17:15:00+08:00', said, sender_id, sender)
         pending = self._save(f, 'relation-late', '数学：完成《计算小卡》第4页1—6题', said, '2026-11-05', [(late, said)], change=change,
                              target=task_id, state='review', reason='虚构：模型认为是同一事项的再次提醒。', quote=said)
+        # As the earlier normal round that saved these cards leaves them: its messages are processed (a direct _save does not mark them).
+        with f.store._db() as c: c.execute('UPDATE agent_messages SET processed=1 WHERE source_id IN (?,?)', (self.QQ['id'], self.WXS['id']))
         return dict(f=f, task_id=task_id, before=before, late=late, pending=pending, said=said, source=source)
 
     def _read(self, r):
