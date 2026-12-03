@@ -2035,9 +2035,15 @@ extension AppDelegate {
             guard let w = testWindows().first, let tv = w.firstResponder as? NSTextView else { return ["ok": false, "error": "no focused text field"] }
             // 真实按键：逐字投递 keyDown/keyUp，走文本框自己的 keyDown → interpretKeyEvents → insertText。
             for ch in text {
+                // 换行是真实的 Return 键（keyCode 36，字符 \r）。字段编辑器里按 Apple 文档用 Option-Return 插入换行
+                // （单独 Return 会结束编辑）；普通文本视图用 Return 的标准换行。其他字符照旧。
+                let newline = ch == "\n" || ch == "\r\n" || ch == "\r"
+                let chars = newline ? "\r" : String(ch)
+                let flags: NSEvent.ModifierFlags = newline && tv.isFieldEditor ? [.option] : []
+                let code: UInt16 = newline ? 36 : 0
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
-                    if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
-                                                context: nil, characters: String(ch), charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: 0) { deliverTestEvent(e) }
+                    if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                                context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) { deliverTestEvent(e) }
                 }
             }
             await sleep(0.8)
