@@ -1829,6 +1829,26 @@ extension AppDelegate {
             }
             // 选择：探针范围内控件自身菜单（NSPopUpButton 或带菜单的控件）里标题等于 item 的项，经该菜单 performActionForItem 走原 target-action；
             // 不弹系统菜单、不激活、不写 SwiftUI 绑定。读回：探针显示的当前所选值（与界面同一状态）及 NSPopUpButton 的所选标题。
+            // 分段控件（SwiftUI 分段 Picker 背后真实的 NSSegmentedControl）：按控件自身的分段标签找到目标段，设为选中并经控件自身
+            // target-action 发出（与点选同一动作）；不写 SwiftUI 绑定。若确实换了段，探针显示的状态也必须随之改变才算通过。
+            if let seg = inside.compactMap({ $0 as? NSSegmentedControl }).first {
+                let labels = (0..<seg.segmentCount).map { seg.label(forSegment: $0) ?? "" }
+                guard let index = labels.firstIndex(of: title) else {
+                    return ["ok": false, "error": "segment label not found", "id": id, "item": title, "labels": labels,
+                            "class": String(describing: type(of: seg)), "hit_chain": chain]
+                }
+                let selectedBefore = seg.selectedSegment, before = find(id)?.text ?? ""
+                seg.selectedSegment = index
+                let sent = seg.sendAction(seg.action, to: seg.target)
+                await sleep(0.5)
+                let after = find(id)?.text ?? ""
+                let changed = selectedBefore == index || after != before
+                return ["ok": sent && seg.selectedSegment == index && changed, "id": id, "item": title, "via": "segmented target-action",
+                        "class": String(describing: type(of: seg)), "labels": labels, "selected_before": selectedBefore, "selected_segment": seg.selectedSegment,
+                        "action_sent": sent, "probe_text_before": before, "probe_text_after": after,
+                        "action": seg.action.map { NSStringFromSelector($0) } ?? "", "target": seg.target.map { String(describing: type(of: $0)) } ?? "",
+                        "hit_chain": chain]
+            }
             let holder = inside.first { c in ((c as? NSPopUpButton)?.menu ?? c.menu)?.items.contains { $0.title == title } == true }
             guard let control = holder, let menu = (control as? NSPopUpButton)?.menu ?? control.menu,
                   let index = menu.items.firstIndex(where: { $0.title == title }) else {

@@ -245,6 +245,8 @@ class NativeQuietDriverSourceTests(unittest.TestCase):
         self.assertIn('menu.performActionForItem(at: index)', select)
         self.assertIn('as? NSPopUpButton', select)
         self.assertIn('"hit_chain": chain', select)
+        self.assertIn('as? NSSegmentedControl', select)
+        self.assertIn('seg.sendAction(seg.action, to: seg.target)', select)
         self.assertIn('"controls": described', select)
         self.assertNotIn('Binding', select)
 
