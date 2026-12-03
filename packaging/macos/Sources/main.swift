@@ -22,6 +22,42 @@ func presentTestWindow(_ w: NSWindow) {
     let all = NSScreen.screens.map(\.frame).reduce(NSRect.zero) { $0.union($1) }
     w.setFrameOrigin(NSPoint(x: all.maxX + 4000, y: all.maxY + 4000))
     w.orderBack(nil)
+    quietHide(w)
+}
+/// 安静测试守卫：任何本 App 窗口（主窗、自动 sheet、原件窗、登录窗）一旦移动、缩放、换屏、出现或成为 key，都立即恢复为
+/// 全透明、不接真实鼠标、位于所有屏幕之外（sheet 跟随父窗口）。后续 center/setFrame/setContentSize 也不能把它带回家长屏幕。
+var quietMoving = false
+func quietHide(_ w: NSWindow) {
+    guard quietNativeTest, !quietMoving else { return }
+    quietMoving = true; defer { quietMoving = false }
+    if w.alphaValue != 0 { w.alphaValue = 0 }
+    if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
+    if w.sheetParent == nil, NSScreen.screens.contains(where: { $0.frame.intersects(w.frame) }) {
+        let all = NSScreen.screens.map(\.frame).reduce(NSRect.zero) { $0.union($1) }
+        w.setFrameOrigin(NSPoint(x: all.maxX + 4000, y: all.maxY + 4000))
+    }
+}
+func quietSweep() { if quietNativeTest { NSApp.windows.forEach(quietHide) } }
+func installQuietGuards() {
+    guard quietNativeTest else { return }
+    for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification,
+                 NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification,
+                 NSWindow.didExposeNotification] {
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+            if let w = note.object as? NSWindow { quietHide(w) }
+        }
+    }
+}
+/// 每步可独立核对的全部本 App 窗口状态。
+func quietWindowStates() -> [[String: Any]] {
+    NSApp.windows.map { w in
+        ["number": w.windowNumber, "title": w.title, "class": String(describing: type(of: w)), "frame": NSStringFromRect(w.frame),
+         "alpha": Double(w.alphaValue), "ignores_mouse": w.ignoresMouseEvents, "visible": w.isVisible, "sheet": w.sheetParent != nil,
+         "on_screen": NSScreen.screens.contains(where: { $0.frame.intersects(w.frame) })]
+    }
+}
+func quietWindowsHidden(_ states: [[String: Any]]) -> Bool {
+    states.allSatisfy { st in (st["visible"] as? Bool) != true || ((st["on_screen"] as? Bool) == false && (st["alpha"] as? Double) == 0 && (st["ignores_mouse"] as? Bool) == true) }
 }
 func deliverTestEvent(_ e: NSEvent) {
     if quietNativeTest, let target = NSApp.window(withWindowNumber: e.windowNumber) { target.sendEvent(e) } else { NSApp.postEvent(e, atStart: false) }
@@ -265,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func applicationDidFinishLaunching(_ notification: Notification) {
         if smoke { smokeActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "虚构验收") }  // 测试期间不被 App Nap 降速
         NSApp.mainMenu = menu()
+        installQuietGuards()
         showWindow()
         if !quietNativeTest { NSApp.activate(ignoringOtherApps: true) }
         refreshBackendStatus()
@@ -1972,18 +2009,29 @@ extension AppDelegate {
         if quietNativeTest { window.makeKey() } else { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
         await sleep(1.2)
         var results: [[String: Any]] = []
-        if quietNativeTest { emit(["state": "quiet_native", "launch_front_pid": launchFrontPID, "own_pid": ProcessInfo.processInfo.processIdentifier]) }
+        if quietNativeTest {
+            quietSweep()
+            emit(["state": "quiet_native", "launch_front_pid": launchFrontPID, "own_pid": ProcessInfo.processInfo.processIdentifier, "windows": quietWindowStates()])
+        }
         if let file = environment["FAMILY_DESKTOP_TEST_NATIVE_STEPS"], let data = FileManager.default.contents(atPath: file),
            let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
             for step in list {
                 let name = step["name"] as? String ?? ""
                 if let width = step["width"] as? Double { window.setContentSize(NSSize(width: width, height: step["height"] as? Double ?? 860)); await sleep(0.8) }
+                quietSweep()
                 let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+                let windowsBefore = quietNativeTest ? quietWindowStates() : []
                 var result = await nativeStep(step)
+                quietSweep()
                 if quietNativeTest {
                     // 每一步前后都核前台：必须仍是启动时家长的前台应用，不能是本 App；只在结束后恢复不算。
                     let frontAfter = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
                     result["front_pid_before"] = frontBefore; result["front_pid_after"] = frontAfter
+                    let windowsAfter = quietWindowStates()
+                    result["windows_before"] = windowsBefore; result["windows_after"] = windowsAfter
+                    if !quietWindowsHidden(windowsBefore) || !quietWindowsHidden(windowsAfter) {
+                        result["ok"] = false; result["error"] = "a test window was on screen, opaque or accepted real mouse events during a quiet native step"
+                    }
                     if frontBefore != launchFrontPID || frontAfter != launchFrontPID || frontAfter == ProcessInfo.processInfo.processIdentifier {
                         result["ok"] = false; result["error"] = "foreground application changed during a quiet native step"
                     }
