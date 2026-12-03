@@ -650,7 +650,7 @@ async function manualSave() {
     const got = await manualJSON(wrong ? '/api/wrong/save' : '/api/record', body);
     if (got.ok) {
       // 同一草稿对象就地重置（迟到的读图/转写回调仍指向它）；保存期间若家长又有新输入（版本变了），保留新输入不擦掉。
-      if (m.rev === startRev) {
+      if ((m.rev || 0) === startRev) {
         const keep = {list: m.list, today: m.today, kind: m.kind, subject: m.subject, fSubject: m.fSubject, fDay: m.fDay, fState: m.fState, homeKind: m.homeKind, rev: m.rev};
         for (const k of Object.keys(m)) delete m[k];
         Object.assign(m, MANUAL_EMPTY(), keep, {msg: '已保存。'});
