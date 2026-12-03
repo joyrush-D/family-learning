@@ -111,7 +111,11 @@ func axAppDescribe(probe frame: NSRect, screenHeight: CGFloat) -> [String: Any] 
     return ["trusted": AXIsProcessTrusted(), "visited": visited, "first_error": firstError, "matches": matches, "menu_like": menuLike]
 }
 func deliverTestEvent(_ e: NSEvent) {
-    if quietNativeTest, let target = NSApp.window(withWindowNumber: e.windowNumber) { target.sendEvent(e) } else { NSApp.postEvent(e, atStart: false) }
+    // 安静模式：鼠标事件走原应用事件队列（与正常测试同一路径）。分段控件、拖动手势按下后进入鼠标跟踪循环，从队列取后续拖动/松开；
+    // 直接 window.sendEvent 绕过队列，跟踪循环收不到它们（Root 实测：分段与拖框都没生效）。键盘事件仍直接交给本测试窗口：
+    // 未激活时没有 key window，经队列会被丢弃（Root 13 步已证实直交可用）。是否引起本 App 激活由逐步激活计数守卫判定。
+    let mouse: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .mouseMoved]
+    if quietNativeTest, !mouse.contains(e.type), let target = NSApp.window(withWindowNumber: e.windowNumber) { target.sendEvent(e) } else { NSApp.postEvent(e, atStart: false) }
 }
 let suggestedOrigin = "http://127.0.0.1:8765"
 
