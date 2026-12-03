@@ -195,6 +195,20 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await pend.locator('[data-inline-verdict="not_wrong"]').click();
         // 核定后待核原因只留在修改历史，卡片按题面找到同一条
         await p.locator('[data-wrong-record][data-wrong-state="不算错"]', {hasText: '5 ? 2'}).waitFor();
+        // 保存进行中不可编辑：一次保存回执被挡住期间，文字与选图都禁用；回执到后保存结束、可再选图
+        let releaseSave;
+        const saveGate = new Promise(r => releaseSave = r);
+        await p.route('**/api/wrong/save', async route => { await saveGate; return route.continue(); });
+        await panel.locator('[data-manual-field="text"]').fill('7−1');
+        await panel.locator('[data-manual-field="answer"]').fill('5');
+        await panel.locator('[data-manual-save]').click();
+        await eventually(async () => await panel.locator('[data-manual-photo]').isDisabled() && await panel.locator('[data-manual-field="text"]').isDisabled(), 'inputs locked while saving');
+        releaseSave();
+        await panel.locator('[data-manual-msg]', {hasText: '已保存'}).waitFor();
+        await p.unroute('**/api/wrong/save');
+        await p.locator('[data-wrong-record]', {hasText: '7−1'}).waitFor();
+        await panel.locator('[data-manual-save]:not([disabled])').waitFor();
+        await eventually(async () => !(await panel.locator('[data-manual-photo]').isDisabled()), 'photo input usable after save');
         // 照片：同一短录入内显示原图，拖框选一道题，对照分别写题面/孩子原答；主卡重开回同一范围，只改原答
         await panel.locator('[data-manual-photo]').setInputFiles({name: '虚构题图.png', mimeType: 'image/png', buffer: pngOf(240, 160)});
         const stage = panel.locator('[data-manual-stage]');
