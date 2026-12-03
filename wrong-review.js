@@ -591,9 +591,12 @@ async function manualLoad() {
   const got = await manualJSON('/api/day?child_id=' + encodeURIComponent(id));
   const target = manualDrafts.get(id);
   if (!target) return;
+  const todayBefore = target.today;
   if (got.ok && got.out.learning) { target.list = got.out.learning.subjects; target.today = got.out.today || ''; target.listError = ''; }
   else target.listError = '错题与进展暂时读不到（' + (got.status || '未连上') + '）；已记内容不受影响。';
-  if (id === childID) manualPaint();
+  // 主页只显示录入区（列表是主卡）：后台读回只影响默认日期，只在它真的变了且家长没填日期时才重绘；
+  // 否则整块重绘会把家长正在操作的选图/拖框控件从面板上拆下，选中的文件或框选就丢了。
+  if (id === childID && (!entryOnly || (target.today !== todayBefore && !target.day))) manualPaint();
 }
 async function manualUpload(m, kind = 'audio') {
   // 同一次选取沿用同一上传标识：回执丢失后重传读回原件，不另存一份。
