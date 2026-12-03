@@ -849,6 +849,14 @@ class Store:
                         any(item['attachment'] and item['attachment'] not in json.loads(feedback['attachments']) for item in parsed)):
                     raise WrongReviewError('原作业反馈、孩子或照片已变化，请从原作业重新核对', 409, 'wrong_feedback_changed')
             framed = [item for item in parsed if item['region'] is not None]
+            if framed and not task_id:
+                # 无原作业框题只给本条人工新附的照片：已属于原作业反馈或另一条记录的照片，必须从原作业进入（原规则），零写拒绝。
+                for item, record in zip(parsed, records):
+                    if item['region'] is None:
+                        continue
+                    for other in c.execute("SELECT request_key FROM records WHERE attachments LIKE ?", ('%' + item['attachment'] + '%',)):
+                        if other['request_key'] != record['request_key']:
+                            raise WrongReviewError('这张照片已属于原作业或另一条记录，框题请从原作业进入', 400, 'wrong_region_foreign_photo')
             if framed:
                 if task_id and (feedback['subject'] or '') != subject:
                     raise WrongReviewError('错题科目与原作答不一致，请从原作业重新核对', 409, 'wrong_feedback_changed')
