@@ -673,6 +673,26 @@ class ReviewerCheckupTests(unittest.TestCase):
         self.assertEqual(family_agenda.work_kind('交《秋季校园开放日回执》', ['明天早上让孩子交给班主任。'], '', True)['kind'], 'errand')
         self.assertEqual(family_agenda.capture_category('语文：完成《植物观察日记》', '\n'.join(lines)), 'homework')
 
+    def test_a_learning_task_asks_a_photo_only_by_its_own_positive_photo_clause(self):
+        # Wholly fictional: each clause of the source's own words keeps its own polarity and object; the lines stay as written.
+        generic = {'kind': 'other', 'label': '作业', 'evidence': 'confirm', 'need_photo': False}
+        photo = {'kind': 'other', 'label': '作业', 'evidence': 'photo', 'need_photo': True}
+        lines = ['记录测量结果并画图。', '不用拍照，完成后交给老师。']
+        self.assertEqual(family_agenda.work_kind('完成观察记录', lines, '', True), generic)
+        self.assertEqual(lines, ['记录测量结果并画图。', '不用拍照，完成后交给老师。'])
+        work = lambda *rest: family_agenda.work_kind('完成观察记录', ['记录测量结果并画图。', *rest], '', True)
+        # A negated photo or a negated photo upload asks none, whatever the negation's place or the step it shares.
+        self.assertEqual(work('不需要上传作答照片，明天交给老师。'), generic)
+        self.assertEqual(work('照片不用发到班级群，完成后交给老师。'), generic)
+        self.assertEqual(work('不用准备照片，完成后交给老师。'), generic)
+        # An explicit photo asks one, and a separate later positive photo clause still counts beside a negated one.
+        self.assertEqual(work('拍照上传作答照片，明天交给老师。'), photo)
+        self.assertEqual(work('草稿不用拍照。', '完成后拍照上传到班级群，再交给老师。'), photo)
+        # An upload of a recording or a video, or of nothing named, is no photo.
+        self.assertEqual(work('用录音讲一讲测量过程并上传，完成后交给老师。'), generic)
+        self.assertEqual(work('拍下测量过程的视频上传到班级群，再交给老师。'), generic)
+        self.assertEqual(work('完成后上传到班级群，再交给老师。'), generic)
+
     def test_the_five_snapshot_cards_are_unchanged(self):
         cards = [
             ('英语：完成《每日练习》并明天带回', ['一、看图选词第1—3题', '二、标星单词 under、near 各抄写一遍。'], 'practice', 'photo'),
