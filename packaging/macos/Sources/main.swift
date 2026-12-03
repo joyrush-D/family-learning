@@ -1862,6 +1862,30 @@ extension AppDelegate {
         }
         // 仅测试：菜单式选择。在目标探针范围内找真实 NSPopUpButton，经其菜单 performActionForItem（控件自身 target-action，与家长选中菜单项同一动作）
         // 选中标题为 item 的项；不弹系统菜单、不写 SwiftUI 绑定，读回控件当前所选标题。用法：{"select":"wrong-filter-state","item":"待核"}
+        // 仅测试：列表行选择。找到锚点所在的真实 NSTableView/NSOutlineView 行，经表格自身 selectRowIndexes（其选择变化通知/委托
+        // 把选择交给界面）选中该行；不调用 Workspace.select、不写 store.record。如实标为 Cocoa 表格选择动作，不是鼠标点击。
+        // 读回表格选中行、表格 target/action、store 最终选中的记录（只读）与详情探针。用法：{"select_row":"wrong-row-1"}
+        if let id = step["select_row"] as? String {
+            guard smoke, TestTargets.enabled else { return ["ok": false, "error": "select_row only runs in the native smoke test", "id": id] }
+            _ = await reveal(id)
+            prepareTestRender()
+            guard let (anchor, _) = TestTargets.live(id), let (table, row) = TestTargets.row(of: anchor) else {
+                return ["ok": false, "error": "row anchor not found in a table", "id": id]
+            }
+            let before = table.selectedRow
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            await sleep(0.6)
+            prepareTestRender()
+            let expected = Int(id.split(separator: "-").last ?? "")
+            let record = workspace?.record
+            let detail = record.map { find("wrong-recognize-\($0)") != nil } ?? false
+            return ["ok": table.selectedRow == row && record != nil && (expected == nil || record == expected), "id": id,
+                    "via": "NSTableView selectRowIndexes (Cocoa selection through the table's own delegate/notification)",
+                    "row": row, "selected_before": before, "selected_row": table.selectedRow, "record": record ?? -1, "expected_record": expected ?? -1,
+                    "detail_probe_found": detail, "table_class": String(describing: type(of: table)),
+                    "action": table.action.map { NSStringFromSelector($0) } ?? "", "target": table.target.map { String(describing: type(of: $0)) } ?? "",
+                    "delegate": table.delegate.map { String(describing: type(of: $0)) } ?? ""]
+        }
         if let id = step["select"] as? String {
             guard smoke, TestTargets.enabled else { return ["ok": false, "error": "select only runs in the native smoke test", "id": id] }
             guard let title = step["item"] as? String else { return ["ok": false, "error": "select needs item", "id": id] }
