@@ -1,6 +1,7 @@
 // 一起成长桌面入口（内部候选）：AppKit 生命周期 + SwiftUI 原生每日工作台；富文档与次级旧功能经 WKWebView 打开本机原服务。关窗/退出只影响本窗口。
 // 只有全新 Mac 上家长明确点击“安装后台”，或本入口安装的后台要更新/卸载时，才经包内运行时执行 backend.py；网页不获得任何原生桥接。
 import AppKit
+import ApplicationServices
 import SwiftUI
 import WebKit
 
@@ -74,6 +75,40 @@ func quietWindowStates() -> [[String: Any]] {
 /// on_screen/frame 只作诊断（AppKit 可能把窗口约束回屏幕），离屏只是尽力而为，不作透明窗口的必要条件。
 func quietWindowsHidden(_ states: [[String: Any]]) -> Bool {
     states.allSatisfy { st in (st["visible"] as? Bool) != true || ((st["alpha"] as? Double) == 0 && (st["ignores_mouse"] as? Bool) == true) }
+}
+/// 仅测试、只读：在后台线程经系统 AXUIElement 读本应用自己的无障碍子树（主线程须空闲以响应这些请求，不能在主线程同步调用）。
+/// 返回是否受信、遍历数、首个 AX 错误码、与探针相交的元素和全部弹出/菜单按钮类元素（角色、值、标识、帧、可执行动作）。不执行任何动作。
+func axAppDescribe(probe frame: NSRect, screenHeight: CGFloat) -> [String: Any] {
+    let app = AXUIElementCreateApplication(getpid())
+    AXUIElementSetMessagingTimeout(app, 1.0)
+    var matches: [[String: Any]] = [], menuLike: [[String: Any]] = [], visited = 0, firstError: Int32 = 0
+    let target = CGRect(x: frame.minX, y: screenHeight - frame.maxY, width: frame.width, height: frame.height)
+    func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(e, name as CFString, &v)
+        if err != .success { if firstError == 0 && err != .noValue && err != .attributeUnsupported { firstError = err.rawValue }; return nil }
+        return v
+    }
+    func walk(_ e: AXUIElement, _ depth: Int) {
+        guard depth < 40, visited < 3000 else { return }
+        visited += 1
+        let role = attr(e, kAXRoleAttribute) as? String ?? ""
+        var pos = CGPoint.zero, size = CGSize.zero
+        if let p = attr(e, kAXPositionAttribute) { AXValueGetValue(p as! AXValue, .cgPoint, &pos) }
+        if let z = attr(e, kAXSizeAttribute) { AXValueGetValue(z as! AXValue, .cgSize, &size) }
+        let f = CGRect(origin: pos, size: size)
+        var names: CFArray?
+        _ = AXUIElementCopyActionNames(e, &names)
+        let info: [String: Any] = ["role": role, "subrole": attr(e, kAXSubroleAttribute) as? String ?? "", "title": attr(e, kAXTitleAttribute) as? String ?? "",
+                                   "description": attr(e, kAXDescriptionAttribute) as? String ?? "", "identifier": attr(e, kAXIdentifierAttribute) as? String ?? "",
+                                   "value": attr(e, kAXValueAttribute).map { String(describing: $0) } ?? "", "frame_ax": NSStringFromRect(f),
+                                   "actions": (names as? [String]) ?? []]
+        if f.width > 0, f.height > 0, f.intersects(target), matches.count < 40 { matches.append(info) }
+        if ["AXPopUpButton", "AXMenuButton", "AXComboBox"].contains(role), menuLike.count < 30 { menuLike.append(info) }
+        if let kids = attr(e, kAXChildrenAttribute) as? [AXUIElement] { for k in kids { walk(k, depth + 1) } }
+    }
+    walk(app, 0)
+    return ["trusted": AXIsProcessTrusted(), "visited": visited, "first_error": firstError, "matches": matches, "menu_like": menuLike]
 }
 func deliverTestEvent(_ e: NSEvent) {
     if quietNativeTest, let target = NSApp.window(withWindowNumber: e.windowNumber) { target.sendEvent(e) } else { NSApp.postEvent(e, atStart: false) }
@@ -1871,9 +1906,11 @@ extension AppDelegate {
                         return ["ok": true, "id": id, "item": title, "via": "accessibility increment/decrement", "ax_value": value(), "ax": axResult, "hit_chain": chain]
                     }
                 }
+                let probeFrame = node.frame, screenHeight = NSScreen.screens.first?.frame.height ?? 0
+                let appAX = await Task.detached { axAppDescribe(probe: probeFrame, screenHeight: screenHeight) }.value
                 return ["ok": false, "error": "no menu item with this title under this probe", "id": id, "item": title, "hit_chain": chain,
                         "controls": described, "popups_in_windows": controls.filter { $0 is NSPopUpButton }.count, "controls_in_windows": controls.count,
-                        "ax_matches": ax.matches.map(\.1), "ax_menu_like": ax.menuLike, "ax_visited": ax.visited, "ax_attempt": axResult]
+                        "ax_matches": ax.matches.map(\.1), "ax_menu_like": ax.menuLike, "ax_visited": ax.visited, "ax_attempt": axResult, "ax_app": appAX]
             }
             menu.performActionForItem(at: index)
             await sleep(0.5)
