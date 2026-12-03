@@ -5238,14 +5238,17 @@ struct WrongAddSheet: View {
                     }
                 }
             }
-            Section("口述（可不用）") {
+            Section {
+                // 口述与照片同一行：都可不用；名称、草稿只在有内容时出现，不铺满整屏。
                 FlowRow(spacing: 8, lineSpacing: 6) {
                     Button(voice.recording ? "停止录音" : "录音") { voice.toggle() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing).probe("wrong-add-record")
-                    Button("选已有音频…") { pickAudio() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing || voice.recording).probe("wrong-add-audio")
+                    Button("选音频…") { pickAudio() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing || voice.recording).probe("wrong-add-audio")
                     if audio != nil {
                         Button(transcribing ? "转写中…" : "转写") { transcribe() }.buttonStyle(GroveButtonStyle()).disabled(transcribing || voice.recording).probe("wrong-add-transcribe")
                     }
+                    Button(photos.isEmpty ? "照片…" : "换照片…") { pick() }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-photo")
                 }
+                ForEach(photos, id: \.self) { url in Text("照片（原图原样保留）：" + url.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle).probe("wrong-add-photo-name", text: url.lastPathComponent) }
                 if let a = audio {
                     Text((audioRecorded ? "本次录音：" : "所选音频（未经本机录音）：") + a.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle)
                         .probe("wrong-add-audio-name", text: a.lastPathComponent)
@@ -5253,10 +5256,8 @@ struct WrongAddSheet: View {
                 if !(voice.note + voiceNote).isEmpty { Text(voiceNote.isEmpty ? voice.note : voiceNote).font(.caption).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).probe("wrong-add-voice-note", text: voiceNote + voice.note) }
                 if !draft.isEmpty || !lateText.isEmpty {
                     TextField("转写草稿（可改）", text: $draft, axis: .vertical).lineLimit(2...6).probe("wrong-add-draft")
-                    if !lateText.isEmpty {
-                        Button("用新转写替换草稿") { draft = lateText; lateText = "" }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-late")
-                    }
                     FlowRow(spacing: 8, lineSpacing: 6) {
+                        if !lateText.isEmpty { Button("用新转写替换草稿") { draft = lateText; lateText = "" }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-late") }
                         if progress { Button("填入观察") { observation = draft }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-fill-observation") }
                         else {
                             Button("填入题面") { text = draft }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-fill-text")
@@ -5264,11 +5265,6 @@ struct WrongAddSheet: View {
                         }
                     }
                 }
-            }
-            Section(item == nil ? "照片（可不选，原图原样保留）" : "这道题的照片（可不选，整张原图保留）") {
-                if photos.isEmpty { Text("没有照片、题号或原作业也能先存。").font(.caption).foregroundStyle(Palette.ink2) }
-                ForEach(photos, id: \.self) { url in Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).probe("wrong-add-photo-name", text: url.lastPathComponent) }
-                Button(photos.isEmpty ? "选择照片…" : "换一张照片…") { pick() }.probe("wrong-add-photo")
             }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: pickingAudio ? [.audio] : [.image], allowsMultipleSelection: false) { result in
