@@ -462,6 +462,57 @@ class WholeDayTests(unittest.TestCase):
         self.assertEqual(self._check_school(self._list()[0], refs), listed)
 
 
+    def _diary_rows(self, task):
+        days = (DAY, (dt.date.fromisoformat(DAY) + dt.timedelta(days=1)).isoformat())
+        return [r for d in days for g in self.app.day_view('child-1', d).get('groups', []) for r in g.get('items', [])
+                if r.get('task_id') == task]
+
+    def _diary_accepted(self):
+        """Wholly fictional: a learning diary ending in 家长签字/交给课代表 and a 回执, saved by a fixed reply, accepted normally."""
+        lines = ('语文：今晚完成《植物观察日记》。', '选择家中的一盆植物。', '用直尺测量一片叶子的长度。', '画出观察到的叶片。',
+                 '正文不少于150字。', '请家长检查记录本后签字。', '明天早上由孩子交给语文课代表。')
+        texts = (('901', '\n'.join(lines), '16:08'), ('902', '《秋季校园开放日回执》今晚请家长签字，明天早上让孩子交给班主任。', '17:00'))
+        payload = self.fixture.payload(cursor='902')
+        payload['messages'] = [dict(id=i, message_order=i, time=DAY + 'T' + hm + ':00+08:00', kind='text', sender='虚构老师',
+                                    sender_id='fictional-teacher', text=text, unread=False) for i, text, hm in texts]
+        self.store.ingest(payload)
+        ref = {i: 'message:' + self.source['id'] + ':' + i for i, *_ in texts}
+        goal = '\n'.join(('今晚完成《植物观察日记》。',) + lines[1:])
+        self._use_replies(payload, [dict(proposals=[
+            proposal('今晚完成《植物观察日记》', [ref['901']], '语文：完成《植物观察日记》', goal, '语文'),
+            proposal('《秋季校园开放日回执》今晚请家长签字', [ref['902']], '交《秋季校园开放日回执》',
+                     '《秋季校园开放日回执》今晚请家长签字。\n明天早上让孩子交给班主任。', '',
+                     (dt.date.fromisoformat(DAY) + dt.timedelta(days=1)).isoformat(), 'admin')])])
+        self.assertEqual(agent.run_once(self.app, self.now)['failed'], 0)
+        with self.store._db() as c:
+            rows = [(r[0], r[1]) for r in c.execute("SELECT id,evidence FROM agent_items WHERE kind='school'")]
+        ids = {key: next(i for i, ev in rows if ref[key] in ev) for key in ('901', '902')}
+        return {key: self.store.act(dict(id=ident, action='accept'))['task_id'] for key, ident in ids.items()}
+
+    def test_an_accepted_learning_diary_handed_in_stays_learning_on_the_day_and_after_reopen(self):
+        tasks = self._diary_accepted()
+        for reopen in (False, True):
+            if reopen: agent.Store(self.app.connect, self.app.profiles, self.app.DATA, app=self.app)
+            learning, admin = self._diary_rows(tasks['901']), self._diary_rows(tasks['902'])
+            self.assertTrue(learning and admin, (reopen, learning, admin))
+            for row in learning:
+                self.assertEqual((row['category'], row['work']), ('homework', {'kind': 'other', 'label': '作业', 'evidence': 'confirm',
+                                                                                  'need_photo': False}), row)
+                words = '\n'.join([row['title']] + list(row['lines']) + [f.get('text', '') for f in row.get('follow_ups', [])])
+                for kept in ('150字', '测量', '画出', '签字', '交给语文课代表'): self.assertIn(kept, words)
+            for row in admin:
+                self.assertEqual(row['work'], {'kind': 'errand', 'label': '事务', 'evidence': 'photo', 'need_photo': True}, row)
+
+    def test_a_parents_explicit_errand_category_still_wins_over_the_learning_reading(self):
+        import family_task_focus
+        tasks = self._diary_accepted()
+        family_task_focus.save(self.app, dict(id=tasks['901'], version=0, request_key='synthetic-diary-category', mode='next',
+                                              next_action='', waiting_for='', review_on='', category='todo', scheduled_on=DAY))
+        rows = self._diary_rows(tasks['901'])
+        self.assertTrue(rows)
+        for row in rows: self.assertEqual((row['category'], row['work']['kind']), ('todo', 'errand'), row)
+
+
 FRIDAY = '2026-11-06'
 # A fictional Friday whose correct reply quotes each action short: the later check, the ordered second step's 今晚 and the
 # carrying arrangement are only in each item's own complete original words.
