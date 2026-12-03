@@ -2023,7 +2023,9 @@ struct LearningList: View {
     @ObservedObject var store: WorkspaceStore
     /// 适用状态只读服务端同一 learning_view 推导的 state；普通进展只按科目分组、按记录日排列。
     @State var filter = "all"
+    @State var dayFilter = ""
     func keep(_ e: LearningEntry) -> Bool {
+        if !dayFilter.isEmpty && e.day != dayFilter { return false }
         switch filter {
         case "todo": return e.state == "待订正"
         case "pending": return e.state == "待核"
@@ -2037,6 +2039,11 @@ struct LearningList: View {
             Picker("筛选", selection: $filter) {
                 Text("全部").tag("all"); Text("待订正").tag("todo"); Text("待核").tag("pending"); Text("已订正/复测").tag("done"); Text("进展").tag("progress")
             }.pickerStyle(.segmented).labelsHidden().listRowSeparator(.hidden).probe("learning-filter", text: filter)
+            // 发生日（记录日 day，不是更正时间）：只列已有记录里出现过的日子。
+            Picker("记录日", selection: $dayFilter) {
+                Text("全部日期").tag("")
+                ForEach(Array(Set((store.current?.learning?.subjects ?? []).flatMap { $0.evidence + ($0.progress ?? []) }.map(\.day))).sorted(by: >), id: \.self) { d in Text(d).tag(d) }
+            }.listRowSeparator(.hidden).probe("learning-day-filter", text: dayFilter)
             if let l = store.current?.learning {
                 if !l.pack.installed {
                     Text("数学知识包未安装或版本不符：原错题、订正和清单照常可用，暂不能做知识点诊断。").font(Palette.small).foregroundStyle(Palette.ink2)
@@ -2046,7 +2053,7 @@ struct LearningList: View {
                     Section {
                         ForEach(s.evidence.filter(keep)) { e in LearningCard(store: store, entry: e).tag(e.record_id).listRowSeparator(.hidden) }
                         if filter == "all" || filter == "progress" {
-                            ForEach(s.progress ?? []) { p in ProgressCard(entry: p).listRowSeparator(.hidden) }
+                            ForEach((s.progress ?? []).filter { dayFilter.isEmpty || $0.day == dayFilter }) { p in ProgressCard(entry: p).listRowSeparator(.hidden) }
                         }
                         if !s.course.isEmpty && filter == "all" { CourseCard(entries: s.course).listRowSeparator(.hidden) }
                     } header: {
@@ -4999,18 +5006,23 @@ struct RecognitionSheet: View {
         let hits = note.components(separatedBy: "\n").filter { $0.hasPrefix(prefix) }
         return hits.count == 1 ? String(hits[0].dropFirst(prefix.count)) : nil
     }
-    var origQ: String? { Self.line(record.note, "题面：") }
-    var origA: String? { Self.line(record.note, "学生原答：") }
-    var changed: Bool { wholeMode ? whole != record.note : (question != (origQ ?? "") || answer != (origA ?? "")) }
+    @State var image: NSImage?
+    var fullNote: String { (record.full_note?.isEmpty == false ? record.full_note : nil) ?? record.note }
+    var cut: Bool { record.note_truncated && (record.full_note ?? "").isEmpty }
+    var origQ: String? { Self.line(fullNote, "题面：") }
+    var origA: String? { Self.line(fullNote, "学生原答：") }
+    var changed: Bool { wholeMode ? whole != fullNote : (question != (origQ ?? "") || answer != (origA ?? "")) }
 
     var body: some View {
         SheetFrame(store: store, save: save, title: "改识别错处", context: "\(store.childName) · \(record.title)（不是订正；原图和修改历史保留）",
-                   dirty: changed, canSave: changed && !(wholeMode && record.note_truncated), saveTitle: "保存更正", onSave: submit) {
+                   dirty: changed, canSave: changed && !(wholeMode && cut), saveTitle: "保存更正", onSave: submit) {
             Section {
+                if let image { Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 260).probe("recognize-original") }
+                else if !record.attachments.isEmpty { Text("正在读取原图…（没有图片的原件不显示）").font(.caption).foregroundStyle(Palette.ink2) }
                 if wholeMode {
                     TextField("整段正文", text: $whole, axis: .vertical).lineLimit(4...10).probe("recognize-whole")
                     Text("原文无法无损拆成题面和原答，只能整段编辑；不会猜字段。").font(.caption).foregroundStyle(Palette.ink2)
-                    if record.note_truncated { Text("原文较长、这里没有全部显示，不能在此整段保存。").font(.caption).foregroundStyle(Palette.coralInk) }
+                    if cut { Text("原文较长、这里没有全部显示，不能在此整段保存。").font(.caption).foregroundStyle(Palette.coralInk) }
                 } else {
                     TextField("题面", text: $question, axis: .vertical).lineLimit(1...4).probe("recognize-question")
                     TextField("孩子原答", text: $answer, axis: .vertical).lineLimit(1...3).probe("recognize-answer")
@@ -5021,9 +5033,10 @@ struct RecognitionSheet: View {
         .onAppear {
             guard !loaded else { return }
             loaded = true
-            question = origQ ?? ""; answer = origA ?? ""; whole = record.note
+            question = origQ ?? ""; answer = origA ?? ""; whole = fullNote
             wholeMode = origQ == nil && origA == nil
         }
+        .task { for id in record.attachments where image == nil { image = await store.photoImage(id) } }
     }
 
     func submit() {
@@ -5036,7 +5049,7 @@ struct RecognitionSheet: View {
         }
         Task {
             let out = await store.client.post("/api/wrong/correct", body)
-            if case .refused(_, _, let code) = out, code == "whole_note_required" { wholeMode = true; whole = record.note }
+            if case .refused(_, _, let code) = out, code == "whole_note_required" { wholeMode = true; whole = fullNote }
             await store.finish(out, save, done: "识别更正已保存在同一条错题上。")
         }
     }
@@ -5947,6 +5960,67 @@ struct PhotoPaperDetail: View {
 }
 
 /// 一道题：原图（按实际显示尺寸换算 0…1000 题框）、原答与参考分开、判断依据、署名；已记的错题回到同一条原错题。
+/// 批次题的识别更正（不是订正）：在原图与题框下方对照分别改题面和孩子原答；未纳入的疑似题沿原纳入链只建一次，再更正同一条原错题。
+struct PhotoFixForm: View {
+    @ObservedObject var store: WorkspaceStore
+    let batch: PhotoBatch
+    let question: PhotoQuestion
+    @State var q = ""
+    @State var a = ""
+    @State var loaded = false
+    @State var busy = false
+    @State var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("改识别（不是订正）").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.woodInk)
+            TextField("题面", text: $q, axis: .vertical).lineLimit(1...3).probe("photo-fix-question-\(question.key)")
+            TextField("孩子原答", text: $a, axis: .vertical).lineLimit(1...3).probe("photo-fix-answer-\(question.key)")
+            if !message.isEmpty { Text(message).font(Palette.small).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).probe("photo-fix-message-\(question.key)", text: message) }
+            Button(busy ? "保存中…" : question.record_id == nil ? "纳入并保存更正" : "保存更正") { submit() }
+                .buttonStyle(GroveButtonStyle()).disabled(busy).probe("photo-fix-save-\(question.key)")
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            q = question.current?.question ?? question.question; a = question.current?.student_answer ?? question.student_answer
+        }
+    }
+
+    func submit() {
+        busy = true; message = ""
+        Task {
+            var record = question.record_id
+            var created = question.current?.record_created ?? ""
+            var baseQ = question.current?.question ?? question.question
+            var baseA = question.current?.student_answer ?? question.student_answer
+            if record == nil {
+                let out = await store.client.post("/api/photo-batch/include", ["batch_id": batch.id, "version": batch.version, "question_key": question.key])
+                guard case .saved(let view) = out, let papers = view["papers"] as? [[String: Any]],
+                      let hit = papers.flatMap({ ($0["questions"] as? [[String: Any]]) ?? [] }).first(where: { ($0["key"] as? String) == question.key }),
+                      let rid = hit["record_id"] as? Int else { busy = false; message = "没能纳入这道题；改动保留，可再试。"; return }
+                record = rid
+                let cur = hit["current"] as? [String: Any]
+                created = cur?["record_created"] as? String ?? ""
+                baseQ = cur?["question"] as? String ?? baseQ
+                baseA = cur?["student_answer"] as? String ?? baseA
+            }
+            var body: [String: Any] = ["record_id": record ?? 0, "child": store.childName, "expected_created": created]
+            if q != baseQ { body["question"] = q }
+            if a != baseA { body["answer"] = a }
+            if body.count > 3 {
+                switch await store.client.post("/api/wrong/correct", body) {
+                case .saved: break
+                case .refused(_, let text, _): busy = false; message = text + "；改动保留。"; return
+                default: busy = false; message = "没有收到结果，不确定是否已保存；可再点一次（同一版本只会改一次）。"; return
+                }
+            }
+            busy = false; message = "已保存。"
+            await store.loadPhotoBatches()
+        }
+    }
+}
+
 struct PhotoQuestionDetail: View {
     @ObservedObject var store: WorkspaceStore
     let batch: PhotoBatch
@@ -5987,7 +6061,11 @@ struct PhotoQuestionDetail: View {
             if !question.uncertainty.isEmpty || !question.conflict.isEmpty {
                 field("不确定", [question.conflict, question.uncertainty].filter { !$0.isEmpty }.joined(separator: "；"))
             }
-            Text("署名：AI判断，未经老师或家长核定；不代表掌握程度。").font(Palette.small).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+            Text("署名：AI判断，未经老师或家长核定；不代表掌握程度。" + (question.current?.corrected == true ? "以上题面/原答是AI原识别，只作历史。" : "")).font(Palette.small).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+            if let cur = question.current, cur.corrected {
+                field("家长更正（当前）", "题面：" + (cur.question ?? "整段更正，见原错题") + " · 孩子原答：" + (cur.student_answer ?? "见原错题"))
+            }
+            if question.record_id != nil || question.state == "suspected" { PhotoFixForm(store: store, batch: batch, question: question) }
             if let followups = question.followups, !followups.isEmpty {
                 Text("已记：" + followups.map { ($0.followup_kind.isEmpty ? "跟进" : $0.followup_kind) + " " + $0.day }.joined(separator: "、"))
                     .font(Palette.small).foregroundStyle(Palette.leafInk).fixedSize(horizontal: false, vertical: true)

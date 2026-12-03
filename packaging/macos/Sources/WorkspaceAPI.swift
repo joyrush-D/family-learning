@@ -25,6 +25,8 @@ struct SavedRecord: Decodable, Hashable, Identifiable {
     let subject: String
     let note: String
     let note_truncated: Bool
+    /// 卡片正文被截到600字时的完整原文（更正表单用，避免截断后整段保存丢字）；较早后台没有。
+    var full_note: String? = nil
     let attachments: [String]
     let followup_kind: String
     let related_record_id: Int?
@@ -476,7 +478,10 @@ struct PhotoQuestion: Decodable, Identifiable {
     let student_answer: String; let answer: String; let error_reason: String; let uncertainty: String; let conflict: String
     let page_id: String; let upload_id: String; let box: PhotoBox?; let located: Bool; let record_id: Int?; let chosen: Bool
     let followups: [PhotoFollowup]?
+    let current: PhotoCurrent?
 }
+/// 题卡读回的同一条原错题当前正文；corrected 表示家长更正过（当前），AI原识别只作历史。
+struct PhotoCurrent: Decodable { let record_created: String; let question: String?; let student_answer: String?; let corrected: Bool; let signed: String }
 struct PhotoPending: Decodable { let page_id: String; let reason: String }
 struct PhotoStale: Decodable { let paper_id: String; let subject: String; let title: String; let reason: String }
 struct PhotoFailed: Decodable { let id: String; let kind: String; let error: String }
