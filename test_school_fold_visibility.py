@@ -29,6 +29,9 @@ class _DB:
         return False
 
 
+_SAVED = {}
+
+
 class _Store:
     """A store shim with only the read/write surface the fold helpers touch."""
 
@@ -38,8 +41,16 @@ class _Store:
     def _db(self):
         return _DB(self.connection)
 
+    def _message_context(self, c, link):
+        # The shim's saved messages are the fictional originals quote() built; anything else reads as unknown.
+        saved = _SAVED.get('message:' + link['source_id'] + ':' + link['message_id'])
+        if saved is None: raise agent.AgentError('虚构夹具未保存原消息', 404, 'message_missing')
+        return dict(id=link['source_id'], name='虚构来源', child_id=link['child_id']), dict(saved)
+
 
 def quote(ref, text, time, change='same'):
+    # The same fictional original as the shim store's saved message: a fold reads its time/sender only from there.
+    _SAVED[ref] = dict(id=ref.rsplit(':', 1)[-1], text=text, time=time, sender='数学李老师', kind='text')
     return dict(ref=ref, text=text, time=time, sender='数学李老师', publisher='publisher:fiction-math',
                 kind='text', content_incomplete=False, attachments=[], related_messages=[ref], source='虚构班级')
 
