@@ -1779,22 +1779,38 @@ extension AppDelegate {
             guard let title = step["item"] as? String else { return ["ok": false, "error": "select needs item", "id": id] }
             _ = await reveal(id)
             guard let node = find(id) else { return ["ok": false, "error": "control not found", "id": id] }
-            var popups: [NSPopUpButton] = []
-            func collect(_ v: NSView) { if let p = v as? NSPopUpButton { popups.append(p) }; v.subviews.forEach(collect) }
+            // 只读诊断（仅本测试窗口）：探针中心的真实命中链，以及探针范围内全部 NSControl 的类名、标题、菜单、动作与目标。
+            var controls: [NSControl] = []
+            func collect(_ v: NSView) { if let c = v as? NSControl { controls.append(c) }; v.subviews.forEach(collect) }
             for w in testWindows() { if let c = w.contentView { collect(c) } }
-            let inside = popups.filter { p in
-                guard let pw = p.window, !p.isHiddenOrHasHiddenAncestor else { return false }
-                return node.frame.intersects(pw.convertToScreen(p.convert(p.bounds, to: nil)))
+            func screenRect(_ v: NSView) -> NSRect { guard let w = v.window else { return .zero }; return w.convertToScreen(v.convert(v.bounds, to: nil)) }
+            let inside = controls.filter { !$0.isHiddenOrHasHiddenAncestor && node.frame.intersects(screenRect($0)) }
+            var chain: [String] = []
+            let center = NSPoint(x: node.frame.midX, y: node.frame.midY)
+            if let w = testWindows().first(where: { $0.frame.contains(center) }) {
+                let local = w.convertFromScreen(NSRect(origin: center, size: .zero)).origin
+                var v = w.contentView?.hitTest(w.contentView?.superview?.convert(local, from: nil) ?? local)
+                while let x = v, chain.count < 14 { chain.append(String(describing: type(of: x))); v = x.superview }
             }
-            guard let popup = inside.first else { return ["ok": false, "error": "no NSPopUpButton under this probe", "id": id, "popups_in_windows": popups.count] }
-            let titles = popup.itemArray.map(\.title)
-            guard let index = titles.firstIndex(of: title), let menu = popup.menu else {
-                return ["ok": false, "error": "menu item not found", "id": id, "items": titles, "class": String(describing: type(of: popup))]
+            let described: [[String: Any]] = inside.map { c in
+                ["class": String(describing: type(of: c)), "frame": NSStringFromRect(screenRect(c)), "title": (c as? NSButton)?.title ?? "",
+                 "has_menu": c.menu != nil, "menu_items": c.menu?.items.map(\.title) ?? [], "popup": c is NSPopUpButton,
+                 "action": c.action.map { NSStringFromSelector($0) } ?? "", "target": c.target.map { String(describing: type(of: $0)) } ?? ""]
+            }
+            // 选择：探针范围内控件自身菜单（NSPopUpButton 或带菜单的控件）里标题等于 item 的项，经该菜单 performActionForItem 走原 target-action；
+            // 不弹系统菜单、不激活、不写 SwiftUI 绑定。读回：探针显示的当前所选值（与界面同一状态）及 NSPopUpButton 的所选标题。
+            let holder = inside.first { c in ((c as? NSPopUpButton)?.menu ?? c.menu)?.items.contains { $0.title == title } == true }
+            guard let control = holder, let menu = (control as? NSPopUpButton)?.menu ?? control.menu,
+                  let index = menu.items.firstIndex(where: { $0.title == title }) else {
+                return ["ok": false, "error": "no menu item with this title under this probe", "id": id, "item": title, "hit_chain": chain,
+                        "controls": described, "popups_in_windows": controls.filter { $0 is NSPopUpButton }.count, "controls_in_windows": controls.count]
             }
             menu.performActionForItem(at: index)
             await sleep(0.5)
-            let selected = popup.titleOfSelectedItem ?? ""
-            return ["ok": selected == title, "id": id, "selected": selected, "items": titles, "class": String(describing: type(of: popup))]
+            let readback = find(id)?.text ?? ""
+            let selected = (control as? NSPopUpButton)?.titleOfSelectedItem ?? ""
+            return ["ok": readback == title || selected == title, "id": id, "item": title, "probe_text": readback, "selected": selected,
+                    "class": String(describing: type(of: control)), "hit_chain": chain, "controls": described]
         }
         if let id = step["click"] as? String {
             // fraction 只在步骤明确给出时使用；没有就照旧点中心或原有控件定位。
