@@ -91,7 +91,13 @@ function questionHTML(batch, q, isOpen) {
       ${q.answer ? `<p><b>参考</b> ${esc(q.answer)}</p>` : ''}
       ${q.error_reason ? `<p><b>依据</b> ${esc(q.error_reason)}</p>` : ''}
       ${q.uncertainty || q.conflict ? `<p class="small muted">不确定：${esc([q.conflict, q.uncertainty].filter(Boolean).join('；'))}</p>` : ''}
-      <p class="small muted">署名：AI判断，未经老师或家长核定；不代表掌握程度。</p>${saved}
+      <p class="small muted">署名：AI判断，未经老师或家长核定；不代表掌握程度。${q.current?.corrected ? '以上题面/原答是AI原识别，只作历史。' : ''}</p>
+      ${q.current?.corrected ? `<p data-batch-current><b>家长更正（当前）</b> 题面：${esc(q.current.question ?? '整段更正，见原错题')} · 孩子原答：${esc(q.current.student_answer ?? '见原错题')}</p>` : ''}
+      ${q.record_id || q.state === 'suspected' ? `<details class="pb-fix" data-batch-fix-form><summary>改识别：对照上面原图分别改题面和孩子原答</summary>
+        <label>题面<input data-batch-fix-q value="${esc(q.current?.question ?? q.question)}"></label>
+        <label>孩子原答<input data-batch-fix-a value="${esc(q.current?.student_answer ?? q.student_answer)}"></label>
+        <p class="small muted">修正识别错处，不是孩子订正；原图和AI原识别保留为历史。</p><p class="error" role="alert" data-batch-fix-msg></p>
+        <button type="button" data-batch-fix="${esc(q.key)}" data-batch-id="${esc(batch.id)}" data-batch-version="${batch.version}">${q.record_id ? '保存更正' : '纳入并保存更正'}</button></details>` : ''}${saved}
     </div>` : ''}
   </li>`;
 }
@@ -203,6 +209,31 @@ async function runImport() {
   updateBatch(view);
   paintBatch();
   schedulePoll();
+}
+
+// 批次题的识别更正：已纳入就更正同一条原错题；未纳入的疑似题沿原纳入链只创建一次，再在同一次点击里更正。
+async function batchFix(t) {
+  const b = bstate(), key = t.dataset.batchFix, form = t.closest('[data-batch-fix-form]'), msg = form.querySelector('[data-batch-fix-msg]');
+  const question = form.querySelector('[data-batch-fix-q]').value, answer = form.querySelector('[data-batch-fix-a]').value;
+  const find = view => (view?.papers || []).flatMap(p => p.questions).find(x => x.key === key);
+  let batch = (b.batches || []).find(x => x.id === t.dataset.batchId), q = find(batch);
+  t.disabled = true;
+  try {
+    if (!q?.record_id) {
+      batch = await postBatch('/api/photo-batch/include', {batch_id: t.dataset.batchId, version: Number(t.dataset.batchVersion), question_key: key});
+      updateBatch(batch); q = find(batch);
+      if (!q?.record_id) throw new Error('这道题没能纳入');
+    }
+    const cur = q.current || {}, body = {record_id: q.record_id, child: state.child, expected_created: cur.record_created};
+    if (question !== (cur.question ?? q.question)) body.question = question;
+    if (answer !== (cur.student_answer ?? q.student_answer)) body.answer = answer;
+    if (Object.keys(body).length > 3) {
+      const got = await manualJSON('/api/wrong/correct', body);
+      if (!got.ok) throw new Error(got.lost ? '没有收到结果，不确定是否已保存；可再点一次（同一版本只会改一次）' : got.out.error || ('没有保存（' + got.status + '）'));
+    }
+    b.error = '';
+    await loadBatches();
+  } catch (e) { msg.textContent = (e.message || '没有保存') + '；改动保留。'; t.disabled = false; }
 }
 
 async function batchAction(button, path, body) {
@@ -508,7 +539,8 @@ ${rows.map(e => `<article class="task" data-manual-entry="${e.record_id}"><span 
 function fixHTML(e) {
   const m = mstate(), fx = m.fix && m.fix.id === e.record_id ? m.fix : null;
   if (!fx) return `<div class="toolbar"><button type="button" data-manual-fix="${e.record_id}">改识别（题面/原答）</button></div>`;
-  return `<div class="wrong-manual-fix" data-manual-fix-form><p class="small muted">修正识别错处，不是孩子订正；原图、旧文字和修改历史都保留，旧知识点判断改为历史。</p>${fx.whole !== null ? `<label>整段编辑（原文无法无损拆分）<textarea data-manual-fixfield="whole" rows="5">${esc(fx.whole)}</textarea></label>` : `<label>题面<input data-manual-fixfield="question" value="${esc(fx.question ?? '')}"></label><label>孩子原答<input data-manual-fixfield="answer" value="${esc(fx.answer ?? '')}"></label>`}<p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel>取消</button><button type="button" class="primary" data-manual-fix-save ${fx.busy ? 'disabled' : ''}>保存更正</button></div></div>`;
+  const originals = (e.attachments || []).map(id => `<img class="wrong-manual-original" src="${ctx.endpoint('/upload/')}${encodeURIComponent(id)}" alt="原图" onerror="this.remove()">`).join('');
+  return `<div class="wrong-manual-fix" data-manual-fix-form>${originals || '<p class="small muted">这条没有原图。</p>'}<p class="small muted">修正识别错处，不是孩子订正；原图、旧文字和修改历史都保留，旧知识点判断改为历史。</p>${fx.whole !== null ? `<label>整段编辑（原文无法无损拆分）<textarea data-manual-fixfield="whole" rows="5">${esc(fx.whole)}</textarea></label>` : `<label>题面<input data-manual-fixfield="question" value="${esc(fx.question ?? '')}"></label><label>孩子原答<input data-manual-fixfield="answer" value="${esc(fx.answer ?? '')}"></label>`}<p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel>取消</button><button type="button" class="primary" data-manual-fix-save ${fx.busy ? 'disabled' : ''}>保存更正</button></div></div>`;
 }
 function manualPaint() { const old = root.querySelector('[data-manual-root]'); if (old) old.innerHTML = manualHTML(); }
 async function manualJSON(path, body, timeout = 25000) {
@@ -602,7 +634,7 @@ async function manualFixSave() {
   const got = await manualJSON('/api/wrong/correct', body);
   fx.busy = false;
   if (got.ok) { m.fix = null; return manualLoad(); }
-  if (got.out.code === 'whole_note_required') { fx.whole = entry.note; fx.msg = got.out.error; }
+  if (got.out.code === 'whole_note_required') { fx.whole = entry.full_note || entry.note; fx.msg = got.out.error; }
   else fx.msg = got.lost ? '没有收到结果，不确定是否已保存；改动保留，可再点“保存更正”（同一版本只会改一次）。' : (got.out.error || ('没有保存（' + got.status + '）')) + '；改动保留。';
   manualPaint();
 }
@@ -615,8 +647,8 @@ function manualClick(t) {
   if (t.dataset.manualFill) { m[t.dataset.manualFill] = m.draft; return manualPaint(); }
   if (t.hasAttribute('data-manual-save')) return manualSave();
   if (t.hasAttribute('data-manual-reload')) { m.listError = ''; m.list = null; manualPaint(); return manualLoad(); }
-  if (t.dataset.manualFix) { const e = m.list.flatMap(x => x.evidence).find(x => x.record_id === Number(t.dataset.manualFix)); const q = noteLine(e.note, '题面：'), a = noteLine(e.note, '学生原答：');
-    m.fix = {id: e.record_id, question: q ?? '', answer: a ?? '', origQuestion: q ?? '', origAnswer: a ?? '', whole: q === null && a === null ? e.note : null, msg: '', busy: false}; return manualPaint(); }
+  if (t.dataset.manualFix) { const e = m.list.flatMap(x => x.evidence).find(x => x.record_id === Number(t.dataset.manualFix)), full = e.full_note || e.note, q = noteLine(full, '题面：'), a = noteLine(full, '学生原答：');
+    m.fix = {id: e.record_id, question: q ?? '', answer: a ?? '', origQuestion: q ?? '', origAnswer: a ?? '', whole: q === null && a === null ? full : null, msg: '', busy: false}; return manualPaint(); }
   if (t.hasAttribute('data-manual-fix-cancel')) { m.fix = null; return manualPaint(); }
   if (t.hasAttribute('data-manual-fix-save')) return manualFixSave();
 }
@@ -640,6 +672,7 @@ function onClick(e) {
   if (t && t.closest('[data-manual-root]')) return manualClick(t);
   if (busy) return;
   if (!t) return;
+  if (t.dataset.batchFix) return batchFix(t);
   if (t.hasAttribute('data-batch-retry')) return runImport();
   if (t.dataset.batchContinue) return batchAction(t, '/api/photo-batch/continue', {batch_id: t.dataset.batchContinue, version: Number(t.dataset.batchVersion)});
   if (t.dataset.batchInclude) return batchAction(t, '/api/photo-batch/include', {batch_id: t.dataset.batchId, version: Number(t.dataset.batchVersion), question_key: t.dataset.batchInclude});
@@ -721,6 +754,12 @@ function mount(options) {
     if (e.target.matches('[data-wrong-field],[data-wrong-keep]')) remember();
   });
 }
+
+function manualDirty() {
+  return [...manualDrafts.values()].some(m => m.busy || m.transcribing || m.fix || m.audio ||
+    ['text', 'answer', 'correction', 'unknown', 'observation', 'draft'].some(k => String(m[k] || '').trim()));
+}
+window.addEventListener('beforeunload', e => { if (root?.isConnected && (manualDirty() || recorder)) { e.preventDefault(); e.returnValue = ''; } });
 
 window.FamilyWrongReview = {mount, canSwitch};
 })();
