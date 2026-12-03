@@ -536,12 +536,12 @@ function manualListHTML() {
 ${rows.map(e => `<article class="task wrong-manual-card" data-manual-entry="${e.record_id}"><span class="chip">${esc(e.subject)} · ${esc(e.day)}</span>${e.kind === 'progress' ? '<span class="chip">进展</span>' : `<span class="chip ${e.state === '待订正' ? 'amber' : ''}">${esc(e.state)}</span>`}${cardBody(e)}${e.kind === 'wrong' ? fixHTML(e) : ''}</article>`).join('') || '<p class="small muted">没有符合筛选的记录。</p>'}</section>`;
 }
 // 卡片主内容只给家长看的内容：题面/原答/订正/备注与待核原因；来源与系统说明（家长人工记录、判断来源、原图位置等）不放在主内容。
-const SYSTEM_LINES = ['家长人工记录', '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '判断来源：', '原图：', '待核（未判定'];
+const SYSTEM_LINES = ['家长人工记录', '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '判断来源：', '原图：', '待核（未判定', '识别已更正（家长）'];
 function cardBody(e) {
   const lines = String(e.full_note || e.note || '').split('\n').filter(l => l.trim() && !SYSTEM_LINES.some(x => l.startsWith(x)));
   if (e.kind === 'progress') return `<p>${esc(lines.join('\n') || e.title)}</p>`;
   const pending = e.state === '待核' ? String(e.next || '').replace(/^待核：/, '').split('。')[0] : '';
-  return `${lines.map(l => `<p class="small">${esc(l)}</p>`).join('') || `<p>${esc(e.title.replace(/^【待核】/, ''))}</p>`}${pending ? `<p class="small" data-manual-pending>待核：${esc(pending)}（核对前不算答错）</p>` : e.state === '待订正' ? '<p class="small muted">家长记为错题，待订正。</p>' : ''}`;
+  return `<p class="small"><b>${esc(e.state === '待核' ? e.title : String(e.title || '').replace(/^【待核】/, ''))}</b></p>${lines.map(l => `<p class="small">${esc(l)}</p>`).join('')}${pending ? `<p class="small" data-manual-pending>待核：${esc(pending)}（核对前不算答错）</p>` : e.state === '待订正' ? '<p class="small muted">家长记为错题，待订正。</p>' : ''}`;
 }
 function fixHTML(e) {
   const m = mstate(), fx = m.fix && m.fix.id === e.record_id ? m.fix : null;
@@ -792,5 +792,44 @@ function manualDirty() {
 }
 window.addEventListener('beforeunload', e => { if (root?.isConnected && (manualDirty() || recorder)) { e.preventDefault(); e.returnValue = ''; } });
 
-window.FamilyWrongReview = {mount, canSwitch};
+// 主页“错题本/学习进展”主模式里的同一短录入与列表（同一组件、同一保存规则）；类型按入口默认：学习进展里默认记进展。
+let homeRoot = null;
+function mountManual(options) {
+  const owner = options.children?.find(c => c.id === options.child_id) || options.children?.[0];
+  ctx = options; root = homeRoot = options.root;
+  childID = owner?.id || childID;
+  state = drafts.get(childID) || freshState(); drafts.set(childID, state);
+  state.child = owner?.name || state.child;
+  const m = mstate(), dirty = ['text', 'answer', 'correction', 'unknown', 'observation', 'draft'].some(k => String(m[k] || '').trim()) || m.audio || m.photo || m.busy;
+  if (options.kind && !dirty && m.homeKind !== options.kind) { m.kind = options.kind; m.homeKind = options.kind; m.key = ''; }
+  root.innerHTML = '<div data-manual-root></div>';
+  manualPaint();
+  manualLoad();
+  root.addEventListener('click', e => { const t = e.target.closest('button'); if (t && t.closest('[data-manual-root]')) manualClick(t); });
+  root.addEventListener('change', e => {
+    if (!e.target.closest('[data-manual-root]')) return;
+    if (e.target.matches('[data-wrong-child]')) {
+      const next = ctx.children.find(c => c.name === e.target.value), m2 = mstate();
+      e.target.value = state.child;
+      if (next && !m2.busy && !m2.transcribing && !recorder) ctx.onChildChanged?.(next.id);
+      return;
+    }
+    manualInput(e);
+  });
+  root.addEventListener('input', e => { if (e.target.closest('[data-manual-root]') && e.target.type !== 'file' && !e.target.matches('[data-wrong-child]')) manualInput(e); });
+}
+// 主错题卡“改识别 / 核对”：打开同一记录的原图对照更正（列表还没读到就先读再开）。
+async function openFix(id) {
+  const m = mstate();
+  if (!m.list) await manualLoad();
+  const e = (mstate().list || []).flatMap(x => x.evidence).find(x => x.record_id === id);
+  if (!e) return;
+  const full = e.full_note || e.note, q = noteLine(full, '题面：'), a = noteLine(full, '学生原答：');
+  mstate().fix = {id, question: q ?? '', answer: a ?? '', origQuestion: q ?? '', origAnswer: a ?? '', whole: q === null && a === null ? full : null, msg: '', busy: false};
+  mstate().fState = ''; mstate().fDay = ''; mstate().fSubject = '';
+  manualPaint();
+  root?.querySelector(`[data-manual-entry="${id}"]`)?.scrollIntoView({block: 'center'});
+}
+
+window.FamilyWrongReview = {mount, canSwitch, mountManual, openFix};
 })();
