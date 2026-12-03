@@ -921,11 +921,12 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
         # The adopted requirement stays whole: methods, counts, parent listening, 今晚/明早 and both original excuses.
         self.assertTrue(after['action'].startswith(before['action']))
         for words in ('今晚朗读', '各读两遍', '读给家长听', '不用录音', '不用上传', '明早我抽听'): self.assertIn(words, after['action'])
-        # The teacher's own later excuse (stored original, same publisher, proven same) is the reading's current way: it joins
-        # the short action once, after every original line, never as a second task, a routine confirmation or a rewrite.
-        self.assertEqual(after['action'][len(before['action']):].strip(), '不用背诵')
-        shown = after.get('action_lines') or [line.strip() for line in after['action'].split('\n') if line.strip()]
-        self.assertEqual([line for line in shown if '背诵' in line], ['不用背诵'])
+        self.assertFalse([line for line in after['action'].split('\n') if '背诵' in line and '提醒' not in line])
+        # The teacher's own later excuse (stored original, same publisher, proven same) is the reading's current way: the shared
+        # read projection shows it once after every original line; the saved action stays byte for byte (never rewritten).
+        self.assertEqual(after['action'], before['action'])
+        self.assertEqual([line for line in after['action_lines'] if '背诵' in line], ['不用背诵'])
+        self.assertEqual(after['action_lines'][-1], '不用背诵')
         self._kept(before, after)
         self.assertEqual((later['task_updates'], later['records']), (rows['task_updates'], rows['records']))
         self.assertIn(record, [r['id'] for r in later['records']])
@@ -958,6 +959,32 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
         self.assertEqual(len(again), 1)
         self.assertIn('不用背诵', json.dumps({k: v for k, v in again[0].items() if k not in ('source', 'sources', 'publications', 'provenance', 'originals')}, ensure_ascii=False))
         self.assertEqual(self._saved(task_id)[1], later)
+
+    def test_a_reopened_pre_repair_same_reminder_shows_its_excuse_reading_nothing_written(self):
+        # Saved before this repair: the accepted same reminder's stored original holds 不用背诵, the canonical action never got it.
+        original, task_id, record = self._adopted_reading()
+        before, _ = self._saved(task_id)
+        self._remind(task_id, EXEMPT_REMINDER)
+        self.assertEqual(self._refresh()['created'], 0)
+
+        def dump():
+            with self.app.connect() as c:
+                names = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+                return {n: [tuple(r) for r in c.execute(f'SELECT * FROM "{n}"')] for n in names}
+        stored = dump()
+        with self.app.connect() as c:
+            self.assertEqual(c.execute('SELECT action FROM manual_tasks WHERE id=?', (task_id,)).fetchone()[0], before['action'])
+            c.execute('PRAGMA query_only=ON')  # reopened through the normal reader: any write would fail
+            task = next(t for t in self.app.tasks(c) if t['id'] == task_id)
+        self.assertEqual(task['action'], before['action']); self._kept(before, task)
+        self.assertEqual([line for line in task['action_lines'] if '背诵' in line], ['不用背诵'])
+        for words in ('今晚朗读', '各读两遍', '读给家长听', '不用录音', '不用上传', '明早我抽听'):
+            self.assertIn(words, '\n'.join(task['action_lines']))
+        with patch.object(agent, '_now', return_value=self.now): view = self.app.day_view('child-1', '2026-11-04')
+        cards = [i for g in view['groups'] for i in g['items'] if i.get('task_id') == task_id]
+        self.assertEqual(len(cards), 1)
+        self.assertIn('不用背诵', json.dumps({k: v for k, v in cards[0].items() if k not in ('source', 'sources', 'publications', 'provenance', 'originals')}, ensure_ascii=False))
+        self.assertEqual(dump(), stored)  # every table and row, the parent's plan and feedback, byte for byte
 
     def test_a_later_waiver_of_a_memorization_the_original_requires_stays_for_the_parent(self):
         # A genuine change: the original itself asks for 背诵, so the later excuse withdraws a requirement and keeps the review.

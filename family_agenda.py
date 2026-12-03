@@ -1491,9 +1491,10 @@ def _date_siblings(cited_by,row):
     return list(others.values())
 
 
-def _same_reminders(c,store,task,proposal):
+def _same_reminders(c,store,task,proposal,held=None):
     """Refs of the reminders linked to this task as the same affair whose receipt still holds: the reminder row accepted onto
-    this task for this original item, its originals unchanged since they were verified (the same basis the link checked)."""
+    this task for this original item, its originals unchanged since they were verified (the same basis the link checked).
+    held, when given, collects each such row proven 'same' (never a 'history' note) as (its stored originals, its brief)."""
     refs=set()
     for row in c.execute("SELECT * FROM agent_items WHERE kind='school' AND state='accepted' AND task_id=? AND child_id=?",(task['id'],proposal['child_id'])):
         plan=json.loads(row['plan']);receipt=plan.get('school_same_receipt')
@@ -1501,7 +1502,9 @@ def _same_reminders(c,store,task,proposal):
                 or not isinstance(receipt.get('input_basis'),dict) or not receipt['input_basis']):continue
         try:evidence,_=family_agent._school_material(store,c,row)
         except family_agent.AgentError:continue
-        if family_agent._school_message_basis(evidence)==receipt['input_basis']:refs.update(receipt['input_basis'])
+        if family_agent._school_message_basis(evidence)==receipt['input_basis']:
+            refs.update(receipt['input_basis'])
+            if held is not None and receipt.get('proof')=='same':held.append((evidence,plan.get('school_task') or {}))
     return refs
 
 
@@ -1531,7 +1534,7 @@ def enrich(app,c,tasks):
     for task in tasks:
         refs=[x.strip() for x in task['source'].splitlines() if x.strip().startswith('message:')]
         focus=task.get('focus') or {}
-        purpose=None;publication_ref='';date_quote='';goal='';date_header='';school_focus=False;date_siblings=None;originals=();reminders=()
+        purpose=None;publication_ref='';date_quote='';goal='';date_header='';school_focus=False;date_siblings=None;originals=();reminders=();held=[]
         subject_title=task.get('original_title',task['title']);own_quote='';saved_subject='';confirmed=[];needs=[]
         if task.get('school_origin'):
             origin=task['source'].splitlines()[0].removeprefix('Agent建议:')
@@ -1555,7 +1558,7 @@ def enrich(app,c,tasks):
                 date_siblings=_date_siblings(cited_by,proposal)
                 # Only while this item's own originals still stand as saved (same child, messages, files and drafts).
                 originals=family_agent.school_original_requirements(family_agent.Store(app.connect,app.profiles,app.DATA,initialize=False),c,dict(proposal))
-                reminders=_same_reminders(c,store,task,proposal)
+                reminders=_same_reminders(c,store,task,proposal,held)
         due=task['due'];teacher={}
         captured=reported.get(task['id'])
         if captured and captured[0]==owners.get(task['child']) and task['source'] in family_study.CAPTURE_SOURCES:
@@ -1585,8 +1588,11 @@ def enrich(app,c,tasks):
             task['agenda']['complete_on']=teacher['complete_on'];task['agenda'].pop('complete_words',None)
         task['agenda'].update(subject_fields(subject_title,own_quote,saved=saved_subject,corrected=(task.get('focus') or {}).get('subject','')))
         # Only a card that leaves repeated words out carries its own lines; every other task keeps its exact shape and
-        # its card reads the saved lines as they are.
-        lines=action_lines(task['title'],task.get('action',''),task['agenda'].get('complete_words'),task['agenda'].get('complete_on',''))
+        # its card reads the saved lines as they are. A proven same reminder's own excuse clause (不用背诵 beside a reading,
+        # family_agent._school_same_action) is shown once after them, read from its validated stored original: never written.
+        shown=task.get('action','')
+        for evidence,brief in held:shown=family_agent._school_same_action(dict(task,action=shown),evidence,brief)
+        lines=action_lines(task['title'],shown,task['agenda'].get('complete_words'),task['agenda'].get('complete_on',''))
         if lines!=[x.strip() for x in str(task.get('action') or '').splitlines() if x.strip()]:task['action_lines']=lines
     return tasks
 
