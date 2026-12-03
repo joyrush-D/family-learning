@@ -7,6 +7,14 @@ import WebKit
 let bundleID = Bundle.main.bundleIdentifier ?? "local.yiqichengzhang.desktop"
 let environment = ProcessInfo.processInfo.environment
 let smoke = CommandLine.arguments.contains("--smoke-test")
+/// 仅测试：--smoke-test、原生界面且显式 FAMILY_DESKTOP_TEST_NO_ACTIVATE=1 时，验收不激活本 App、不抢家长桌面的前台与键盘；
+/// 事件直接交给本测试窗口，每一步前后核对前台应用 PID 与启动时相同。正常 App 和其他测试模式行为不变。
+let quietNativeTest = smoke && environment["FAMILY_DESKTOP_TEST_SURFACE"] == "native" && environment["FAMILY_DESKTOP_TEST_NO_ACTIVATE"] == "1"
+let launchFrontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+/// 安静模式把合成事件直接交给本测试窗口（不经应用事件队列的激活路径）；其他模式仍按原来投递到应用队列。
+func deliverTestEvent(_ e: NSEvent) {
+    if quietNativeTest, let target = NSApp.window(withWindowNumber: e.windowNumber) { target.sendEvent(e) } else { NSApp.postEvent(e, atStart: false) }
+}
 let suggestedOrigin = "http://127.0.0.1:8765"
 
 func defaultSupportDirectory() -> URL {
@@ -247,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if smoke { smokeActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "虚构验收") }  // 测试期间不被 App Nap 降速
         NSApp.mainMenu = menu()
         showWindow()
-        NSApp.activate(ignoringOtherApps: true)
+        if !quietNativeTest { NSApp.activate(ignoringOtherApps: true) }
         refreshBackendStatus()
     }
 
@@ -1504,7 +1512,7 @@ extension AppDelegate {
     func post(_ type: NSEvent.EventType, at screen: NSPoint, in w: NSWindow, clickCount: Int = 1) {
         let p = w.convertFromScreen(NSRect(origin: screen, size: .zero)).origin
         if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
-                                      context: nil, eventNumber: 0, clickCount: clickCount, pressure: type == .leftMouseDown ? 1 : 0) { NSApp.postEvent(e, atStart: false) }
+                                      context: nil, eventNumber: 0, clickCount: clickCount, pressure: type == .leftMouseDown ? 1 : 0) { deliverTestEvent(e) }
     }
 
     /// clickCount（仅smoke测试步骤 click_count）：1 = 原来的单击；2 = 同一已核对位置的真实双击（第二对按下/抬起带 clickCount 2）。
@@ -1551,7 +1559,10 @@ extension AppDelegate {
         guard let w = testWindows().first(where: { $0.frame.contains(center) }) else { return ["ok": false, "error": "control outside the test window", "id": id, "scrolled": scrolled, "has_scroll_view": TestTargets.live(id)?.0.enclosingScrollView != nil] }
         // 像家长先把窗口点到最前面：App 不在前台、窗口不是当前窗口时先激活（只激活，不算这一步的点击）。
         var activated = false
-        if !w.isKeyWindow { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); await sleep(0.5); activated = true }
+        if !w.isKeyWindow {
+            if quietNativeTest { w.makeKey() }  // 不激活 App：只在本 App 内设为键盘窗口
+            else { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); await sleep(0.5); activated = true }
+        }
         let local = w.convertFromScreen(NSRect(origin: center, size: .zero)).origin
         // NSView.hitTest 接收父视图坐标；这里只修正测试定位，不修改控件选择。
         let hit = w.contentView?.hitTest(w.contentView?.superview?.convert(local, from: nil) ?? local)
@@ -1649,7 +1660,7 @@ extension AppDelegate {
         if modifiers.contains("shift") { flags.insert(.shift) }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
-                                        context: nil, characters: chars, charactersIgnoringModifiers: chars.lowercased(), isARepeat: false, keyCode: code) { NSApp.postEvent(e, atStart: false) }
+                                        context: nil, characters: chars, charactersIgnoringModifiers: chars.lowercased(), isARepeat: false, keyCode: code) { deliverTestEvent(e) }
         }
         await sleep(0.6)
     }
@@ -1713,7 +1724,7 @@ extension AppDelegate {
             for ch in text {
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
-                                                context: nil, characters: String(ch), charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: 0) { NSApp.postEvent(e, atStart: false) }
+                                                context: nil, characters: String(ch), charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: 0) { deliverTestEvent(e) }
                 }
             }
             await sleep(0.8)
@@ -1947,15 +1958,25 @@ extension AppDelegate {
 
     func runNativeChecks() async {
         guard let window, config.policy?.origin == testOrigin else { emit(["state": "loaded_untrusted_origin"]); return finishSmoke() }
-        NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+        if quietNativeTest { window.makeKey() } else { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
         await sleep(1.2)
         var results: [[String: Any]] = []
+        if quietNativeTest { emit(["state": "quiet_native", "launch_front_pid": launchFrontPID, "own_pid": ProcessInfo.processInfo.processIdentifier]) }
         if let file = environment["FAMILY_DESKTOP_TEST_NATIVE_STEPS"], let data = FileManager.default.contents(atPath: file),
            let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
             for step in list {
                 let name = step["name"] as? String ?? ""
                 if let width = step["width"] as? Double { window.setContentSize(NSSize(width: width, height: step["height"] as? Double ?? 860)); await sleep(0.8) }
-                let result = await nativeStep(step)
+                let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+                var result = await nativeStep(step)
+                if quietNativeTest {
+                    // 每一步前后都核前台：必须仍是启动时家长的前台应用，不能是本 App；只在结束后恢复不算。
+                    let frontAfter = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+                    result["front_pid_before"] = frontBefore; result["front_pid_after"] = frontAfter
+                    if frontBefore != launchFrontPID || frontAfter != launchFrontPID || frontAfter == ProcessInfo.processInfo.processIdentifier {
+                        result["ok"] = false; result["error"] = "foreground application changed during a quiet native step"
+                    }
+                }
                 results.append(["name": name, "result": result])
                 emit(["state": "native_step_done", "name": name, "result": result])
                 if result["ok"] as? Bool == false, step["required"] as? Bool != false {
