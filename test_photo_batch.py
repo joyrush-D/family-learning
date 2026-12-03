@@ -698,7 +698,7 @@ class PhotoBatchTest(unittest.TestCase):
         (first,) = [r for r in state['records'] if r['source'] == '错题照片核对']
         if edit:
             code, edited = self.request('/api/record', dict(id=first['id'], child=first['child'], day=first['day'], category=first['category'], subject=first['subject'],
-                                                            title=first['title'], note=first['note'] + '\n家长更正：虚构', source=first['source']))
+                                                            title=first['title'], note=first['note'] + '\n家长更正：虚构', source=first['source'], expected_created=first['created']))
             self.assertEqual(code, 200, edited)
         if correct:  # AC13：家长对同一原错题做识别更正（只改孩子原答），不是订正
             code, fixed = self.request('/api/wrong/correct', dict(record_id=first['id'], child=first['child'],
@@ -778,7 +778,7 @@ class PhotoBatchTest(unittest.TestCase):
         (r,) = [x for x in state['records'] if x['source'] == '错题照片核对']
         self.assertTrue(r['photo_basis']['current'])
         code, out = self.request('/api/record', dict(id=r['id'], child='示例乙', day=r['day'], category=r['category'], subject=r['subject'],
-                                                     title=r['title'], note=r['note'], source=r['source']))
+                                                     title=r['title'], note=r['note'], source=r['source'], expected_created=r['created']))
         self.assertEqual(code, 200, out)
         code, day = self.request('/api/day?child_id=child-2')
         rows = {x['id']: x for g in day['wrong'] for x in g['items']}

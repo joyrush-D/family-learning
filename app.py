@@ -1321,8 +1321,8 @@ def _save_record(obj,care_only,receipt,connection=None):
         if previous is not None and previous['source']==family_wrong_review.SOURCE:
             if obj.get('expected_created')!=previous['created']:
                 raise RecordError('这条错题已在别处更正过或页面版本过旧，本次未保存；输入仍保留，请重新打开后再改',409,'record_changed')
-            if (source or family_wrong_review.SOURCE)!=family_wrong_review.SOURCE or child!=child_names(c).get(previous['child'],previous['child']):
-                raise RecordError('错题不能在这里改孩子或来源；请重新打开原记录',409,'wrong_owner_locked')
+            if (source or family_wrong_review.SOURCE)!=family_wrong_review.SOURCE:
+                raise RecordError('错题不能在这里改来源；请重新打开原记录',409,'wrong_owner_locked')
             source=family_wrong_review.SOURCE
             if note!=(previous['note'] or ''):
                 note=family_wrong_review.apply_edits(previous['note'] or '',whole_note=note)
