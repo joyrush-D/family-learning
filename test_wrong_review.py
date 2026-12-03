@@ -1136,7 +1136,7 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual(self.states('示例甲', ident), ('待核', '待核'))
         cur = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
         fresh = dict({k: cur[k] for k in ('id', 'child', 'day', 'category', 'subject', 'title', 'note', 'source')}, expected_created=cur['created'])
-        for loophole in (dict(fresh, child='示例乙'), dict(fresh, source='家长网页记录')):
+        for loophole in (dict(fresh, source='家长网页记录'), dict(fresh, child='示例乙', expected_created='旧版本')):
             status, err = self.request('/api/record', loophole)
             self.assertEqual(status, 409, err)
         self.assertEqual(self.snapshot(), before)
