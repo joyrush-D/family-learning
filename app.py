@@ -1316,6 +1316,16 @@ def _save_record(obj,care_only,receipt,connection=None):
         ident=obj.get('id')
         previous=c.execute('SELECT * FROM records WHERE id=?',(int(ident),)).fetchone() if ident else None
         if ident and previous is None: raise ValueError('记录不存在')
+        # 错题来源的通用编辑（AC13）：必须带打开时读到的版本，旧页面/缺版本 409 零写，不覆盖别处的当前更正；不能换孩子或来源；
+        # 正文变化与专用更正同一规则（识别已更正、回到待核，旧知识点只作历史）。日期/标题/科目等元信息照常可改。
+        if previous is not None and previous['source']==family_wrong_review.SOURCE:
+            if obj.get('expected_created')!=previous['created']:
+                raise RecordError('这条错题已在别处更正过或页面版本过旧，本次未保存；输入仍保留，请重新打开后再改',409,'record_changed')
+            if (source or family_wrong_review.SOURCE)!=family_wrong_review.SOURCE or child!=child_names(c).get(previous['child'],previous['child']):
+                raise RecordError('错题不能在这里改孩子或来源；请重新打开原记录',409,'wrong_owner_locked')
+            source=family_wrong_review.SOURCE
+            if note!=(previous['note'] or ''):
+                note=family_wrong_review.apply_edits(previous['note'] or '',whole_note=note)
         if previous is not None and previous['followup_kind']=='作业检查':
             raise RecordError('已保存的检查意见保留原记录；请从原作答追加一次复核',409,'review_result_immutable')
         # The parent's explicit task link stays on the record, so a correction cannot carry it to a child the task is not for.
