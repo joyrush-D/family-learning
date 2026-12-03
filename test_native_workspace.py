@@ -230,7 +230,9 @@ class NativeQuietDriverSourceTests(unittest.TestCase):
         self.assertIn('(st["ignores_mouse"] as? Bool) == true', hidden)
         present = self.section('func presentTestWindow', '\n}\n')
         self.assertIn('guard quietNativeTest else { w.makeKeyAndOrderFront(nil); return }', present)
-        self.assertIn('frontBefore != launchFrontPID || frontAfter != launchFrontPID', self.main)
+        self.assertIn('if ownActivationCount != activationsBefore || NSApp.isActive || frontBefore == own || frontAfter == own {', self.main)
+        self.assertIn('NSApplication.didBecomeActiveNotification', self.main)
+        self.assertIn('installOwnActivationProbe()\n    application.run()', self.main)
 
     def test_drag_and_select_are_smoke_only_and_never_assign_bindings(self):
         drag = self.section('if let id = step["drag"] as? String {', 'if let id = step["select"] as? String {')
