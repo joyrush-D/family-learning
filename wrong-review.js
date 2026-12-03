@@ -627,7 +627,7 @@ async function manualSave() {
       : {child: state.child, day, category: '学习进展', subject: filled(m.subject), title: filled(m.observation).slice(0, 30), note: filled(m.observation), attachments: [photo, audio].filter(Boolean), request_key: m.key};
     const got = await manualJSON(wrong ? '/api/wrong/save' : '/api/record', body);
     if (got.ok) { const keep = {list: m.list, today: m.today, kind: m.kind, subject: m.subject, fSubject: m.fSubject, fDay: m.fDay, fState: m.fState};
-      manualDrafts.set(childID, Object.assign(MANUAL_EMPTY(), keep, {msg: '已保存。'})); manualLoad(); return; }
+      manualDrafts.set(childID, Object.assign(MANUAL_EMPTY(), keep, {msg: '已保存。', homeKind: m.homeKind})); manualLoad(); ctx.reload?.(); return; }
     m.msg = got.lost ? '没有收到保存结果，不确定是否已保存；输入和这次提交标识都保留，请点“用同一次提交重试”。'
       : (got.out.error || ('没有保存（' + got.status + '）')) + '；输入已保留。';
     if (got.status === 409 || got.status === 400) m.key = '';
@@ -643,7 +643,7 @@ async function manualFixSave() {
   fx.busy = true; manualPaint();
   const got = await manualJSON('/api/wrong/correct', body);
   fx.busy = false;
-  if (got.ok) { m.fix = null; return manualLoad(); }
+  if (got.ok) { m.fix = null; ctx.reload?.(); return manualLoad(); }
   if (got.out.code === 'whole_note_required') { fx.whole = entry.full_note || entry.note; fx.msg = got.out.error; }
   else fx.msg = got.lost ? '没有收到结果，不确定是否已保存；改动保留，可再点“保存更正”（同一版本只会改一次）。' : (got.out.error || ('没有保存（' + got.status + '）')) + '；改动保留。';
   manualPaint();
@@ -654,7 +654,7 @@ async function manualVerdict(t) {
   t.disabled = true;
   const got = await manualJSON('/api/wrong/correct', {record_id: id, child: state.child, expected_created: entry.created, verdict: t.dataset.manualVerdict});
   m.verdictMsg = got.ok ? null : {id, text: got.lost ? '没有收到结果，不确定是否已保存；可再点一次（同一版本只会记一次）。' : (got.out.error || ('没有保存（' + got.status + '）'))};
-  if (got.ok) return manualLoad();
+  if (got.ok) { ctx.reload?.(); return manualLoad(); }
   manualPaint();
 }
 function manualClick(t) {

@@ -91,9 +91,13 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
       p.on('pageerror', e => errors.push(e.message));
       try {
         await p.goto(host.url);
-        await p.locator('nav [data-page="more"]').click();
-        await p.locator('.more-links [data-page="wrong"]').click();
-        const panel = p.locator('[data-manual]');
+        // 从主页当前孩子的主模式“学习进展”进入：同一短录入默认记进展
+        await p.locator('[data-grove-tab="learning"]').first().click();
+        await p.locator('[data-grove-manual-root] [data-manual-kind="progress"][aria-pressed="true"]').waitFor();
+        // 再切到主模式“错题本”：同一短录入默认记错题
+        await p.locator('[data-grove-tab="wrong"]').first().click();
+        await p.locator('[data-grove-manual-root] [data-manual-kind="wrong"][aria-pressed="true"]').waitFor();
+        const panel = p.locator('[data-grove-manual-root] [data-manual]');
         await panel.locator('[data-manual-save]').waitFor();
         await p.locator('[data-manual-list] h2').waitFor();
         await proof(p, `manual-${width}-open`);
@@ -113,6 +117,15 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         const entry = p.locator('[data-manual-entry]', {hasText: '5＋2'});
         await entry.waitFor();
         assert.equal(await p.locator('[data-manual-entry]').count(), 1);
+        // 主页错题卡同一条记录（刷新后同一ID）可直接打开同题识别更正
+        await p.reload();
+        await p.locator('[data-grove-tab="wrong"]').first().click();
+        const card = p.locator('[data-wrong-record]', {hasText: '5＋2'});
+        await card.waitFor();
+        const recordId = await card.getAttribute('data-wrong-record');
+        await card.locator('[data-grove-recognize]').click();
+        await p.locator(`[data-manual-entry="${recordId}"] [data-manual-fixfield="question"]`).waitFor();
+        await p.locator('[data-manual-fix-cancel]').click();
         // 2 改识别：只改题面，孩子原答不动
         await entry.locator('[data-manual-fix]').click();
         await p.locator('[data-manual-fixfield="question"]').fill('5－2');
