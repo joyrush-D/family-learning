@@ -257,14 +257,11 @@ function imageUploads() {
 
 function html() {
   return `<div class="wrong-wrap">
-    <div class="wrong-heading"><div><h1>试卷错题集</h1>
-    <p class="muted">当前孩子一次导入一批作业/试卷照片，系统自动分科、分卷、检查，并在原图上标出错题；单张照片逐题核对与手记在下方备用。</p></div></div>
+    <div class="wrong-heading"><h2>照片：整批自动框题，或单张框题核对</h2></div>
     ${batchHTML()}
     <section class="card wrong-setup">
-      <h2 class="pb-manual">单张核对与手记（备用）</h2>
-      <p class="small muted">拍照或选择已上传的作业/试卷照片（每次1–3张），模型先框出疑似错题，你在原图上逐题核对、修改后才保存为学习记录。</p>
+      <h3 class="pb-manual">单张框题核对（1–3张）</h3>
       <div class="formrow">
-        <label>孩子<select data-wrong-child required>${(ctx.children || []).map(c => `<option value="${esc(c.name)}" ${state.child === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
         <label>发生日期<input data-wrong-day type="date" value="${esc(state.day)}" required></label>
         <label>科目（可选）<input data-wrong-subject maxlength="80" value="${esc(state.subject)}" placeholder="数学、语文…"></label>
       </div>
@@ -281,7 +278,7 @@ function html() {
       <p class="error" data-wrong-error role="alert">${esc(state.error)}</p>
     </section>
     <div data-wrong-result></div>
-    <p class="small muted">模型只整理本次所选照片，不读其他原件；框选与转写都可能有误，保存的只是你核对过的错题记录，候选标签不是错因或掌握结论。打开本页不调用模型。</p>
+    <p class="small muted">点“框出疑似错题”才读所选照片；框选与转写可能有误，保存前请核对。</p>
   </div>`;
 }
 
@@ -499,7 +496,7 @@ async function save() {
 
 function lock() {
   root.querySelectorAll('input,select,textarea,button').forEach(el => {
-    if (el.closest('[data-manual-root]')) return;  // 人工录入面板自管禁用状态
+    if (el.closest('[data-manual-root]') && !el.matches('[data-wrong-child]')) return;  // 人工录入面板自管禁用状态；孩子切换仍按原锁定
     el.disabled = busy || !!state.saveKey && el.matches('[data-wrong-child],[data-wrong-pick],[data-wrong-camera],[data-wrong-annotate],[data-wrong-discard]') || el.hasAttribute('data-wrong-save') && !state.review.length;
   });
 }
@@ -517,7 +514,7 @@ function manualHTML() {
   const m = mstate(), wrong = m.kind === 'wrong', more = m.more || [m.correction, m.unknown].some(v => String(v || '').trim());
   const area = (k, label, rows = 2) => `<textarea data-manual-field="${k}" rows="${rows}" maxlength="1000" aria-label="${label}" placeholder="${label}">${esc(m[k])}</textarea>`;
   return `<div class="wrong-manual-layout"><section class="card wrong-manual" data-manual>
-<div class="wrong-manual-head"><h2>记一笔 · ${esc(state.child)}</h2><div class="wrong-manual-kinds" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}">错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}">学习进展</button></div></div>
+<div class="wrong-manual-head"><h2>记一笔</h2><select data-wrong-child required aria-label="孩子">${(ctx.children || []).map(c => `<option value="${esc(c.name)}" ${state.child === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><div class="wrong-manual-kinds" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}">错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}">学习进展</button></div></div>
 <div class="wrong-manual-row"><input data-manual-field="subject" value="${esc(m.subject)}" maxlength="80" placeholder="科目（可不填）" aria-label="科目"><input type="date" data-manual-field="day" value="${esc(m.day || m.today)}" aria-label="发生日"></div>
 ${wrong ? area('text', '这道题（写一句也行）') + area('answer', '孩子原答（可不填）', 1) : area('observation', '看到的进展或观察', 3)}
 ${wrong && more ? area('correction', '订正 / 正确做法（可不填）', 1) + area('unknown', '看不清或拿不准时写原因：先存为待核，不算答错', 1) : ''}
@@ -709,7 +706,7 @@ function onClick(e) {
 }
 
 function onChange(e) {
-  if (e.target.closest('[data-manual-root]')) return manualInput(e);
+  if (e.target.closest('[data-manual-root]') && !e.target.matches('[data-wrong-child]')) return manualInput(e);
   if (busy) return;
   if (e.target.matches('[data-wrong-child]')) {
     const owner = ctx.children.find(c => c.name === e.target.value);
