@@ -56,8 +56,10 @@ func quietWindowStates() -> [[String: Any]] {
          "on_screen": NSScreen.screens.contains(where: { $0.frame.intersects(w.frame) })]
     }
 }
+/// 必要条件（技术共识）：每个可见的本 App 窗口都全透明且不接真实鼠标——家长看不到、点不到；前台 PID 另行逐步核对。
+/// on_screen/frame 只作诊断（AppKit 可能把窗口约束回屏幕），离屏只是尽力而为，不作透明窗口的必要条件。
 func quietWindowsHidden(_ states: [[String: Any]]) -> Bool {
-    states.allSatisfy { st in (st["visible"] as? Bool) != true || ((st["on_screen"] as? Bool) == false && (st["alpha"] as? Double) == 0 && (st["ignores_mouse"] as? Bool) == true) }
+    states.allSatisfy { st in (st["visible"] as? Bool) != true || ((st["alpha"] as? Double) == 0 && (st["ignores_mouse"] as? Bool) == true) }
 }
 func deliverTestEvent(_ e: NSEvent) {
     if quietNativeTest, let target = NSApp.window(withWindowNumber: e.windowNumber) { target.sendEvent(e) } else { NSApp.postEvent(e, atStart: false) }
@@ -1728,6 +1730,57 @@ extension AppDelegate {
         if let pick = step["pick"] {
             let files = (pick as? [String])?.map { URL(fileURLWithPath: $0) }
             workspaceTestPicks.append(files); return ["ok": true, "pick": files?.map(\.lastPathComponent) ?? ["cancel"]]
+        }
+        // 仅测试：拖动。沿目标探针的真实屏幕范围，从 from 到 to（相对 0..1，左上为原点）向本测试窗口发 mouseDown→多次 leftMouseDragged→mouseUp；
+        // 不赋值任何范围或绑定，结果由界面读回（例如 wrong-add-region-status）。用法：{"drag":"wrong-add-photo-stage","from":[0.1,0.2],"to":[0.6,0.7],"steps":6}
+        if let id = step["drag"] as? String {
+            guard smoke, TestTargets.enabled else { return ["ok": false, "error": "drag only runs in the native smoke test", "id": id] }
+            guard let from = (step["from"] as? [NSNumber])?.map(\.doubleValue), let to = (step["to"] as? [NSNumber])?.map(\.doubleValue),
+                  from.count == 2, to.count == 2, (from + to).allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else {
+                return ["ok": false, "error": "drag needs from and to as two numbers in [0,1]", "id": id]
+            }
+            _ = await reveal(id)
+            guard let node = find(id) else { return ["ok": false, "error": "control not found", "id": id] }
+            let at = { (f: [Double]) in NSPoint(x: node.frame.minX + node.frame.width * CGFloat(f[0]), y: node.frame.maxY - node.frame.height * CGFloat(f[1])) }
+            let a = at(from), b = at(to)
+            guard let w = testWindows().first(where: { $0.frame.contains(a) && $0.frame.contains(b) }) else { return ["ok": false, "error": "drag outside the test window", "id": id] }
+            if !w.isKeyWindow { if quietNativeTest { w.makeKey() } else { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); await sleep(0.5) } }
+            let local = w.convertFromScreen(NSRect(origin: a, size: .zero)).origin
+            let hit = w.contentView?.hitTest(w.contentView?.superview?.convert(local, from: nil) ?? local)
+            let count = max(2, min(20, (step["steps"] as? NSNumber)?.intValue ?? 6))
+            post(.leftMouseDown, at: a, in: w)
+            for i in 1...count {
+                let t = CGFloat(i) / CGFloat(count)
+                post(.leftMouseDragged, at: NSPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), in: w); await sleep(0.03)
+            }
+            post(.leftMouseUp, at: b, in: w)
+            await sleep(0.5)
+            return ["ok": true, "id": id, "from_screen": NSStringFromPoint(a), "to_screen": NSStringFromPoint(b), "steps": count,
+                    "hit": hit.map { String(describing: type(of: $0)) } ?? "none", "probe_frame": NSStringFromRect(node.frame)]
+        }
+        // 仅测试：菜单式选择。在目标探针范围内找真实 NSPopUpButton，经其菜单 performActionForItem（控件自身 target-action，与家长选中菜单项同一动作）
+        // 选中标题为 item 的项；不弹系统菜单、不写 SwiftUI 绑定，读回控件当前所选标题。用法：{"select":"wrong-filter-state","item":"待核"}
+        if let id = step["select"] as? String {
+            guard smoke, TestTargets.enabled else { return ["ok": false, "error": "select only runs in the native smoke test", "id": id] }
+            guard let title = step["item"] as? String else { return ["ok": false, "error": "select needs item", "id": id] }
+            _ = await reveal(id)
+            guard let node = find(id) else { return ["ok": false, "error": "control not found", "id": id] }
+            var popups: [NSPopUpButton] = []
+            func collect(_ v: NSView) { if let p = v as? NSPopUpButton { popups.append(p) }; v.subviews.forEach(collect) }
+            for w in testWindows() { if let c = w.contentView { collect(c) } }
+            let inside = popups.filter { p in
+                guard let pw = p.window, !p.isHiddenOrHasHiddenAncestor else { return false }
+                return node.frame.intersects(pw.convertToScreen(p.convert(p.bounds, to: nil)))
+            }
+            guard let popup = inside.first else { return ["ok": false, "error": "no NSPopUpButton under this probe", "id": id, "popups_in_windows": popups.count] }
+            let titles = popup.itemArray.map(\.title)
+            guard let index = titles.firstIndex(of: title), let menu = popup.menu else {
+                return ["ok": false, "error": "menu item not found", "id": id, "items": titles, "class": String(describing: type(of: popup))]
+            }
+            menu.performActionForItem(at: index)
+            await sleep(0.5)
+            let selected = popup.titleOfSelectedItem ?? ""
+            return ["ok": selected == title, "id": id, "selected": selected, "items": titles, "class": String(describing: type(of: popup))]
         }
         if let id = step["click"] as? String {
             // fraction 只在步骤明确给出时使用；没有就照旧点中心或原有控件定位。
