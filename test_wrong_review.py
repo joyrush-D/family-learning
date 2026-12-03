@@ -949,5 +949,37 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual(self.states('示例甲', unknown_id), ('待核', '待核'))
 
 
+    def test_manual_photo_question_keeps_its_region_and_reopens_the_same_record(self):
+        """AC13：没有原作业的人工照片题，框出一道题、分别写题面/原答；重放同号、换框409；改题面后重开仍是同一记录与同一范围。"""
+        import struct, zlib
+
+        def png(w, h):
+            raw = b''.join(b'\x00' + b'\xff\xff\xff' * w for _ in range(h))
+            chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+            return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+                    + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+        photo = self.upload('虚构题图.png', png(120, 90))
+        region = dict(x=0.1, y=0.2, width=0.5, height=0.4, natural_width=120, natural_height=90)
+        body = dict(child='示例甲', day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex,
+                    items=[{'attachment': photo, 'region': region, 'text': '5＋2', 'answer': '3'}])
+        status, out = self.request('/api/wrong/save', body)
+        self.assertEqual(status, 200, out)
+        ident = out['saved'][0]['id']
+        rec = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
+        self.assertEqual((rec['attachments'], rec['wrong_region']['upload_id'], rec['wrong_region']['current'], rec['wrong_region']['x']),
+                         ([photo], photo, True, 0.1))
+        status, again = self.request('/api/wrong/save', body)
+        self.assertEqual((status, again['saved'][0]['id'], again['saved'][0]['existing']), (200, ident, True))
+        status, moved = self.request('/api/wrong/save', dict(body, items=[dict(body['items'][0], region=dict(region, x=0.2))]))
+        self.assertEqual((status, moved.get('code')), (409, 'request_conflict'), moved)
+        status, fixed = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=rec['created'], question='5−2'))
+        self.assertEqual(status, 200, fixed)
+        now = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
+        self.assertIn('学生原答：3', now['note'])
+        self.assertIn('题面：5−2', now['note'])
+        self.assertEqual((now['wrong_region']['current'], now['wrong_region']['x'], now['attachments']), (True, 0.1, [photo]))
+        self.assertEqual(len(self.manual()), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
