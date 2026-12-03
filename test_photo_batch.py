@@ -684,7 +684,7 @@ class PhotoBatchTest(unittest.TestCase):
             if r['id'] in stale_ids:
                 self.assertTrue(r['wrong_region']['current'])
 
-    def appended(self, key, second_answer, edit=False):
+    def appended(self, key, second_answer, edit=False, correct=False):
         """v1 math [p01] -> one AI wrong; append m2 -> v2 math [p01, p03] re-checked with the given original answer for 第2题."""
         uploads, (code, created) = self.batch(key, ['m1', 'c1'])
         self.assertEqual(code, 200, created)
@@ -700,6 +700,10 @@ class PhotoBatchTest(unittest.TestCase):
             code, edited = self.request('/api/record', dict(id=first['id'], child=first['child'], day=first['day'], category=first['category'], subject=first['subject'],
                                                             title=first['title'], note=first['note'] + '\n家长更正：虚构', source=first['source']))
             self.assertEqual(code, 200, edited)
+        if correct:  # AC13：家长对同一原错题做识别更正（只改孩子原答），不是订正
+            code, fixed = self.request('/api/wrong/correct', dict(record_id=first['id'], child=first['child'],
+                                                                 expected_created=first['created'], answer='虚构家长核对原答'))
+            self.assertEqual(code, 200, fixed)
         extra = self.upload('m2', key + '-add-01')
         code, v2 = self.request('/api/photo-batch/append', dict(batch_id=created['id'], version=1, request_key=key + '-add', uploads=[extra]))
         self.assertEqual(code, 200, v2)
@@ -784,6 +788,19 @@ class PhotoBatchTest(unittest.TestCase):
         code, state = self.request('/api/state')
         moved = next(x for x in state['records'] if x['id'] == r['id'])
         self.assertFalse(moved['wrong_region']['current'], 'region and basis share one guard')
+
+    def test_recognition_correction_survives_a_new_version_without_a_second_record(self):
+        first, view, records = self.appended('canonical-fixed-0001', '35', correct=True)
+        self.assertEqual([r['id'] for r in records], [first['id']], 'no second record for the corrected question')
+        self.assertIn('学生原答：虚构家长核对原答', records[0]['note'])
+        self.assertIn('识别已更正（家长）', records[0]['note'])
+        math = next(p for p in view['papers'] if p['subject'] == '数学')
+        q = next(x for x in math['questions'] if x['label'] == '第2题')
+        if q['record_id'] is not None:
+            self.assertEqual((q['record_id'], q['current']['signed'], q['current']['student_answer']),
+                             (first['id'], '家长更正', '虚构家长核对原答'))
+        else:
+            self.assertIn('家长更正', q['conflict'])
 
     def test_same_physical_question_reuses_the_canonical_record(self):
         first, view, records = self.appended('canonical-same-0001', '35')
