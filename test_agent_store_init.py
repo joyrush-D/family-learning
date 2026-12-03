@@ -1,4 +1,4 @@
-"""AgentStore 多连接并发初始化：读列与补列在同一写事务内，不因 check-then-ALTER 竞态报 duplicate column。
+"""family_agent.Store 多连接并发初始化：读列与补列在同一写事务内，不因 check-then-ALTER 竞态报 duplicate column。
 只用临时虚构库，不连任何来源或模型。"""
 import pathlib
 import sqlite3
@@ -20,7 +20,7 @@ class AgentStoreInitRaceTest(unittest.TestCase):
         def init():
             try:
                 barrier.wait(5)
-                family_agent.AgentStore(connect, lambda c=None: [], pathlib.Path(db).parent)
+                family_agent.Store(connect, lambda c=None: [], pathlib.Path(db).parent)
             except Exception as error:  # noqa: BLE001 - the regression is any init failure
                 errors.append(repr(error))
         threads = [threading.Thread(target=init) for _ in range(2)]
