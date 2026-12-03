@@ -1009,5 +1009,39 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual(self.states('示例甲', ident), ('已订正', '已订正'))
 
 
+    def test_framed_photo_without_text_saves_as_pending_with_honest_provenance(self):
+        """人工选图并框出一道、不写题面/原答：存为待核（不造题面、不判对错）；来源写家长人工选图、未经模型；不框整张图零文字拒绝。"""
+        import struct, zlib
+
+        def png(w, h):
+            raw = b''.join(b'\x00' + b'\xff\xff\xff' * w for _ in range(h))
+            chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+            return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+                    + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+        photo = self.upload('虚构整页.png', png(160, 120))
+        region = dict(x=0.1, y=0.1, width=0.4, height=0.3, natural_width=160, natural_height=120)
+        status, bad = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex,
+                                   manual=True, items=[{'attachment': photo}]))
+        self.assertEqual(status, 400, bad)
+        self.assertIn('框出', bad['error'])
+        body = dict(child='示例甲', day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex, manual=True,
+                    items=[{'attachment': photo, 'region': region}])
+        status, out = self.request('/api/wrong/save', body)
+        self.assertEqual(status, 200, out)
+        ident = out['saved'][0]['id']
+        rec = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
+        self.assertNotIn('题面：', rec['note'])
+        self.assertNotIn('学生原答：', rec['note'])
+        self.assertIn('家长人工选图记录（可框题），未经模型', rec['note'])
+        self.assertNotIn('由照片标注生成', rec['note'])
+        self.assertEqual((rec['wrong_region']['current'], rec['wrong_region']['x'], rec['day'], rec['subject']), (True, 0.1, '2026-12-03', '数学'))
+        self.assertEqual(self.states('示例甲', ident), ('待核', '待核'))
+        status, again = self.request('/api/wrong/save', body)
+        self.assertEqual((status, again['saved'][0]['id'], again['saved'][0]['existing']), (200, ident, True))
+        self.assertEqual(len(self.manual()), 1)
+        status, bad = self.request('/api/wrong/save', dict(body, request_key=uuid.uuid4().hex, manual='yes'))
+        self.assertEqual(status, 400, bad)
+
+
 if __name__ == '__main__':
     unittest.main()

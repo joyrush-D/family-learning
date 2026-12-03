@@ -271,7 +271,7 @@ function groveScheduleHTML(v){
 }
 let groveWrongFilter={subject:'',day:'',state:''};
 // 主卡只显示家长内容（题面、原答、订正、备注、核定）；来源与系统标注不铺在卡片上，待核时给出原因。原文与历史仍可在更正里回看。
-const GROVE_SYSTEM_LINE=/^(家长人工记录|家长从原作业直接记录|家长对照原作答记录|由照片标注生成|判断来源：|原图：|识别已更正（家长）|待核（未判定)/;
+const GROVE_SYSTEM_LINE=/^(家长人工选图记录|家长人工记录|家长从原作业直接记录|家长对照原作答记录|由照片标注生成|判断来源：|原图：|识别已更正（家长）|待核（未判定)/;
 function groveWrongLines(w){const lines=String(w.note||'').split('\n'),body=lines.filter(l=>l.trim()&&!GROVE_SYSTEM_LINE.test(l)).join('\n'),pending=lines.find(l=>l.startsWith('待核（未判定，不计答错或掌握）：'));
  return (body?`<p class="grove-lines">${esc(body)}${w.note_truncated?'…':''}</p>`:'')+(w.state==='待核'&&pending?`<p class="grove-lines" data-wrong-pending>待核：${esc(pending.slice('待核（未判定，不计答错或掌握）：'.length))}（核对前不算答错）</p>`:'')}
 document.addEventListener('change',e=>{const f=e.target.closest('[data-grove-wrong-filter]');if(f){groveWrongFilter[f.dataset.groveWrongFilter]=f.value;render()}});

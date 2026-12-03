@@ -77,7 +77,7 @@ UNKNOWN_PREFIX = family_taxonomy.PENDING_PREFIX
 
 
 SEGMENTS = ('题面：', '学生原答：', '可见订正/正确答案：', '家长备注：', '知识点（家长核对）：', '错误类型（家长核对）：',
-            UNKNOWN_PREFIX, '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '家长人工记录',
+            UNKNOWN_PREFIX, '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '家长人工记录', '家长人工选图记录',
             # 照片批次原错题的已标注行（family_photo_batch._save_questions 写入）
             '参考答案：', '判断依据：', '订正建议：', '不确定：', '原图：', '判断来源：',
             family_taxonomy.CORRECTED_PREFIX, family_taxonomy.VERDICT_PREFIX)
@@ -725,6 +725,11 @@ class Store:
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_SAVE_ITEMS:
             raise WrongReviewError('每次保存1到%d条错题' % MAX_SAVE_ITEMS)
         task_id = _text(obj, 'task_id', 30)
+        # 人工录入的最小显式标识（AC13）：只影响无原作业条目的来源说明与“框题零文字”放行；旧 AI 照片核对不带它，原样不变。
+        manual = obj.get('manual', False)
+        if not isinstance(manual, bool):
+            raise WrongReviewError('请求格式不正确')
+        manual = manual and not task_id
         feedback_id = obj.get('feedback_record_id')
         feedback_created = _text(obj, 'feedback_created', 50)
         feedback_linked_at = _text(obj, 'feedback_linked_at', 50)
@@ -775,8 +780,14 @@ class Store:
                 error_hint = _text(item, 'error_hint', fwq.LIMITS['error_hint'], name='错误类型候选')
                 unknown = _text(item, 'unknown_reason', 200, name='未判定原因', multiline=True)
                 if not (label or text or answer or correction or unknown):
-                    # 只有观察/备注是普通学习进展，走原学习记录保存，不伪装成错题。
-                    raise WrongReviewError('第%d条没有题面、原答、订正或未判定原因；只写观察请保存为学习进展' % index)
+                    if manual and attachment and region is not None:
+                        # 家长已附本题原图并框出这一道：零文字也可先存，明确待核（不造题面/题号，不判对错、不计掌握）。
+                        unknown = '家长已框出这道题，题面与孩子原答尚未核字'
+                    elif manual and attachment:
+                        raise WrongReviewError('请在照片上框出这一道题，或说/写一句再保存')
+                    else:
+                        # 只有观察/备注是普通学习进展，走原学习记录保存，不伪装成错题。
+                        raise WrongReviewError('第%d条没有题面、原答、订正或未判定原因；只写观察请保存为学习进展' % index)
                 parsed.append(dict(attachment=attachment, label=label, text=text,
                                    answer=answer, correction=correction, note=note_extra,
                                    topic_hint=topic_hint, error_hint=error_hint, region=region, mime=mime,
@@ -806,6 +817,7 @@ class Store:
                 lines.append(UNKNOWN_PREFIX + item['unknown'])
             lines.append(('家长从原作业直接记录，未对照已保存的作答反馈；' if direct else
                           '家长对照原作答记录；' if task_id else
+                          '家长人工选图记录（可框题），未经模型；' if manual and item['attachment'] else
                           '由照片标注生成，家长已核对；' if item['attachment'] else
                           '家长人工记录（无原作业/照片），未经模型；') + '这不是掌握程度结论。')
             record = dict(
