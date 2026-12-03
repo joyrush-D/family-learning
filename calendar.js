@@ -270,6 +270,10 @@ function groveScheduleHTML(v){
   +(s.cancelled?`<p class="small muted">另有 ${s.cancelled} 项安排已取消，未列出。</p>`:'')+'</section>';
 }
 let groveWrongFilter={subject:'',day:'',state:''};
+// 主卡只显示家长内容（题面、原答、订正、备注、核定）；来源与系统标注不铺在卡片上，待核时给出原因。原文与历史仍可在更正里回看。
+const GROVE_SYSTEM_LINE=/^(家长人工记录|家长从原作业直接记录|家长对照原作答记录|由照片标注生成|判断来源：|原图：|识别已更正（家长）|待核（未判定)/;
+function groveWrongLines(w){const lines=String(w.note||'').split('\n'),body=lines.filter(l=>l.trim()&&!GROVE_SYSTEM_LINE.test(l)).join('\n'),pending=lines.find(l=>l.startsWith('待核（未判定，不计答错或掌握）：'));
+ return (body?`<p class="grove-lines">${esc(body)}${w.note_truncated?'…':''}</p>`:'')+(w.state==='待核'&&pending?`<p class="grove-lines" data-wrong-pending>待核：${esc(pending.slice('待核（未判定，不计答错或掌握）：'.length))}（核对前不算答错）</p>`:'')}
 document.addEventListener('change',e=>{const f=e.target.closest('[data-grove-wrong-filter]');if(f){groveWrongFilter[f.dataset.groveWrongFilter]=f.value;render()}});
 function groveWrongHTML(v){
  const all=v.wrong||[];if(!all.length)return '<p class="grove-empty-list" data-wrong-empty>还没有记下的错题。</p>';
@@ -280,7 +284,7 @@ function groveWrongHTML(v){
  const groups=all.filter(g=>!f.subject||g.subject===f.subject).map(g=>({...g,items:g.items.filter(w=>(!f.day||w.day===f.day)&&(!f.state||(w.state||'待订正')===f.state))})).filter(g=>g.items.length);
  if(!groups.length)return bar+'<p class="grove-empty-list" data-wrong-filter-empty>没有符合筛选的错题。</p>';
  return bar+groups.map(g=>`<section class="grove-subject" data-wrong-subject="${esc(g.subject)}"><h2 class="grove-tag">${esc(g.subject)}<span>${g.items.length} 道</span></h2><div class="grove-rows">${g.items.map(w=>
-  `<article class="grove-row grove-wrong" data-wrong-record="${esc(w.id)}" data-wrong-state="${esc(w.state||'')}"><div class="grove-wrong-body"><p class="grove-title">${esc(w.state==='待核'?w.title:String(w.title||'').replace(/^【待核】/,''))}</p>${w.note?`<p class="grove-lines">${esc(w.note)}${w.note_truncated?'…':''}</p>`:''}<p class="grove-meta">${esc([w.day,w.task_title?'原作业：'+w.task_title:'未关联原作业'].filter(Boolean).join(' · '))}</p></div>`
+  `<article class="grove-row grove-wrong" data-wrong-record="${esc(w.id)}" data-wrong-state="${esc(w.state||'')}"><div class="grove-wrong-body"><p class="grove-title">${esc(w.state==='待核'?w.title:String(w.title||'').replace(/^【待核】/,''))}</p>${groveWrongLines(w)}<p class="grove-meta">${esc([w.day,w.task_title?'原作业：'+w.task_title:'未关联原作业'].filter(Boolean).join(' · '))}</p></div>`
   +`<div class="grove-wrong-side"><span class="grove-chip${w.state==='待订正'?' is-coral':' is-leaf'}">${esc(w.state||'待订正')}</span><button type="button" data-grove-recognize="${esc(w.id)}">改识别 / 核对</button><div data-grove-fix-host></div>${w.task_id?`<button type="button" data-task="${esc(w.task_id)}" data-grove-wrong-task="${esc(w.id)}">回原作业</button>`:`<button type="button" data-record="${esc(w.id)}" data-grove-wrong-record-open="${esc(w.id)}">查看 / 更正原记录</button><button type="button" data-followup="${esc(w.id)}" data-followup-kind="订正" data-grove-wrong-correct="${esc(w.id)}">记订正 / 复测</button>`}</div></article>`).join('')}</div></section>`).join('');
 }
 function groveLearningHTML(v){
