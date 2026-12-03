@@ -217,6 +217,7 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         const stage = panel.locator('[data-manual-stage]');
         await stage.locator('img').waitFor();
         await eventually(async () => (await stage.locator('img').evaluate(i => i.naturalWidth)) === 240, 'photo decoded');
+        await stage.locator('img').scrollIntoViewIfNeeded();  // 可操作：原图在视口内再按坐标拖框
         const bb = await stage.locator('img').boundingBox();
         await p.mouse.move(bb.x + bb.width * 0.1, bb.y + bb.height * 0.2);
         await p.mouse.down();
@@ -241,6 +242,7 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await panel.locator('[data-manual-photo]').setInputFiles({name: '虚构整页.png', mimeType: 'image/png', buffer: pngOf(200, 150)});
         await stage.locator('img').waitFor();
         await eventually(async () => (await stage.locator('img').evaluate(i => i.naturalWidth)) === 200, 'second photo decoded');
+        await stage.locator('img').scrollIntoViewIfNeeded();  // 可操作：原图在视口内再按坐标拖框
         const bb2 = await stage.locator('img').boundingBox();
         await p.mouse.move(bb2.x + bb2.width * 0.2, bb2.y + bb2.height * 0.2);
         await p.mouse.down();
