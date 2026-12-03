@@ -88,9 +88,11 @@ class WrongRegionTest(unittest.TestCase):
         self.assertEqual(status, 400, out)
         self.assertEqual(len(self.records()), 2)
         # 原作答更正后：旧框只作旧依据，不移挂到新版本。
-        app.save_task_feedback(dict(task_id=task['id'], child='示例甲', record_id=answer['id'],
-                                    expected_created=answer['created'], day='2026-09-18',
-                                    note='原作答后来更正', attachments=[photo]))
+        # 经真实 HTTP 入口更正原作答（与家长实际路径同一 Handler，含状态缓存失效）；直接调用函数会绕过缓存失效。
+        status, corrected = self.request('/api/task/feedback', dict(task_id=task['id'], child='示例甲', record_id=answer['id'],
+                                         expected_created=answer['created'], day='2026-09-18',
+                                         note='原作答后来更正', attachments=[photo]))
+        self.assertEqual(status, 200, corrected)
         framed = next(r for r in self.records() if '第3题' in r['title'])
         self.assertFalse(framed['wrong_region']['current'])
 
