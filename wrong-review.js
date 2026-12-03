@@ -554,22 +554,26 @@ function fixHTML(e) {
 let cropMod = null;
 const cropModule = () => cropMod ||= import(ctx.endpoint('/vendor/wrong-notebook/image-crop.js'));
 // 与原作业框题同一组件与同一规则（regionFromPoints、至少16像素）；只记原图和范围，不裁新图、不调用模型。
-function wireManualStage() {
-  const stage = root?.querySelector('[data-manual-stage]');
-  if (!stage) return;
-  const img = stage.querySelector('img');
-  let start = null;
-  const point = e => { const b = img.getBoundingClientRect(); return [(e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height]; };
-  stage.onpointerdown = e => { if (e.button > 0) return; start = point(e); stage.setPointerCapture?.(e.pointerId); e.preventDefault(); };
-  stage.onpointerup = async e => {
-    if (!start) return;
-    const a = start; start = null;
-    const {regionFromPoints} = await cropModule(), box = regionFromPoints(...a, ...point(e)), m = mstate();
+// 指针处理委托在录入根节点上，按下的起点存在同一草稿里：迟到的读回/重载重绘舞台也不会丢掉进行中的一次拖框。
+function wireManualStage() {}
+function bindStage(el) {
+  const point = (e, img) => { const b = img.getBoundingClientRect(); return [(e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height]; };
+  el.addEventListener('pointerdown', e => {
+    const stage = e.target.closest('[data-manual-stage]'), img = stage?.querySelector('img'), m = mstate();
+    if (!img || e.button > 0 || m.busy || m.transcribing) return;
+    m.dragStart = point(e, img); e.preventDefault();
+  });
+  el.addEventListener('pointerup', async e => {
+    const m = mstate(), a = m.dragStart;
+    if (!a) return;
+    m.dragStart = null;
+    const img = root?.querySelector('[data-manual-stage] img');
+    if (!img || m.busy || m.transcribing) return;
+    const end = point(e, img), {regionFromPoints} = await cropModule(), box = regionFromPoints(...a, ...end);
     if (box.width * img.naturalWidth < 16 || box.height * img.naturalHeight < 16) { m.regionMsg = '框选太小，请框住整道题；不框也可以保存。'; return manualPaint(); }
-    if (m.busy || m.transcribing) return;
     m.region = {x: box.x, y: box.y, width: box.width, height: box.height, natural_width: img.naturalWidth, natural_height: img.naturalHeight};
     m.rev = (m.rev || 0) + 1; m.regionMsg = ''; m.key = ''; manualPaint();
-  };
+  });
 }
 function manualPaint() { const old = root.querySelector('[data-manual-root]'); if (old) { old.innerHTML = manualHTML(); wireManualStage(); } }
 async function manualJSON(path, body, timeout = 25000) {
@@ -822,6 +826,7 @@ function mount(options) {
   paint();
   loadBatches();
   manualLoad();
+  bindStage(root);
   root.addEventListener('click', onClick);
   root.addEventListener('change', onChange);
   root.addEventListener('input', e => {
@@ -849,6 +854,7 @@ function mountManual(options) {
   const m = mstate(), dirty = ['text', 'answer', 'correction', 'unknown', 'observation', 'draft'].some(k => String(m[k] || '').trim()) || m.audio || m.photo || m.busy;
   if (options.kind && !dirty && m.homeKind !== options.kind) { m.kind = options.kind; m.homeKind = options.kind; m.key = ''; }
   root.innerHTML = '<div data-manual-root></div>';
+  bindStage(root);
   root.addEventListener('click', e => { const t = e.target.closest('button'); if (t && t.closest('[data-manual-root]')) { e.stopPropagation(); manualClick(t); } });
   root.addEventListener('change', e => {
     if (!e.target.closest('[data-manual-root]')) return;
