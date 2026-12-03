@@ -1595,6 +1595,73 @@ struct FitProbe: ViewModifier {
 
 /// 错题本：左栏是可选中的错题（按编号），右栏是所选那一道；空本和有错题时都能直接记一道。
 /// 错题本/学习进展同一紧凑筛选：科目、记录日（day，不是更正时间）与服务端同一规则得出的状态；只过滤显示，不改记录。
+/// 照片框题（标准 AppKit 视图）：同一原图与红框，按自身 bounds 归一化（左上为原点）；真实 mouseDown/Dragged/Up 更新同一个范围，
+/// 松开时提交。接受首个鼠标（窗口未激活也可操作）。至少16源像素、反向拖、越界钳位；不改原图，换照片即清框。
+struct PhotoFrameStage: NSViewRepresentable {
+    let image: NSImage
+    let pixels: CGSize
+    @Binding var region: CGRect?
+    func makeNSView(context: Context) -> PhotoFrameView {
+        let v = PhotoFrameView()
+        v.image = image; v.pixels = pixels; v.region = region
+        v.onCommit = { region = $0 }
+        return v
+    }
+    func updateNSView(_ v: PhotoFrameView, context: Context) {
+        v.onCommit = { region = $0 }
+        if v.image !== image { v.image = image; v.region = nil }
+        v.pixels = pixels
+        if !v.dragging { v.region = region }
+        v.needsDisplay = true
+    }
+}
+
+final class PhotoFrameView: NSView {
+    var image: NSImage?
+    var pixels = CGSize.zero
+    var region: CGRect?
+    var onCommit: ((CGRect?) -> Void)?
+    private var start: CGPoint?
+    private(set) var dragging = false
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// 原图按比例放进自身范围、靠左上（与原来的显示一致）。
+    var imageRect: CGRect {
+        guard let image, image.size.width > 0, image.size.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }
+        let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+        return CGRect(x: 0, y: 0, width: image.size.width * scale, height: image.size.height * scale)
+    }
+    func normalized(_ p: CGPoint) -> CGPoint {
+        let r = imageRect
+        guard r.width > 0, r.height > 0 else { return .zero }
+        return CGPoint(x: min(1, max(0, (p.x - r.minX) / r.width)), y: min(1, max(0, (p.y - r.minY) / r.height)))
+    }
+    func box(_ a: CGPoint, _ b: CGPoint) -> CGRect { CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y)) }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image else { return }
+        let r = imageRect
+        image.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        if let region {
+            let frame = CGRect(x: r.minX + region.minX * r.width, y: r.minY + region.minY * r.height, width: region.width * r.width, height: region.height * r.height)
+            NSColor(Palette.coral400).setStroke()
+            let path = NSBezierPath(rect: frame.insetBy(dx: 1.5, dy: 1.5)); path.lineWidth = 3; path.stroke()
+        }
+    }
+    override func mouseDown(with event: NSEvent) { start = normalized(convert(event.locationInWindow, from: nil)); dragging = true }
+    override func mouseDragged(with event: NSEvent) {
+        guard let a = start else { return }
+        region = box(a, normalized(convert(event.locationInWindow, from: nil))); needsDisplay = true
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard let a = start else { return }
+        start = nil; dragging = false
+        let r = box(a, normalized(convert(event.locationInWindow, from: nil)))
+        region = r.width * pixels.width < 16 || r.height * pixels.height < 16 ? nil : r
+        needsDisplay = true
+        onCommit?(region)
+    }
+}
+
 struct RecordFilterBar: View {
     let subjects: [String]
     let days: [String]
@@ -5327,25 +5394,9 @@ struct WrongAddSheet: View {
                 }
                 ForEach(photos, id: \.self) { url in Text("照片（原图原样保留）：" + url.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle).probe("wrong-add-photo-name", text: url.lastPathComponent) }
                 if let img = photoImage, !progress {
-                    GeometryReader { g in
-                        let size = fitted(img.size, in: g.size)
-                        ZStack(alignment: .topLeading) {
-                            Image(nsImage: img).resizable().frame(width: size.width, height: size.height)
-                            if let r = region {
-                                Rectangle().strokeBorder(Palette.coral400, lineWidth: 3)
-                                    .frame(width: r.width * size.width, height: r.height * size.height)
-                                    .offset(x: r.minX * size.width, y: r.minY * size.height)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 2)
-                            .onChanged { v in region = normalized(v.startLocation, v.location, size) }
-                            .onEnded { v in
-                                let r = normalized(v.startLocation, v.location, size)
-                                region = r.width * pixels.width < 16 || r.height * pixels.height < 16 ? nil : r
-                            })
-                        .probe("wrong-add-photo-stage")
-                    }.frame(height: 220)
+                    // 标准 AppKit 视图框题（真实鼠标事件，未激活窗口也接受首个鼠标），与网页同一相对坐标与16源像素规则。
+                    PhotoFrameStage(image: img, pixels: pixels, region: $region)
+                        .frame(height: 220).probe("wrong-add-photo-stage")
                     Text(region == nil ? "可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。" : "已框出这道题；保存时记原图和范围，原图不变。")
                         .font(.caption).foregroundStyle(Palette.ink2).probe("wrong-add-region-status", text: region == nil ? "none" : "framed")
                 }
