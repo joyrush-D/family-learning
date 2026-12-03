@@ -362,7 +362,7 @@ test('daily UI keeps collection navigation in inbox and pending notifications di
  assert.deepEqual([...mixed.matchAll(/data-subject="([^"]+)"/g)].map(m=>m[1]),['科学 · 美术','英语','综合事务','科目待定'],'known subjects first; general and unknown stay separate and visible');
  assert.equal((mixed.match(/<article>虚构poster<\/article>/g)||[]).length,1,'a cross-subject item is one card, counted once');assert.match(mixed,/data-category="todo">要办的事</);assert.match(mixed,/原消息没有说明科目/);
  const core=readFileSync(__dirname+'/app.js','utf8'),start=core.indexOf('function agentItemHTML'),end=core.indexOf('function agentChildHTML',start);
- const ctx=vm.createContext({data:{children:[{id:'child-a',name:'虚构孩子'}],tasks:[]},esc:escape,agendaDateHTML:h.ctx.agendaDateHTML,schoolOriginalButtons:()=>''});vm.runInContext(core.slice(core.indexOf('function requirementHTML('),core.indexOf('function taskFocus(')),ctx);vm.runInContext(core.slice(start,end),ctx);
+ const ctx=vm.createContext({data:{children:[{id:'child-a',name:'虚构孩子'}],tasks:[]},esc:escape,agendaDateHTML:h.ctx.agendaDateHTML,schoolOriginalButtons:()=>'',schoolPendingOriginalsHTML:()=>''});vm.runInContext(core.slice(core.indexOf('function requirementHTML('),core.indexOf('function taskFocus(')),ctx);vm.runInContext(core.slice(start,end),ctx);
  const title='待核对：阅读要求\n'+('很长的虚构原通知。'.repeat(40)),item={id:'synthetic-school',kind:'school',child_id:'child-a',state:'pending',title,body:'请核对这条通知是否适用',evidence:[{text:'<script>unsafe</script>',ref:'synthetic:notice'}]};
  const html=ctx.agentItemHTML(item,{compact:true,agenda:{category:'todo',published_on:'2026-09-08'}});
  assert.match(html,/通知 · 有信息待补充/);assert.match(html,/<h3>阅读要求<\/h3>/);assert.match(html,/发布：2026-09-08/);assert.match(html,/data-agent-accept="synthetic-school"/);assert.doesNotMatch(html,/type="checkbox"|<script>/);assert.match(html,/&lt;script/);assert.ok(html.includes(escape(title)),'full source title is preserved in the original notification');
@@ -467,6 +467,20 @@ test('multiple originals show publisher once while keeping each message entry',(
  assert.equal(h.schoolOriginalButtons(refs,'child-b','查看作业原件',publications),'','other child remains excluded');
  assert.equal(publications.length,4,'display grouping does not change saved source relations');
  assert.doesNotMatch(html,/虚构班级|发言人：/);
+});
+test('a later notice folded into a pending card opens its own original by identity with its own sender, source and time, never a task id',()=>{
+ const h=taskListTextHarness(),first={ref:'message:synthetic:201',sender:'虚构英语老师',source_name:'虚构甲英语群',time:'2026-11-10T17:00:00+08:00'};
+ const later={ref:'message:synthetic:202',sender:'虚构英语老师',source_name:'虚构甲英语群',time:'2026-11-10T20:30:00+08:00',pending:true,role:'folded_follow_up',label:'后到提醒（后续通知，未采用）'};
+ const html=h.schoolPendingOriginalsHTML([first,later,{...later}],'child-a',[first.ref]);
+ assert.equal((html.match(/data-school-original-ref=/g)||[]).length,1,'one button for the later notice, none for the adopted first one');
+ assert.match(html,/data-school-original-ref="message:synthetic:202" data-school-original-child="child-a" data-school-original-pending="1"/);
+ assert.ok(!html.includes('data-school-task-material'),'read without any task scope');
+ assert.ok(html.includes('>后到提醒（后续通知，未采用） · 虚构英语老师 · 虚构甲英语群 · 2026-11-10 20:30<'),html);
+ assert.equal(h.schoolPendingOriginalsHTML([later],'child-b',[]),'','another child never gets the button');
+ assert.equal(h.schoolPendingOriginalsHTML([{...later,pending:false}],'child-a',[]),'','an adopted source is not listed as a later notice');
+ const dated=h.schoolPendingOriginalsHTML([{...later,time:'2026-11-10'}],'child-a',[]),unknown=h.schoolPendingOriginalsHTML([{...later,time:''}],'child-a',[]);
+ assert.ok(dated.includes('· 2026-11-10<')&&!dated.includes('00:00'),'a date-only time stays its date');
+ assert.ok(unknown.includes('· 虚构甲英语群<'),'an unknown time is not invented');
 });
 
 
