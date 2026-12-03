@@ -211,5 +211,39 @@ class NativeSourceTimeProbe(unittest.TestCase):
             self.assertNotIn('item.published', body)
 
 
+
+class NativeQuietDriverSourceTests(unittest.TestCase):
+    """静态源码检查（不是 GUI）：安静测试与新增 drag/select 步骤只在 --smoke-test 原生测试里生效，不写绑定、不放宽可见窗口条件。"""
+
+    def setUp(self):
+        from pathlib import Path
+        self.main = (Path(__file__).resolve().parent / 'packaging' / 'macos' / 'Sources' / 'main.swift').read_text(encoding='utf-8')
+
+    def section(self, start, end):
+        body = self.main[self.main.index(start):]
+        return body[:body.index(end)]
+
+    def test_quiet_mode_needs_the_explicit_test_flag_and_hides_every_visible_window(self):
+        self.assertIn('let quietNativeTest = smoke && environment["FAMILY_DESKTOP_TEST_SURFACE"] == "native" && environment["FAMILY_DESKTOP_TEST_NO_ACTIVATE"] == "1"', self.main)
+        hidden = self.section('func quietWindowsHidden', '\n}\n')
+        self.assertIn('(st["alpha"] as? Double) == 0', hidden)
+        self.assertIn('(st["ignores_mouse"] as? Bool) == true', hidden)
+        present = self.section('func presentTestWindow', '\n}\n')
+        self.assertIn('guard quietNativeTest else { w.makeKeyAndOrderFront(nil); return }', present)
+        self.assertIn('frontBefore != launchFrontPID || frontAfter != launchFrontPID', self.main)
+
+    def test_drag_and_select_are_smoke_only_and_never_assign_bindings(self):
+        drag = self.section('if let id = step["drag"] as? String {', 'if let id = step["select"] as? String {')
+        select = self.section('if let id = step["select"] as? String {', 'if let id = step["click"] as? String {')
+        for body, word in ((drag, 'drag'), (select, 'select')):
+            self.assertIn('guard smoke, TestTargets.enabled else { return ["ok": false, "error": "%s only runs in the native smoke test"' % word, body)
+        self.assertIn('(from + to).allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 })', drag)
+        self.assertIn('post(.leftMouseDragged', drag)
+        self.assertNotIn('region =', drag)
+        self.assertIn('menu.performActionForItem(at: index)', select)
+        self.assertIn('as? NSPopUpButton', select)
+        self.assertNotIn('Binding', select)
+
+
 if __name__ == '__main__':
     unittest.main()
