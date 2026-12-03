@@ -134,6 +134,10 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         const fixed = p.locator('[data-manual-entry]', {hasText: '题面：5－2'});
         await fixed.waitFor();
         assert.match(await fixed.innerText(), /学生原答：3/);
+        // 识别更正后先回到待核、不算当前答错；家长明确核定“仍是错题”才回到待订正（不是孩子订正）
+        await fixed.locator('.chip', {hasText: '待核'}).waitFor();
+        await fixed.locator('[data-manual-verdict="wrong"]').click();
+        await p.locator('[data-manual-entry]', {hasText: '题面：5－2'}).locator('.chip', {hasText: '待订正'}).waitFor();
         // 3 模糊未知：保存原因，列表为待核
         await panel.locator('[data-manual-field="text"]').fill('5 ? 2');
         await panel.locator('[data-manual-more]').click();
@@ -164,6 +168,10 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await eventually(async () => await p.locator('[data-manual-entry]').count() === 1, 'progress filter');
         await p.locator('[data-manual-filter="fState"]').selectOption('待核');
         await eventually(async () => await p.locator('[data-manual-entry]').count() === 1 && /运算符号模糊/.test(await p.locator('[data-manual-entry]').innerText()), 'pending filter');
+        // 待核题明确核定“识别误差，不算错”：不再待核，单独在“不算错”里
+        await p.locator('[data-manual-entry]', {hasText: '运算符号模糊'}).locator('[data-manual-verdict="not_wrong"]').click();
+        await p.locator('[data-manual-filter="fState"]').selectOption('不算错');
+        await eventually(async () => await p.locator('[data-manual-entry]').count() === 1, 'not-wrong filter');
         await p.locator('[data-manual-filter="fState"]').selectOption('');
         await proof(p, `manual-${width}-list`);
         await fit(p);
