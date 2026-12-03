@@ -74,6 +74,29 @@ MAX_SAVE_ITEMS = 30
 SOURCE = '错题照片核对'
 AUDIO_MIMES = frozenset(('audio/wav', 'audio/mpeg', 'audio/mp4', 'audio/webm', 'audio/ogg'))
 UNKNOWN_PREFIX = '待核（未判定，不计答错或掌握）：'
+
+
+SEGMENTS = ('题面：', '学生原答：', '可见订正/正确答案：', '家长备注：', '知识点（家长核对）：', '错误类型（家长核对）：',
+            UNKNOWN_PREFIX, '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '家长人工记录')
+
+
+def merge_note(note, question=None, answer=None, whole_note=None):
+    """服务端唯一正文合并：只替换唯一的题面/原答标注段，其余行原样保留；不能无歧义定位时要求整段编辑，不猜字段。"""
+    if whole_note is not None:
+        return whole_note.strip('\n')
+    lines = note.split('\n')
+    for prefix, value in (('题面：', question), ('学生原答：', answer)):
+        if value is None:
+            continue
+        hits = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        if len(hits) != 1:
+            raise WrongReviewError('原正文无法无歧义拆出“%s”，请改用整段编辑，原文不会被改动' % prefix[:-1], 409, 'whole_note_required')
+        start = hits[0]
+        end = start + 1
+        while end < len(lines) and not lines[end].startswith(SEGMENTS):
+            end += 1
+        lines[start:end] = (prefix + value.strip()).split('\n')
+    return '\n'.join(lines)
 FEEDBACK_KEYS = ('feedback_record_id', 'feedback_created', 'feedback_linked_at')
 # 原图框题（wrong-notebook image-crop.ts 的 0–1 范围）只是原错题记录的窄元数据：原图、原作答版本与范围冻结在这里，
 # records 的来源、附件与诊断依据不变；裁片只在浏览器临时生成，不进 uploads/attachments。
@@ -585,6 +608,46 @@ class Store:
                     request_key=request_key)
         result = self.app.save_record(body)
         return dict(ok=True, record_id=(result or {}).get('id', ''), kind=kind, day=day)
+
+    def correct(self, obj):
+        """识别更正（不是孩子订正）：在同一条人工/照片错题记录上分别改题面或孩子原答，原件与旧正文留 revisions。"""
+        if not isinstance(obj, dict) or set(obj) - {'record_id', 'child', 'expected_created', 'question', 'answer', 'whole_note'}:
+            raise WrongReviewError('请求格式不正确')
+        ident = obj.get('record_id')
+        if type(ident) is not int or ident <= 0:
+            raise WrongReviewError('记录编号不正确')
+        child = _text(obj, 'child', 100, required=True, name='孩子')
+        expected = _text(obj, 'expected_created', 50, required=True, name='记录版本')
+        edits = {k: obj[k] for k in ('question', 'answer', 'whole_note') if k in obj}
+        if not edits or ('whole_note' in edits and len(edits) > 1):
+            raise WrongReviewError('请只改题面、孩子原答，或整段编辑其一')
+        for key, value in edits.items():
+            if not isinstance(value, str) or len(value) > 4000 or (key != 'whole_note' and not value.strip()):
+                raise WrongReviewError('更正内容格式不正确')
+        with self.app.connect() as c:
+            c.row_factory = sqlite3.Row
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('SELECT * FROM records WHERE id=?', (ident,)).fetchone()
+            if row is None or row['source'] != SOURCE or self.app.child_names(c).get(row['child'], row['child']) != child:
+                raise WrongReviewError('找不到这个孩子的这条错题，未保存', 404, 'wrong_unknown')
+            if row['created'] != expected:
+                last = c.execute('SELECT previous FROM revisions WHERE record_id=? ORDER BY id DESC LIMIT 1', (ident,)).fetchone()
+                prior = json.loads(last['previous']) if last else None
+                if prior and prior.get('created') == expected and merge_note(prior.get('note') or '', **edits) == row['note']:
+                    return dict(ok=True, record_id=ident, created=row['created'], note=row['note'], replayed=True)
+                raise WrongReviewError('这条记录已被改过，本次未保存；草稿仍保留，请重开核对后再改', 409, 'record_changed')
+            note = merge_note(row['note'] or '', **edits)
+            if len(note) > 4000:
+                raise WrongReviewError('更正后正文超过4000字，未保存')
+            if note == row['note']:
+                return dict(ok=True, record_id=ident, created=row['created'], note=note, replayed=True)
+            now = self.app.dt.datetime.now().isoformat()
+            if now <= row['created']:
+                now = row['created'] + '1'
+            c.execute('INSERT INTO revisions (record_id,previous,changed) VALUES (?,?,?)',
+                      (ident, json.dumps(dict(row), ensure_ascii=False), now))
+            c.execute('UPDATE records SET note=?,created=? WHERE id=?', (note, now, ident))
+        return dict(ok=True, record_id=ident, created=now, note=note, replayed=False)
 
     def save(self, obj):
         """保存家长核对后的错题为学习记录；同一批请求重放幂等。"""
