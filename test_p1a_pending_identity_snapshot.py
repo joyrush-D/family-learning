@@ -328,6 +328,51 @@ class PendingIdentitySnapshotTests(unittest.TestCase):
         self.assertEqual((stored['state'], stored['body']), ('pending', self.LONG_GOAL))
         self.assertEqual(json.loads(message['payload'])['text'], self.LONG, 'the whole original stays')
 
+    # Root's complete-consumption chain (wholly fictional): a 14-line requirement and a 14-line follow-up of the same affair
+    # keep every saved line as the current requirement, the earlier one (previous) and each notice, on one card. Reading
+    # writes nothing: no body, day, identity or old line is written back.
+    FOLLOW = LONG_GOAL.replace('画出观察到的叶片。', '用彩色铅笔画出观察到的叶片。')
+    TAIL = ['请家长检查记录本后签字。', '明天早上由孩子交给语文课代表。']
+
+    def follow_up(self, target, change):
+        teacher = dict(sender='虚构语文老师', sender_id='fic-zh-teacher')
+        note = dict(msg('13', '语文：' + self.FOLLOW, '18:30', **teacher), time='2026-12-03T18:30:00+08:00')
+        ref = 'message:synthetic-long-notice:13'
+        self.batch('synthetic-long-notice', [note], lambda targets, pending: [
+            proposal(ref, '用彩色铅笔画出观察到的叶片', '语文：完成《植物观察日记》', self.FOLLOW, state='review', change=change,
+                     target=target(targets, pending), due='2026-12-04', subject='语文')])
+        item, = self.items_for(ref)
+        return item, ref
+
+    def card(self, view):
+        card, = [r for r in self.rows(view) if '植物观察日记' in r['title']]  # one card: the notice is never a second row
+        return card, [(f['role'], f['value'], f['known']) for f in card['facts'] if f['role'] != 'published']
+
+    def test_adopted_long_requirement_updated_by_a_long_notice_keeps_every_line(self):
+        original = '\n'.join(self.LONG.splitlines()[:14])
+        item, ref = self.long_notice('synthetic-long-notice', '11', original, '语文：完成《植物观察日记》', self.LONG_GOAL)
+        self.store.act(dict(id=item['id'], action='accept'))  # the parent adopts the 14-line requirement
+        task = self.task_for(ref); self.assertTrue(task, 'the 14-line requirement is adopted as a task')
+        days = [self.card(view)[1] for view in self.views('2026-12-03')]
+        notice, later = self.follow_up(lambda targets, pending: next(t['id'] for t in targets if '植物观察日记' in t['title']), 'update')
+        before = self.saved_state()
+        for view, kept in zip(self.views('2026-12-03'), days):
+            card, facts = self.card(view); v = card['version']
+            self.assertEqual((card['task_id'], v['state'], v['pending_id']), (task, 'latest', notice['id']), v)
+            self.assertEqual(v['lines'], self.FOLLOW.splitlines(), 'the latest requirement is the whole notice, its tail included')
+            self.assertEqual(card['lines'][-2:], self.TAIL); self.assertIn('用彩色铅笔画出观察到的叶片。', card['lines'])
+            self.assertNotIn('画出观察到的叶片。', card['lines'], 'the old line is history only')
+            self.assertEqual(v['previous']['lines'], self.LONG_GOAL.splitlines(), 'the earlier requirement keeps all 14 lines')
+            self.assertEqual([n['lines'] for n in v['notices']], [self.FOLLOW.splitlines()])
+            self.assertEqual({p['ref'] for p in card['publications']}, {ref, later})
+            self.assertEqual(facts, kept, 'a notice stating no new day keeps every day')
+            self.assertNotIn(notice['id'], [r['id'] for r in self.rows(view)] + [u['id'] for u in view['upcoming']])
+        self.assertEqual(self.saved_state(), before, 'reading writes nothing back')
+        with self.app.connect() as c:
+            self.assertEqual(c.execute('SELECT action FROM manual_tasks WHERE id=?', (task,)).fetchone()['action'], self.LONG_GOAL)
+            stored = c.execute('SELECT state,body FROM agent_items WHERE id=?', (notice['id'],)).fetchone()
+        self.assertEqual((stored['state'], stored['body']), ('pending', self.FOLLOW))
+
 
 if __name__ == '__main__':
     unittest.main()
