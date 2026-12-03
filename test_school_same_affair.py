@@ -921,7 +921,11 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
         # The adopted requirement stays whole: methods, counts, parent listening, 今晚/明早 and both original excuses.
         self.assertTrue(after['action'].startswith(before['action']))
         for words in ('今晚朗读', '各读两遍', '读给家长听', '不用录音', '不用上传', '明早我抽听'): self.assertIn(words, after['action'])
-        self.assertFalse([line for line in after['action'].split('\n') if '背诵' in line and '提醒' not in line])
+        # The teacher's own later excuse (stored original, same publisher, proven same) is the reading's current way: it joins
+        # the short action once, after every original line, never as a second task, a routine confirmation or a rewrite.
+        self.assertEqual(after['action'][len(before['action']):].strip(), '不用背诵')
+        shown = after.get('action_lines') or [line.strip() for line in after['action'].split('\n') if line.strip()]
+        self.assertEqual([line for line in shown if '背诵' in line], ['不用背诵'])
         self._kept(before, after)
         self.assertEqual((later['task_updates'], later['records']), (rows['task_updates'], rows['records']))
         self.assertIn(record, [r['id'] for r in later['records']])
@@ -939,6 +943,7 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
         cards = [i for g in view['groups'] for i in g['items'] if i.get('task_id') == task_id]
         self.assertEqual(len(cards), 1); self.assertNotEqual((cards[0].get('version') or {}).get('state'), 'review')
         self.assertNotEqual((cards[0].get('version') or {}).get('pending_id'), row['id'])
+        self.assertIn('不用背诵', json.dumps({k: v for k, v in cards[0].items() if k not in ('source', 'sources', 'publications', 'provenance', 'originals')}, ensure_ascii=False))
         with self.app.connect() as c:
             self.assertEqual(len(self._child_tasks(c)), 1)
             self.assertEqual({name: self._rows(c, name) for name in self.TABLES}, later)
@@ -947,6 +952,38 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
         self.assertEqual((replay['task_id'], replay['replayed']), (task_id, True))
         self.assertEqual(self._refresh()['created'], 0)
         self.assertEqual(self._saved(task_id)[1], later)
+        # Reopened: the one card still shows the excuse beside every original step; nothing is written by reading.
+        _, reopened = self._read()
+        again = [i for g in reopened['groups'] for i in g['items'] if i.get('task_id') == task_id]
+        self.assertEqual(len(again), 1)
+        self.assertIn('不用背诵', json.dumps({k: v for k, v in again[0].items() if k not in ('source', 'sources', 'publications', 'provenance', 'originals')}, ensure_ascii=False))
+        self.assertEqual(self._saved(task_id)[1], later)
+
+    def test_a_later_waiver_of_a_memorization_the_original_requires_stays_for_the_parent(self):
+        # A genuine change: the original itself asks for 背诵, so the later excuse withdraws a requirement and keeps the review.
+        required = '今晚朗读《风经过小巷》第2、3自然段，各读两遍，读给家长听，并背诵第2自然段；不用录音，也不用上传，明早我抽听。'
+        with patch.object(__import__('sys').modules[__name__], 'EXEMPT_ORIGINAL', required):
+            self._stays_for_the_parent(EXEMPT_REMINDER)
+
+    def test_another_publishers_excuse_is_never_imported(self):
+        original, task_id, record = self._adopted_reading()
+        before, rows = self._saved(task_id)
+        self._remind(task_id, EXEMPT_REMINDER, publisher='synthetic-teacher-b')
+        self._refresh()
+        after, later = self._saved(task_id)
+        self.assertEqual(after['action'], before['action']); self._kept(before, after)
+        self.assertEqual((later['task_updates'], later['records']), (rows['task_updates'], rows['records']))
+        with self.app.connect() as c: self.assertEqual(len(self._child_tasks(c)), 1)
+
+    def test_a_restated_excuse_and_relation_words_add_no_line(self):
+        # An excuse the action already states (不用录音) and relation words (不另加作业) are no new clause: one concise item.
+        original, task_id, record = self._adopted_reading()
+        before, rows = self._saved(task_id)
+        self._remind(task_id, '朗读仍是《风经过小巷》第2、3自然段各两遍，不用录音，不另加作业，明早抽听。')
+        self.assertEqual(self._refresh()['created'], 0)
+        after, later = self._saved(task_id)
+        self.assertEqual(after['action'], before['action']); self._kept(before, after)
+        with self.app.connect() as c: self.assertEqual(len(self._child_tasks(c)), 1)
 
     def _stays_for_the_parent(self, text, **values):
         original, task_id, record = self._adopted_reading()
