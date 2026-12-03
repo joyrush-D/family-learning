@@ -1117,9 +1117,12 @@ def _work_phase(text, order):
 
 # A known learning task (saved category homework) handed in or signed is still learning: when only a hand-in/sign step
 # (交给/带回/签字…, no form word like 回执/报名) would decide the whole-text kind, it stays generic 作业 instead of a guessed
-# 事务/手工 subtype, and a photo is asked for only when the words themselves ask for one.
+# 事务/手工 subtype, and a photo is asked for only when the words themselves ask for one: a clause of the source's own
+# words naming a photo (拍照、拍下、作答照片), read with that clause's own polarity (_clause_negated), so 不用拍照 or
+# 照片不用上传 asks none while a later positive 完成后拍照上传 still does. 上传 names no object of its own: an upload of
+# 录音/音频/视频, a 拍下 of a 视频, or of nothing named is no photo.
 _ERRAND_FORM = re.compile(r'报名|征集|问卷|填报|选课|缴费|交费|回执|填表|表格')
-_PHOTO_ASKED = re.compile(r'拍照|照片|拍下|上传')
+_PHOTO_ASKED = re.compile(r'拍照|照片|拍下(?!.*(?:视频|录像))')
 
 
 def work_kind(title, lines, subject='', homework=False):
@@ -1130,13 +1133,15 @@ def work_kind(title, lines, subject='', homework=False):
     than guessing a photo requirement."""
     if isinstance(lines, str): parts = [lines]
     else: parts = [str(line) for line in (lines or [])]
+    text = '\n'.join([str(title or '')] + parts)
     heading = _WORK_NEGATED.sub('', str(title or ''))
-    whole = _WORK_NEGATED.sub('', '\n'.join([str(title or '')] + parts))
+    whole = _WORK_NEGATED.sub('', text)
     kind = _work_phase(heading, _WORK_TITLE_ORDER)
     if kind == 'other':
         kind = _work_phase(whole, _WORK_ORDER)
         if homework and kind in ('errand', 'errand_weak') and not _ERRAND_FORM.search(whole):
-            asked = bool(_PHOTO_ASKED.search(whole))
+            asked = any(_PHOTO_ASKED.search(_titles_read_as_objects(clause)) and not _clause_negated(clause)
+                        for clause in re.split(r'[，,；;。！!？?\n]+', text))
             return dict(kind='other', label='作业', evidence='photo' if asked else 'confirm', need_photo=asked)
     if kind == 'errand_weak': kind = 'errand'
     label = next(label for kind_, label, _ in _WORK_KINDS if kind_ == kind) if kind != 'other' else '其他'
