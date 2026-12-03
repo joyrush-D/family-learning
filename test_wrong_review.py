@@ -881,5 +881,71 @@ class ManualEntryTest(unittest.TestCase):
         self.assertTrue(any('只作历史' in ' '.join(line) for line in entry['lines']))
 
 
+    def day(self, name):
+        child = next(c for c in self.request('/api/state')[1]['children'] if c['name'] == name)
+        status, out = self.request('/api/day?child_id=%s&day=2026-12-03' % child['id'])
+        self.assertEqual(status, 200, out)
+        return out
+
+    def states(self, name, ident):
+        out = self.day(name)
+        wrong = next(r for r in out['wrong'] if r['id'] == ident)
+        learn = next(e for s in out['learning']['subjects'] for e in s['evidence'] if e['record_id'] == ident)
+        return wrong['state'], learn['state']
+
+    def test_photo_recognition_correction_stops_counting_the_old_wrong(self):
+        """Root 002：原图5−2/原答3，固定回执识别成5＋2（知识点候选加法）→保存→只改题面；不再计当前答错/待订正/知识点。"""
+        photo = self.upload('虚构5减2.png', PNG)
+        fake = {'pages': [{'page': 1, 'regions': [{'kind': 'wrong_item', 'box': {'x': 10, 'y': 10, 'w': 500, 'h': 120},
+                 'label': '第1题', 'text': '5＋2=', 'answer': '3', 'correction': '', 'uncertain': False, 'topic_hint': '加法'}]}],
+                'uncertainties': []}
+        with patch.object(fwq, 'annotate_pages', return_value=fake) as model:
+            status, drafted = self.request('/api/wrong/annotate', dict(child='示例甲', attachments=[photo]))
+        self.assertEqual((status, model.call_count), (200, 1), drafted)
+        status, out = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-02', subject='数学', request_key=uuid.uuid4().hex,
+                                   items=[{'attachment': photo, 'label': '第1题', 'text': '5＋2=', 'answer': '3', 'topic_hint': '加法'}]))
+        self.assertEqual(status, 200, out)
+        ident = out['saved'][0]['id']
+        # 普通仍错对照：未更正的同类错题照常计数
+        status, plain = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-02', subject='数学', request_key=uuid.uuid4().hex,
+                                     items=[{'text': '9−4=', 'answer': '6', 'topic_hint': '减法'}]))
+        plain_id = plain['saved'][0]['id']
+        # 普通待核对照
+        status, unknown = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-02', subject='数学', request_key=uuid.uuid4().hex,
+                                       items=[{'text': '5 ? 2', 'answer': '3', 'unknown_reason': '运算符号模糊', 'topic_hint': '乘法'}]))
+        unknown_id = unknown['saved'][0]['id']
+        self.assertEqual(self.states('示例甲', ident), ('待订正', '待订正'))
+        topics = json.dumps(self.request('/api/wrong/topics?days=all')[1], ensure_ascii=False)
+        self.assertIn('加法', topics)
+        rec = next(r for r in self.manual() if r['id'] == ident)
+        status, fixed = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=rec['created'], question='5−2='))
+        self.assertEqual(status, 200, fixed)
+        self.assertIn('学生原答：3', fixed['note'])
+        self.assertEqual(self.states('示例甲', ident), ('待核', '待核'))
+        self.assertEqual(self.states('示例甲', plain_id), ('待订正', '待订正'))
+        self.assertEqual(self.states('示例甲', unknown_id), ('待核', '待核'))
+        topics = json.dumps(self.request('/api/wrong/topics?days=all')[1], ensure_ascii=False)
+        self.assertNotIn('加法', topics)
+        self.assertNotIn('乘法', topics)
+        self.assertIn('减法', topics)
+        after = next(r for r in self.manual() if r['id'] == ident)
+        self.assertEqual((after['attachments'], after['day']), ([photo], '2026-12-02'))
+        self.assertEqual(self.revisions(ident), 1)
+        # 家长核定：仍是错题 → 回到待订正，但旧“加法”提示不复用；识别误差 → 不算错，不计数
+        status, still = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=fixed['created'], verdict='wrong'))
+        self.assertEqual(status, 200, still)
+        self.assertEqual(self.states('示例甲', ident), ('待订正', '待订正'))
+        self.assertNotIn('加法', json.dumps(self.request('/api/wrong/topics?days=all')[1], ensure_ascii=False))
+        status, again = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=fixed['created'], verdict='wrong'))
+        self.assertEqual((status, again['replayed'], self.revisions(ident)), (200, True, 2))
+        status, ok = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=still['created'], verdict='not_wrong'))
+        self.assertEqual(status, 200, ok)
+        self.assertEqual(self.states('示例甲', ident), ('不算错', '不算错'))
+        status, bad = self.request('/api/wrong/correct', dict(record_id=unknown_id, child='示例甲',
+                                   expected_created=next(r for r in self.manual() if r['id'] == unknown_id)['created'], verdict='maybe'))
+        self.assertEqual(status, 400, bad)
+        self.assertEqual(self.states('示例甲', unknown_id), ('待核', '待核'))
+
+
 if __name__ == '__main__':
     unittest.main()

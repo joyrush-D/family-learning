@@ -79,7 +79,32 @@ UNKNOWN_PREFIX = family_taxonomy.PENDING_PREFIX
 SEGMENTS = ('题面：', '学生原答：', '可见订正/正确答案：', '家长备注：', '知识点（家长核对）：', '错误类型（家长核对）：',
             UNKNOWN_PREFIX, '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '家长人工记录',
             # 照片批次原错题的已标注行（family_photo_batch._save_questions 写入）
-            '参考答案：', '判断依据：', '订正建议：', '不确定：', '原图：', '判断来源：')
+            '参考答案：', '判断依据：', '订正建议：', '不确定：', '原图：', '判断来源：',
+            family_taxonomy.CORRECTED_PREFIX, family_taxonomy.VERDICT_PREFIX)
+VERDICTS = {'wrong': family_taxonomy.STILL_WRONG, 'not_wrong': family_taxonomy.NOT_WRONG, 'keep': ''}
+
+
+def apply_edits(note, question=None, answer=None, whole_note=None, verdict=None):
+    """更正同一原记录的唯一规则（保存与重放判断共用）。改题面/原答/整段＝识别更正：标注识别已更正并回到待核，
+    旧家长核定作废；verdict＝家长对待核的明确核定：keep 保留待核、wrong 仍是错题、not_wrong 识别误差不算错。
+    都不是孩子订正，不新增作答、完成或掌握。"""
+    if verdict is not None:
+        lines = [x for x in note.split('\n') if not x.startswith(family_taxonomy.VERDICT_PREFIX)]
+        if verdict == 'keep':
+            if not any(x.startswith(UNKNOWN_PREFIX) for x in lines):
+                lines.append(UNKNOWN_PREFIX + '家长核对后保留待核')
+            return '\n'.join(lines)
+        lines = [x for x in lines if not x.startswith(UNKNOWN_PREFIX)]
+        lines.append(family_taxonomy.VERDICT_PREFIX + VERDICTS[verdict] + '（家长核对）')
+        return '\n'.join(lines)
+    merged = merge_note(note, question=question, answer=answer, whole_note=whole_note)
+    lines = [x for x in merged.split('\n') if not x.startswith(family_taxonomy.VERDICT_PREFIX)]
+    if not any(x.startswith(family_taxonomy.CORRECTED_PREFIX) for x in lines):
+        lines.append(family_taxonomy.CORRECTED_PREFIX + '旧识别、旧知识点与AI判断只作历史，不算当前')
+    if not any(x.startswith(UNKNOWN_PREFIX) for x in lines):
+        lines.append(UNKNOWN_PREFIX + '识别已更正，待重新核对是否仍错')
+    return '\n'.join(lines)
+
 
 
 def merge_note(note, question=None, answer=None, whole_note=None):
@@ -334,8 +359,9 @@ class Store:
         for row in rows:
             if family_taxonomy.pending_reason(row['note']):
                 continue  # 待核（未判定）不计答错、知识点或复习
-            topic_id, name = side.get(row['id'], ('', ''))
-            if not name:
+            stale = family_taxonomy.topics_stale(row['note'])  # 识别更正过：旧知识点提示只作历史
+            topic_id, name = ('', '') if stale else side.get(row['id'], ('', ''))
+            if not name and not stale:
                 match = line.search(row['note'] or '')
                 name = match.group(1).strip() if match else ''
                 if name:
@@ -620,18 +646,20 @@ class Store:
 
     def correct(self, obj):
         """识别更正（不是孩子订正）：在同一条人工/照片错题记录上分别改题面或孩子原答，原件与旧正文留 revisions。"""
-        if not isinstance(obj, dict) or set(obj) - {'record_id', 'child', 'expected_created', 'question', 'answer', 'whole_note'}:
+        if not isinstance(obj, dict) or set(obj) - {'record_id', 'child', 'expected_created', 'question', 'answer', 'whole_note', 'verdict'}:
             raise WrongReviewError('请求格式不正确')
         ident = obj.get('record_id')
         if type(ident) is not int or ident <= 0:
             raise WrongReviewError('记录编号不正确')
         child = _text(obj, 'child', 100, required=True, name='孩子')
         expected = _text(obj, 'expected_created', 50, required=True, name='记录版本')
-        edits = {k: obj[k] for k in ('question', 'answer', 'whole_note') if k in obj}
+        edits = {k: obj[k] for k in ('question', 'answer', 'whole_note', 'verdict') if k in obj}
+        if 'verdict' in edits and (len(edits) > 1 or edits['verdict'] not in VERDICTS):
+            raise WrongReviewError('核对结果只能是保留待核、仍是错题或识别误差不算错')
         if not edits or ('whole_note' in edits and len(edits) > 1):
             raise WrongReviewError('请只改题面、孩子原答，或整段编辑其一')
         for key, value in edits.items():
-            if not isinstance(value, str) or len(value) > 4000 or (key != 'whole_note' and not value.strip()):
+            if not isinstance(value, str) or len(value) > 4000 or (key not in ('whole_note', 'verdict') and not value.strip()):
                 raise WrongReviewError('更正内容格式不正确')
         with self.app.connect() as c:
             c.row_factory = sqlite3.Row
@@ -650,13 +678,13 @@ class Store:
                         and set(prior) == set(current)
                         and all(prior[k] == current[k] for k in current if k not in ('note', 'created'))):
                     try:
-                        merged = merge_note(prior.get('note') or '', **edits)
+                        merged = apply_edits(prior.get('note') or '', **edits)
                     except WrongReviewError:
                         merged = None
                     if merged == row['note']:
                         return dict(ok=True, record_id=ident, created=row['created'], note=row['note'], replayed=True)
                 raise WrongReviewError('这条记录已被改过，本次未保存；草稿仍保留，请重开核对后再改', 409, 'record_changed')
-            note = merge_note(row['note'] or '', **edits)
+            note = apply_edits(row['note'] or '', **edits)
             if len(note) > 4000:
                 raise WrongReviewError('更正后正文超过4000字，未保存')
             if note == row['note']:
