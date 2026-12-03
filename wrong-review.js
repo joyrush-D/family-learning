@@ -576,7 +576,35 @@ function wireManualStage() {
     m.rev = (m.rev || 0) + 1; m.regionMsg = ''; m.key = ''; manualPaint();
   };
 }
-function manualPaint() { if (mstate().dragStart) return; const old = root.querySelector('[data-manual-root]'); if (old) { old.innerHTML = manualHTML(); wireManualStage(); } }
+// 文件选择直接绑在每个文件输入上，并捕获绘制时的同一草稿与孩子：选择框打开期间父页重绘把这个输入拆下，
+// 选中的文件仍放回原草稿（原孩子），不会被吞掉，也不会挂到之后切换的另一个孩子。
+function wireManualFiles(host) {
+  if (!host) return;
+  const m = mstate(), owner = childID;
+  for (const input of host.querySelectorAll('[data-manual-photo],[data-manual-audio]')) {
+    input.onchange = e => { e.stopPropagation(); pickInto(m, owner, input); };
+  }
+}
+function pickInto(m, owner, input) {
+  const file = input.files?.[0];
+  input.value = '';
+  const here = () => owner === childID && mstate() === m;
+  if (!file) return;
+  if (m.busy || m.transcribing) { if (here()) manualPaint(); return; }
+  m.rev = (m.rev || 0) + 1;
+  if (input.matches('[data-manual-photo]')) {
+    // 预览用本地 data: 地址（CSP img-src 只许 'self' data:）；原图仍按原上传保存。
+    Object.assign(m, {photo: file, photoKey: uid(), photoID: '', photoURL: '', region: null, regionMsg: ''}); m.key = '';
+    const reader = new FileReader();
+    reader.onload = () => { if (m.photo === file && /^data:image\//i.test(String(reader.result))) { m.photoURL = String(reader.result); if (here()) manualPaint(); } };
+    reader.onerror = () => { if (m.photo === file) { m.regionMsg = '这张照片无法预览，仍可保存原图；也可换一张。'; if (here()) manualPaint(); } };
+    reader.readAsDataURL(file);
+  } else {
+    Object.assign(m, {audio: file, audioKey: uid(), audioID: '', audioRecorded: false, voice: '已选音频；点“转写”得到可改草稿。'});
+  }
+  if (here()) manualPaint();
+}
+function manualPaint() { if (mstate().dragStart) return; const old = root.querySelector('[data-manual-root]'); if (old) { old.innerHTML = manualHTML(); wireManualStage(); wireManualFiles(old); } }
 async function manualJSON(path, body, timeout = 25000) {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
   try {
@@ -745,6 +773,7 @@ function manualInput(e) {
 function paint() {
   root.innerHTML = '<div data-manual-root></div>' + html();
   root.querySelector('[data-manual-root]').innerHTML = manualHTML();
+  wireManualStage(); wireManualFiles(root.querySelector('[data-manual-root]'));
   root.querySelector('[data-wrong-pool]').innerHTML = poolHTML();
   if (state.draft) rerenderResult();
   lock();
