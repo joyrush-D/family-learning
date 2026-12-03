@@ -5177,6 +5177,8 @@ struct WrongAddSheet: View {
     @State var correction = ""
     @State var unknown = ""
     @State var observation = ""
+    /// 订正和“看不清原因”按需展开，日常只看题面与孩子原答。
+    @State var more = false
     @State var photos: [URL] = []
     @State var uploaded: [String: String] = [:]
     @State var uploadKeys: [String: String] = [:]
@@ -5215,8 +5217,12 @@ struct WrongAddSheet: View {
                     TextField("哪一题（可不填）", text: $label).probe("wrong-add-label")
                     TextField("题面（可不填）", text: $text, axis: .vertical).lineLimit(1...4).probe("wrong-add-text")
                     TextField("孩子原答（可不填）", text: $answer, axis: .vertical).lineLimit(1...3).probe("wrong-add-answer")
-                    TextField("订正 / 正确做法（可不填）", text: $correction).probe("wrong-add-correction")
-                    TextField("看不清或拿不准时写原因（先存为待核，不算答错）", text: $unknown).probe("wrong-add-unknown")
+                    if more || filled(correction) || filled(unknown) {
+                        TextField("订正 / 正确做法（可不填）", text: $correction).probe("wrong-add-correction")
+                        TextField("看不清或拿不准时写原因（先存为待核，不算答错）", text: $unknown).probe("wrong-add-unknown")
+                    } else {
+                        Button("订正 / 看不清…") { more = true }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-more")
+                    }
                 }
             }
             Section("口述（可不用）") {
