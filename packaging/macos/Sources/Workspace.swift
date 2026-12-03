@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import AVFoundation
 
 // 颜色、字号与可点高度取自日清单改版 designs/family-day-redesign/SPEC.md 第 2 节 tokens（v2-ab.html :root）。
 // 旧名（leaf/wood/coral）保留成语义别名并换成新值，避免整份文件逐处改色值：leaf=主色墨绿、leaf50=主色浅、wood=中性底、coral=提醒。
@@ -2016,8 +2017,22 @@ struct ReviewEditor: View {
 /// 再单列课程记录（原出处，不是孩子表现）。没有记录就说没有，不当 0 掌握。
 struct LearningList: View {
     @ObservedObject var store: WorkspaceStore
+    /// 适用状态只读服务端同一 learning_view 推导的 state；普通进展只按科目分组、按记录日排列。
+    @State var filter = "all"
+    func keep(_ e: LearningEntry) -> Bool {
+        switch filter {
+        case "todo": return e.state == "待订正"
+        case "pending": return e.state == "待核"
+        case "done": return e.state == "已订正" || e.state == "已复测"
+        case "progress": return false
+        default: return true
+        }
+    }
     var body: some View {
         List(selection: Binding(get: { store.record }, set: { store.record = $0 })) {
+            Picker("筛选", selection: $filter) {
+                Text("全部").tag("all"); Text("待订正").tag("todo"); Text("待核").tag("pending"); Text("已订正/复测").tag("done"); Text("进展").tag("progress")
+            }.pickerStyle(.segmented).labelsHidden().listRowSeparator(.hidden).probe("learning-filter", text: filter)
             if let l = store.current?.learning {
                 if !l.pack.installed {
                     Text("数学知识包未安装或版本不符：原错题、订正和清单照常可用，暂不能做知识点诊断。").font(Palette.small).foregroundStyle(Palette.ink2)
@@ -2025,8 +2040,11 @@ struct LearningList: View {
                 }
                 ForEach(l.subjects, id: \.subject) { s in
                     Section {
-                        ForEach(s.evidence) { e in LearningCard(store: store, entry: e).tag(e.record_id).listRowSeparator(.hidden) }
-                        if !s.course.isEmpty { CourseCard(entries: s.course).listRowSeparator(.hidden) }
+                        ForEach(s.evidence.filter(keep)) { e in LearningCard(store: store, entry: e).tag(e.record_id).listRowSeparator(.hidden) }
+                        if filter == "all" || filter == "progress" {
+                            ForEach(s.progress ?? []) { p in ProgressCard(entry: p).listRowSeparator(.hidden) }
+                        }
+                        if !s.course.isEmpty && filter == "all" { CourseCard(entries: s.course).listRowSeparator(.hidden) }
                     } header: {
                         WoodTag(text: s.subject, count: s.evidence.isEmpty ? "" : "\(s.evidence.count) 道原错题").padding(.top, 8).padding(.bottom, 2)
                             .probe("learning-subject-" + s.subject)
@@ -2055,7 +2073,8 @@ struct LearningCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(entry.title).font(Palette.round(15, .bold)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
-                Badge(text: entry.state ?? "待订正", tone: entry.state == "待订正" ? Palette.coral : Palette.leaf100, ink: entry.state == "待订正" ? Palette.coralInk : Palette.leafInk)
+                Badge(text: entry.state ?? "待订正", tone: entry.state == "待订正" ? Palette.coral : entry.state == "待核" ? Palette.paper2 : Palette.leaf100,
+                      ink: entry.state == "待订正" ? Palette.coralInk : entry.state == "待核" ? Palette.ink2 : Palette.leafInk)
             }
             if let topics = entry.topics, !topics.isEmpty {
                 FlowRow(spacing: 6, lineSpacing: 4) {
@@ -2090,6 +2109,28 @@ struct LearningCard: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
         .padding(.vertical, 4)
         .probe("learning-\(entry.record_id)", text: entry.title + " " + (entry.topics ?? []).map(\.name).joined(separator: " ") + " " + (entry.lines ?? []).map { $0.joined(separator: " ") }.joined(separator: " "))
+    }
+}
+
+/// 普通学习进展：家长人工记的观察，按记录日显示；不是错题，不算答错或掌握。
+struct ProgressCard: View {
+    let entry: LearningEntry
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(entry.title).font(Palette.round(15, .bold)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Badge(text: "进展 · " + entry.day, tone: Palette.paper2, ink: Palette.ink2)
+            }
+            if entry.note != entry.title {
+                Text(entry.note).font(Palette.small).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Palette.card))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+        .padding(.vertical, 4)
+        .probe("progress-\(entry.record_id)", text: entry.title + " " + entry.day)
     }
 }
 
@@ -5005,6 +5046,43 @@ struct CorrectionSheet: View {
 
 /// 没有原作业的一道错题：孩子、科目和题目写明，照片是原件（现有错题保存在没有原作业时要求一张原图，原样保留）；
 /// 不新建作业或反馈。保存走原有错题保存与同一提交标识的防重复。
+/// 原入口录音：只在家长点“录音”时请求麦克风；测试模式不请求、不弹窗。拒绝或失败时可选已有音频或直接手填。
+@MainActor final class VoiceCapture: NSObject, ObservableObject {
+    @Published var recording = false
+    @Published var note = ""
+    var finished: ((URL) -> Void)?
+    private var recorder: AVAudioRecorder?
+
+    func toggle() {
+        if recording { return stop() }
+        if TestTargets.enabled { note = "测试模式不录音；可选已有音频或直接手填。"; return }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: start()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { ok in
+                Task { @MainActor in if ok { self.start() } else { self.note = "没有麦克风权限；可选已有音频或直接手填。" } }
+            }
+        default: note = "没有麦克风权限（可在系统设置里开启）；可选已有音频或直接手填。"
+        }
+    }
+
+    private func start() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("口述-\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1]
+        guard let r = try? AVAudioRecorder(url: url, settings: settings), r.record(forDuration: 180) else {
+            note = "录音没有开始；可选已有音频或直接手填。"; return
+        }
+        recorder = r; recording = true; note = "正在录音（最长3分钟），再点一次停止。"
+    }
+
+    func stop() {
+        guard let r = recorder else { recording = false; return }
+        r.stop(); recorder = nil; recording = false
+        note = "已录好；原音会先保存，再由你点“转写”。"
+        finished?(r.url)
+    }
+}
+
 struct WrongAddSheet: View {
     @ObservedObject var store: WorkspaceStore
     /// 有值时是当前原作业：孩子、作业和科目固定，不用先写反馈；题号/题面/原答/订正任一项即可，照片可不选，选了保整张原图。
@@ -5013,45 +5091,101 @@ struct WrongAddSheet: View {
     /// 不用所浏览的清单日或本机时钟猜。它不是老师截止、原作答日或安排日，也不改作业。
     @State var recordDay = ""
     @StateObject var save = SaveState()
+    /// 没有原作业时可记“错题”或普通“学习进展”；进展走原学习记录，不算错题。
+    @State var kind = "wrong"
     @State var subject = ""
     @State var label = ""
     @State var text = ""
     @State var answer = ""
     @State var correction = ""
+    @State var unknown = ""
+    @State var observation = ""
     @State var photos: [URL] = []
     @State var uploaded: [String: String] = [:]
     @State var uploadKeys: [String: String] = [:]
     @State var picking = false
+    @State var pickingAudio = false
+    @State var audio: URL?
+    @State var audioRecorded = false
+    @State var draft = ""
+    @State var lateText = ""
+    @State var transcribing = false
+    @State var voiceNote = ""
+    @StateObject var voice = VoiceCapture()
+
+    var progress: Bool { item == nil && kind == "progress" }
+    func filled(_ v: String) -> Bool { !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        SheetFrame(store: store, save: save, title: "记一道错题",
-                   context: item.map { "\(store.childName) · \($0.subject) · \($0.title)（不用先写反馈，不会新建作业）" } ?? "\(store.childName) · 没有原作业（不会新建作业或反馈）",
-                   dirty: !(subject + label + text + answer + correction).isEmpty || !photos.isEmpty,
-                   canSave: item == nil ? !label.trimmingCharacters(in: .whitespaces).isEmpty && !photos.isEmpty
-                       : !recordDay.isEmpty && [label, text, answer, correction].contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
-                   saveTitle: "保存错题", onSave: submit) {
+        SheetFrame(store: store, save: save, title: progress ? "记一条学习进展" : "记一道错题",
+                   context: item.map { "\(store.childName) · \($0.subject) · \($0.title)（不用先写反馈，不会新建作业）" } ?? "\(store.childName) · 没有原作业也能先存（不会新建作业或反馈）",
+                   dirty: !(subject + label + text + answer + correction + unknown + observation + draft).isEmpty || !photos.isEmpty || audio != nil,
+                   canSave: !transcribing && (progress ? filled(observation)
+                       : (item == nil || !recordDay.isEmpty) && [label, text, answer, correction, unknown].contains(where: filled)),
+                   saveTitle: progress ? "保存进展" : "保存错题", onSave: submit) {
             Section {
-                if item == nil { TextField("科目（可不填）", text: $subject).probe("wrong-add-subject") }
-                else {
+                if item == nil {
+                    Picker("记什么", selection: $kind) { Text("错题").tag("wrong"); Text("学习进展").tag("progress") }
+                        .pickerStyle(.segmented).probe("wrong-add-kind", text: kind)
+                    TextField("科目（不确定可不填）", text: $subject).probe("wrong-add-subject")
+                } else {
                     LabeledContent("记录日") { Text(recordDay.isEmpty ? "待核：还没读到家庭服务的今天，请先刷新清单" : "\(recordDay)（家庭服务今天）").probe("wrong-add-record-day", text: recordDay) }
                     Text("这是记下这道错题的日期，不是老师截止或作业日期，也不会改这份作业。").font(.caption).foregroundStyle(Palette.ink2)
                 }
-                TextField(item == nil ? "哪一题（必填）" : "哪一题（可不填）", text: $label).probe("wrong-add-label")
-                TextField("题面（可不填）", text: $text).probe("wrong-add-text")
-                TextField("孩子原答（可不填）", text: $answer).probe("wrong-add-answer")
-                TextField("订正 / 正确做法（可不填）", text: $correction).probe("wrong-add-correction")
+                if progress {
+                    TextField("看到的进展或观察（必填）", text: $observation, axis: .vertical).lineLimit(2...5).probe("wrong-add-observation")
+                } else {
+                    TextField("哪一题（可不填）", text: $label).probe("wrong-add-label")
+                    TextField("题面（可不填）", text: $text, axis: .vertical).lineLimit(1...4).probe("wrong-add-text")
+                    TextField("孩子原答（可不填）", text: $answer, axis: .vertical).lineLimit(1...3).probe("wrong-add-answer")
+                    TextField("订正 / 正确做法（可不填）", text: $correction).probe("wrong-add-correction")
+                    TextField("看不清或拿不准时写原因（先存为待核，不算答错）", text: $unknown).probe("wrong-add-unknown")
+                }
             }
-            Section(item == nil ? "这道题的照片（必选，原图原样保留）" : "这道题的照片（可不选，整张原图保留）") {
-                if photos.isEmpty { Text(item == nil ? "没有原作业时，需要一张这道题的照片作原件。" : "可只选照片并写题号；不选照片也能保存。").font(.caption).foregroundStyle(Palette.ink2) }
+            Section("口述（可不用）") {
+                FlowRow(spacing: 8, lineSpacing: 6) {
+                    Button(voice.recording ? "停止录音" : "录音") { voice.toggle() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing).probe("wrong-add-record")
+                    Button("选已有音频…") { pickAudio() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing || voice.recording).probe("wrong-add-audio")
+                    if audio != nil {
+                        Button(transcribing ? "转写中…" : "转写") { transcribe() }.buttonStyle(GroveButtonStyle()).disabled(transcribing || voice.recording).probe("wrong-add-transcribe")
+                    }
+                }
+                if let a = audio {
+                    Text((audioRecorded ? "本次录音：" : "所选音频（未经本机录音）：") + a.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle)
+                        .probe("wrong-add-audio-name", text: a.lastPathComponent)
+                }
+                if !(voice.note + voiceNote).isEmpty { Text(voiceNote.isEmpty ? voice.note : voiceNote).font(.caption).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).probe("wrong-add-voice-note", text: voiceNote + voice.note) }
+                if !draft.isEmpty || !lateText.isEmpty {
+                    TextField("转写草稿（可改）", text: $draft, axis: .vertical).lineLimit(2...6).probe("wrong-add-draft")
+                    if !lateText.isEmpty {
+                        Button("用新转写替换草稿") { draft = lateText; lateText = "" }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-late")
+                    }
+                    FlowRow(spacing: 8, lineSpacing: 6) {
+                        if progress { Button("填入观察") { observation = draft }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-fill-observation") }
+                        else {
+                            Button("填入题面") { text = draft }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-fill-text")
+                            Button("填入原答") { answer = draft }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-fill-answer")
+                        }
+                    }
+                }
+            }
+            Section(item == nil ? "照片（可不选，原图原样保留）" : "这道题的照片（可不选，整张原图保留）") {
+                if photos.isEmpty { Text("没有照片、题号或原作业也能先存。").font(.caption).foregroundStyle(Palette.ink2) }
                 ForEach(photos, id: \.self) { url in Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).probe("wrong-add-photo-name", text: url.lastPathComponent) }
                 Button(photos.isEmpty ? "选择照片…" : "换一张照片…") { pick() }.probe("wrong-add-photo")
             }
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: false) { picked($0) }
-        .onAppear { if item != nil && recordDay.isEmpty { recordDay = store.view?.today ?? "" } }
+        .fileImporter(isPresented: $picking, allowedContentTypes: pickingAudio ? [.audio] : [.image], allowsMultipleSelection: false) { result in
+            if pickingAudio { audioPicked(result) } else { picked(result) }
+        }
+        .onAppear {
+            if item != nil && recordDay.isEmpty { recordDay = store.view?.today ?? "" }
+            voice.finished = { url in audio = url; audioRecorded = true; voiceNote = "" }
+        }
     }
 
     func pick() {
+        pickingAudio = false
         if TestTargets.enabled, !workspaceTestPicks.isEmpty {
             let next = workspaceTestPicks.removeFirst()
             return picked(next.map { .success($0) } ?? .failure(CocoaError(.userCancelled)))
@@ -5059,29 +5193,83 @@ struct WrongAddSheet: View {
         picking = true
     }
 
+    func pickAudio() {
+        pickingAudio = true
+        if TestTargets.enabled, !workspaceTestPicks.isEmpty {
+            let next = workspaceTestPicks.removeFirst()
+            return audioPicked(next.map { .success($0) } ?? .failure(CocoaError(.userCancelled)))
+        }
+        picking = true
+    }
+
     func picked(_ result: Result<[URL], Error>) { if case .success(let urls) = result, let first = urls.first { photos = [first] } }
+    func audioPicked(_ result: Result<[URL], Error>) {
+        if case .success(let urls) = result, let first = urls.first { audio = first; audioRecorded = false; voiceNote = "已选音频；点“转写”得到可改草稿。" }
+    }
+
+    /// 先按稳定标识保存原音，再明确转写一次；失败不自动重试。迟到的结果不覆盖已换的音频或已改的草稿。
+    func transcribe() {
+        guard let asked = audio else { return }
+        transcribing = true; voiceNote = "正在保存原音…"
+        Task {
+            let sent = await WorkspaceStore.uploadPhotos([asked], cached: uploaded, keys: uploadKeys, read: WorkspaceStore.readPicked) {
+                await store.client.upload($0, name: $1, key: $2)
+            }
+            uploaded = sent.cached; uploadKeys = sent.keys
+            var failed = false
+            if case .some = sent.stop { failed = true }
+            guard !failed, let id = sent.ids.first else {
+                transcribing = false; voiceNote = "原音没有保存成功；可再点“转写”，或直接手填。"; return
+            }
+            voiceNote = "原音已保存，正在转写（最长约两分半）…"
+            let out = await store.client.transcribe(id)
+            transcribing = false
+            guard audio == asked else { return }
+            switch out {
+            case .saved(let object):
+                let got = (object["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if got.isEmpty { voiceNote = "没有转写出文字；原音已保存，可直接手填。" }
+                else if draft.isEmpty { draft = got; voiceNote = "转写是待核文字：改好后选择填入。" }
+                else { lateText = got; voiceNote = "新转写已到，没有覆盖你改过的草稿。" }
+            default:
+                voiceNote = "转写没有完成（不会自动重试）；原音已保存，可再点“转写”或直接手填。"
+            }
+        }
+    }
 
     func submit() {
         save.busy = true; save.message = ""; save.conflict = false; save.login = false
         Task {
-            var id = ""
-            if let url = photos.first {
+            var ids: [String] = []
+            for url in [photos.first, audio].compactMap({ $0 }) {
                 let sent = await WorkspaceStore.uploadPhotos([url], cached: uploaded, keys: uploadKeys, read: WorkspaceStore.readPicked) {
                     await store.client.upload($0, name: $1, key: $2)
                 }
                 uploaded = sent.cached; uploadKeys = sent.keys
                 switch sent.stop {
-                case .unreadable?: save.busy = false; save.message = "读不到所选照片，未保存；输入已保留。"; return
-                case .noID?: save.busy = false; save.message = "照片没有保存成功，未保存错题；可以重试。"; return
+                case .unreadable?: save.busy = false; save.message = "读不到所选文件，未保存；输入已保留。"; return
+                case .noID?: save.busy = false; save.message = "原件没有保存成功，未保存；输入已保留，可以重试。"; return
                 case .outcome(let other)?: await store.finish(other, save, done: ""); return
                 case nil: break
                 }
-                id = sent.ids.first ?? ""
-            } else if item == nil { save.busy = false; return }
+                ids.append(sent.ids.first ?? "")
+            }
+            let photoID = photos.isEmpty ? "" : ids.first ?? ""
+            let audioID = audio == nil ? "" : ids.last ?? ""
             let today = store.view?.today ?? store.day
             let day = item != nil ? recordDay : store.day.isEmpty || store.day > today ? today : store.day
-            var body: [String: Any] = ["child": store.childName, "day": day, "subject": subject.trimmingCharacters(in: .whitespaces), "request_key": save.key,
-                                       "items": [["attachment": id, "label": label, "text": text, "answer": answer, "correction": correction]]]
+            let cleanSubject = subject.trimmingCharacters(in: .whitespaces)
+            if progress {
+                let note = observation.trimmingCharacters(in: .whitespacesAndNewlines)
+                let body: [String: Any] = ["child": store.childName, "day": day, "category": "学习进展", "subject": cleanSubject,
+                                           "title": String(note.prefix(30)), "note": note, "request_key": save.key,
+                                           "attachments": [photoID, audioID].filter { !$0.isEmpty }]
+                return await store.finish(await store.client.post("/api/record", body), save, done: "学习进展已保存。")
+            }
+            var row: [String: Any] = ["attachment": photoID, "label": label, "text": text, "answer": answer, "correction": correction]
+            if filled(unknown) { row["unknown_reason"] = unknown }
+            if !audioID.isEmpty { row["audio"] = audioID }
+            var body: [String: Any] = ["child": store.childName, "day": day, "subject": cleanSubject, "request_key": save.key, "items": [row]]
             if let item = item {
                 // 只带 task_id、不带任何 feedback_* 键：服务端在保存事务里核同孩原作业，不造反馈、不标完成。
                 body["subject"] = [WorkspaceStore.general, WorkspaceStore.unknown].contains(item.subject) ? "" : item.subject
