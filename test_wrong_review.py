@@ -628,5 +628,91 @@ class WrongReviewHTTPTest(unittest.TestCase):
         self.assertEqual(status, 403)
 
 
+
+WAV = b'RIFF' + (36).to_bytes(4, 'little') + b'WAVEfmt ' + (16).to_bytes(4, 'little') + \
+    bytes.fromhex('01000100401f0000803e000002001000') + b'data' + (0).to_bytes(4, 'little')
+
+
+class ManualEntryTest(WrongReviewHTTPTest):
+    """AC13 虚构开发例：无原作业/照片/题号的人工错题与观察、未判定原因、口述原音、丢回执重放。"""
+
+    def manual(self):
+        return [r for r in self.request('/api/state')[1]['records'] if r['source'] == '错题照片核对']
+
+    def test_text_only_wrong_question_and_progress_save_without_task_or_photo(self):
+        key = uuid.uuid4().hex
+        body = dict(child='示例甲', day='2026-12-01', subject='', request_key=key,
+                    items=[{'text': '5－2', 'answer': '3'},
+                           {'note': '今天分数应用题在提示后能解释单位1'}])
+        status, out = self.request('/api/wrong/save', body)
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out['count'], 2)
+        rows = self.manual()
+        self.assertEqual(len(rows), 2)
+        first = next(r for r in rows if '题面：5－2' in r['note'])
+        self.assertIn('学生原答：3', first['note'])
+        self.assertNotIn('5＋2', first['note'])
+        self.assertIn('家长人工记录（无原作业/照片），未经模型', first['note'])
+        self.assertEqual(first['attachments'], [])
+        self.assertEqual(first['subject'], '')
+        self.assertEqual(first['day'], '2026-12-01')
+        self.assertFalse(first.get('linked_task_id'))
+        self.assertTrue(any('解释单位1' in r['note'] for r in rows))
+        # 丢回执后明确重试：同编号同内容只读回原记录，不添第二条
+        status, again = self.request('/api/wrong/save', body)
+        self.assertEqual(status, 200, again)
+        self.assertEqual([x['id'] for x in again['saved']], [x['id'] for x in out['saved']])
+        self.assertTrue(all(x['existing'] for x in again['saved']))
+        self.assertEqual(len(self.manual()), 2)
+        # 同编号换内容：冲突零写
+        changed = dict(body, items=[{'text': '5＋2', 'answer': '3'}, body['items'][1]])
+        status, conflict = self.request('/api/wrong/save', changed)
+        self.assertEqual(status, 409, conflict)
+        self.assertEqual(len(self.manual()), 2)
+        self.assertTrue(any('题面：5－2' in r['note'] for r in self.manual()))
+
+    def test_unknown_reason_saved_visible_and_not_a_topic(self):
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例乙', day='2026-12-02', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '5 ? 2', 'answer': '3', 'unknown_reason': '运算符号模糊，无法判定加减',
+                    'topic_hint': '整数加减'}]))
+        self.assertEqual(status, 200, out)
+        record = next(r for r in self.manual() if r['id'] == out['saved'][0]['id'])
+        self.assertTrue(record['title'].startswith('【待核】'))
+        self.assertIn('待核（未判定，不计答错或掌握）：运算符号模糊，无法判定加减', record['note'])
+        import sqlite3
+        with sqlite3.connect(app.DB) as c:
+            have = c.execute("SELECT name FROM sqlite_master WHERE name='wrong_topics'").fetchone()
+            topics = c.execute('SELECT * FROM wrong_topics WHERE record_id=?',
+                               (record['id'],)).fetchall() if have else []
+        self.assertEqual(topics, [])
+
+    def test_spoken_entry_keeps_original_audio_and_rejects_non_audio(self):
+        audio = self.upload('虚构口述.wav', WAV)
+        photo = self.upload('虚构卷.png', PNG)
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-03', subject='语文', request_key=uuid.uuid4().hex,
+            items=[{'note': '口述：今天背诵第二段还要提示两次', 'audio': audio}]))
+        self.assertEqual(status, 200, out)
+        record = next(r for r in self.manual() if r['id'] == out['saved'][0]['id'])
+        self.assertEqual(record['attachments'], [audio])
+        status, bad = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-03', subject='语文', request_key=uuid.uuid4().hex,
+            items=[{'note': '口述', 'audio': photo}]))
+        self.assertEqual(status, 400, bad)
+        self.assertEqual(len(self.manual()), 1)
+
+    def test_independent_entry_still_rejects_region_unknown_child_and_empty(self):
+        photo = self.upload('虚构卷.png', PNG)
+        region = dict(x=0, y=0, width=1, height=1, natural_width=1, natural_height=1)
+        for items, child in (([{'text': '5－2', 'attachment': photo, 'region': region}], '示例甲'),
+                             ([{'text': '5－2'}], '不存在的孩子'),
+                             ([{'note': ''}], '示例甲')):
+            status, out = self.request('/api/wrong/save', dict(
+                child=child, day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex, items=items))
+            self.assertEqual(status, 400, out)
+        self.assertEqual(self.manual(), [])
+
+
 if __name__ == '__main__':
     unittest.main()
