@@ -77,6 +77,16 @@ async function proof(p, name) {
 }
 
 
+function pngOf(w, h) {
+  const zlib = require('node:zlib');
+  const crc = buf => zlib.crc32(buf) >>> 0;
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const body = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(body)); return Buffer.concat([len, body, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const raw = Buffer.concat(Array.from({length: h}, () => Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, 0xee)])));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
 const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buffer.from('WAVEfmt '), Buffer.from([16, 0, 0, 0]),
   Buffer.from('01000100401f0000803e000002001000', 'hex'), Buffer.from('data'), Buffer.alloc(4)]);
 
@@ -91,88 +101,107 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
       p.on('pageerror', e => errors.push(e.message));
       try {
         await p.goto(host.url);
-        // 从主页当前孩子的主模式“学习进展”进入：同一短录入默认记进展
+        // 主页当前孩子的主模式“学习进展”：同一短录入默认记进展；模拟转写回执（不调用ASR、不证明转写质量），503 不自动重试
         await p.locator('[data-grove-tab="learning"]').first().click();
-        await p.locator('[data-grove-manual-root] [data-manual-kind="progress"][aria-pressed="true"]').waitFor();
-        // 再切到主模式“错题本”：同一短录入默认记错题
-        await p.locator('[data-grove-tab="wrong"]').first().click();
-        await p.locator('[data-grove-manual-root] [data-manual-kind="wrong"][aria-pressed="true"]').waitFor();
         const panel = p.locator('[data-grove-manual-root] [data-manual]');
-        await panel.locator('[data-manual-save]').waitFor();
-        await p.locator('[data-manual-list] h2').waitFor();
-        await proof(p, `manual-${width}-open`);
-        // 1 无照片/作业/题号的错题；OCR式误写“5＋2”，孩子原答3
+        await panel.locator('[data-manual-kind="progress"][aria-pressed="true"]').waitFor();
+        let calls = 0;
+        await p.route('**/api/transcribe', route => { calls++; return calls === 1 ? route.fulfill({status: 503, json: {error: '转写服务暂不可用'}})
+          : route.fulfill({json: {text: '今天分数应用题在提示后能解释单位1'}}); });
+        await panel.locator('[data-manual-audio]').setInputFiles({name: '虚构口述.wav', mimeType: 'audio/wav', buffer: wav});
+        await panel.locator('[data-manual-transcribe]').click();
+        await panel.locator('[data-manual-voice]', {hasText: '不会自动重试'}).waitFor();
+        await delay(300);
+        assert.equal(calls, 1);
+        await panel.locator('[data-manual-transcribe]').click();
+        await panel.locator('[data-manual-field="draft"]').waitFor();
+        assert.equal(calls, 2);
+        await panel.locator('[data-manual-fill="observation"]').click();
+        assert.match(await panel.locator('[data-manual-field="observation"]').inputValue(), /单位1/);
+        await panel.locator('[data-manual-field="subject"]').fill('数学');
+        await panel.locator('[data-manual-save]').click();
+        await p.locator('[data-progress-record]', {hasText: '解释单位1'}).waitFor();
+        assert.equal(await p.locator('[data-progress-record]', {hasText: '解释单位1'}).count(), 1, 'one progress card');
+        await proof(p, `manual-${width}-learning`);
+        // 主模式“错题本”：默认记错题；普通进展不进错题本
+        await p.locator('[data-grove-tab="wrong"]').first().click();
+        await panel.locator('[data-manual-kind="wrong"][aria-pressed="true"]').waitFor();
+        assert.equal(await p.locator('[data-wrong-record]', {hasText: '解释单位1'}).count(), 0);
+        // 文字错题：服务器真的已存（先核HTTP 200与服务器ID）后才模拟回执丢失；同一次提交重试只留一条
+        let savedID = null;
+        await p.route('**/api/wrong/save', async route => {
+          if (savedID !== null) return route.continue();
+          const resp = await route.fetch(), out = await resp.json();
+          assert.equal(resp.status(), 200, JSON.stringify(out));
+          savedID = out.saved[0].id;
+          return route.abort();
+        });
         await panel.locator('[data-manual-field="subject"]').fill('数学');
         await panel.locator('[data-manual-field="text"]').fill('5＋2');
         await panel.locator('[data-manual-field="answer"]').fill('3');
-        // 丢回执：服务端已存，浏览器没收到；同一次提交重试只留一条
-        let drops = 0;
-        await p.route('**/api/wrong/save', async route => { if (drops++ === 0) { await route.fetch(); return route.abort(); } return route.continue(); });
         await panel.locator('[data-manual-save]').click();
-        await p.locator('[data-manual-msg]', {hasText: '没有收到保存结果'}).waitFor();
+        await panel.locator('[data-manual-msg]', {hasText: '没有收到保存结果'}).waitFor();
+        assert.ok(savedID, 'the server saved before the receipt was dropped');
         assert.equal(await panel.locator('[data-manual-field="text"]').inputValue(), '5＋2');
         await panel.locator('[data-manual-save]', {hasText: '用同一次提交重试'}).click();
-        await p.locator('[data-manual-msg]', {hasText: '已保存'}).waitFor();
+        await panel.locator('[data-manual-msg]', {hasText: '已保存'}).waitFor();
         await p.unroute('**/api/wrong/save');
-        const entry = p.locator('[data-manual-entry]', {hasText: '5＋2'});
-        await entry.waitFor();
-        assert.equal(await p.locator('[data-manual-entry]').count(), 1);
-        // 主页错题卡同一条记录（刷新后同一ID）可直接打开同题识别更正
+        const card = p.locator(`[data-wrong-record="${savedID}"]`);
+        await card.waitFor();
+        assert.equal(await p.locator('[data-wrong-record]', {hasText: '5＋2'}).count(), 1, 'one card per record');
+        // 刷新重开同一ID；主卡就地改识别：只改题面，原答不动 → 待核；家长明确核定“仍是错题” → 待订正；不弹通用记录表单
         await p.reload();
         await p.locator('[data-grove-tab="wrong"]').first().click();
-        const card = p.locator('[data-wrong-record]', {hasText: '5＋2'});
         await card.waitFor();
-        const recordId = await card.getAttribute('data-wrong-record');
         await card.locator('[data-grove-recognize]').click();
-        await p.locator(`[data-manual-entry="${recordId}"] [data-manual-fixfield="question"]`).waitFor();
-        await p.locator('[data-manual-fix-cancel]').click();
-        // 2 改识别：只改题面，孩子原答不动
-        await entry.locator('[data-manual-fix]').click();
-        await p.locator('[data-manual-fixfield="question"]').fill('5－2');
-        assert.equal(await p.locator('[data-manual-fixfield="answer"]').inputValue(), '3');
-        await p.locator('[data-manual-fix-save]').click();
-        const fixed = p.locator('[data-manual-entry]', {hasText: '题面：5－2'});
-        await fixed.waitFor();
-        assert.match(await fixed.innerText(), /学生原答：3/);
-        // 识别更正后先回到待核、不算当前答错；家长明确核定“仍是错题”才回到待订正（不是孩子订正）
-        await fixed.locator('.chip', {hasText: '待核'}).waitFor();
-        await fixed.locator('[data-manual-verdict="wrong"]').click();
-        await p.locator('[data-manual-entry]', {hasText: '题面：5－2'}).locator('.chip', {hasText: '待订正'}).waitFor();
-        // 3 模糊未知：保存原因，列表为待核
+        await card.locator('[data-inline-fix] [data-manual-fixfield="question"]').fill('5－2');
+        assert.equal(await card.locator('[data-inline-fix] [data-manual-fixfield="answer"]').inputValue(), '3');
+        await card.locator('[data-inline-fix] [data-manual-fix-save]').click();
+        await p.locator(`[data-wrong-record="${savedID}"][data-wrong-state="待核"]`).waitFor();
+        assert.match(await card.innerText(), /题面：5－2/);
+        assert.match(await card.innerText(), /学生原答：3/);
+        await card.locator('[data-grove-recognize]').click();
+        await card.locator('[data-inline-verdict="wrong"]').click();
+        await p.locator(`[data-wrong-record="${savedID}"][data-wrong-state="待订正"]`).waitFor();
+        assert.equal(await p.locator('#recordDialog[open]').count(), 0, 'the generic record dialog does not open');
+        // 模糊未知：原因保存可见，不算答错；按状态筛选；家长核定“识别误差，不算错”
         await panel.locator('[data-manual-field="text"]').fill('5 ? 2');
         await panel.locator('[data-manual-more]').click();
         await panel.locator('[data-manual-field="unknown"]').fill('运算符号模糊');
         await panel.locator('[data-manual-save]').click();
-        const pending = p.locator('[data-manual-entry]', {hasText: '运算符号模糊'});
-        await pending.waitFor();
-        assert.match(await pending.innerText(), /待核/);
-        // 4 学习进展 + 模拟转写回执（不调用ASR，不证明转写质量）；503 不自动重试
-        let calls = 0;
-        await p.route('**/api/transcribe', route => { calls++; return calls === 1 ? route.fulfill({status: 503, json: {error: '转写服务暂不可用'}})
-          : route.fulfill({json: {text: '今天分数应用题在提示后能解释单位1'}}); });
-        await p.locator('[data-manual-kind="progress"]').click();
-        await p.locator('[data-manual-audio]').setInputFiles({name: '虚构口述.wav', mimeType: 'audio/wav', buffer: wav});
-        await p.locator('[data-manual-transcribe]').click();
-        await p.locator('[data-manual-voice]', {hasText: '不会自动重试'}).waitFor();
-        await delay(300);
-        assert.equal(calls, 1);
-        await p.locator('[data-manual-transcribe]').click();
-        await p.locator('[data-manual-field="draft"]').waitFor();
-        assert.equal(calls, 2);
-        await p.locator('[data-manual-fill="observation"]').click();
-        assert.match(await p.locator('[data-manual-field="observation"]').inputValue(), /单位1/);
-        await proof(p, `manual-${width}-voice-draft`);
+        const pend = p.locator('[data-wrong-record][data-wrong-state="待核"]', {hasText: '运算符号模糊'});
+        await pend.waitFor();
+        await p.locator('[data-grove-wrong-filter="state"]').selectOption('待核');
+        await eventually(async () => await p.locator('[data-wrong-record]').count() === 1, 'pending filter');
+        await p.locator('[data-grove-wrong-filter="state"]').selectOption('');
+        await eventually(async () => await p.locator('[data-wrong-record]').count() === 2, 'all states');
+        await pend.locator('[data-grove-recognize]').click();
+        await pend.locator('[data-inline-verdict="not_wrong"]').click();
+        await p.locator('[data-wrong-record][data-wrong-state="不算错"]', {hasText: '运算符号模糊'}).waitFor();
+        // 照片：同一短录入内显示原图，拖框选一道题，对照分别写题面/孩子原答；主卡重开回同一范围，只改原答
+        await panel.locator('[data-manual-photo]').setInputFiles({name: '虚构题图.png', mimeType: 'image/png', buffer: pngOf(240, 160)});
+        const stage = panel.locator('[data-manual-stage]');
+        await stage.locator('img').waitFor();
+        await eventually(async () => (await stage.locator('img').evaluate(i => i.naturalWidth)) === 240, 'photo decoded');
+        const bb = await stage.locator('img').boundingBox();
+        await p.mouse.move(bb.x + bb.width * 0.1, bb.y + bb.height * 0.2);
+        await p.mouse.down();
+        await p.mouse.move(bb.x + bb.width * 0.6, bb.y + bb.height * 0.7, {steps: 4});
+        await p.mouse.up();
+        await panel.locator('[data-manual-region]').waitFor();
+        await panel.locator('[data-manual-field="text"]').fill('9−4');
+        await panel.locator('[data-manual-field="answer"]').fill('6');
+        await proof(p, `manual-${width}-photo-frame`);
         await panel.locator('[data-manual-save]').click();
-        await p.locator('[data-manual-entry]', {hasText: '解释单位1'}).waitFor();
-        await p.locator('[data-manual-filter="fState"]').selectOption('进展');
-        await eventually(async () => await p.locator('[data-manual-entry]').count() === 1, 'progress filter');
-        await p.locator('[data-manual-filter="fState"]').selectOption('待核');
-        await eventually(async () => await p.locator('[data-manual-entry]').count() === 1 && /运算符号模糊/.test(await p.locator('[data-manual-entry]').innerText()), 'pending filter');
-        // 待核题明确核定“识别误差，不算错”：不再待核，单独在“不算错”里
-        await p.locator('[data-manual-entry]', {hasText: '运算符号模糊'}).locator('[data-manual-verdict="not_wrong"]').click();
-        await p.locator('[data-manual-filter="fState"]').selectOption('不算错');
-        await eventually(async () => await p.locator('[data-manual-entry]').count() === 1, 'not-wrong filter');
-        await p.locator('[data-manual-filter="fState"]').selectOption('');
+        const photoCard = p.locator('[data-wrong-record]', {hasText: '9−4'});
+        await photoCard.waitFor();
+        await photoCard.locator('[data-grove-recognize]').click();
+        await photoCard.locator('[data-inline-region]').waitFor();
+        assert.equal(await photoCard.locator('[data-inline-fix] [data-manual-fixfield="question"]').inputValue(), '9−4');
+        await photoCard.locator('[data-inline-fix] [data-manual-fixfield="answer"]').fill('5');
+        await photoCard.locator('[data-inline-fix] [data-manual-fix-save]').click();
+        await p.locator('[data-wrong-record]', {hasText: '学生原答：5'}).waitFor();
+        assert.match(await p.locator('[data-wrong-record]', {hasText: '学生原答：5'}).innerText(), /9−4/);
         await proof(p, `manual-${width}-list`);
         await fit(p);
         assert.deepEqual(errors, []);
