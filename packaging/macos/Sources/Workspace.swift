@@ -2161,6 +2161,13 @@ struct LearningList: View {
     @State var filter = "all"
     @State var dayFilter = ""
     @State var subjectFilter = ""
+    /// 记录日选项（已有记录里出现过的日子），拆成单独属性以免表达式过长。
+    var dayOptions: [(String, String)] {
+        let subjects: [LearningSubject] = store.current?.learning?.subjects ?? []
+        var days = Set<String>()
+        for s in subjects { for e in s.evidence { days.insert(e.day) }; for p in s.progress ?? [] { days.insert(p.day) } }
+        return [("", "全部日期")] + days.sorted(by: >).map { ($0, $0) }
+    }
     func keep(_ e: LearningEntry) -> Bool {
         if !subjectFilter.isEmpty && e.subject != subjectFilter { return false }
         if !dayFilter.isEmpty && e.day != dayFilter { return false }
@@ -2183,8 +2190,7 @@ struct LearningList: View {
             // 发生日（记录日 day，不是更正时间）：只列已有记录里出现过的日子。
             HStack(spacing: 6) {
                 Text("记录日").font(Palette.small).foregroundStyle(Palette.ink2)
-                FilterPopUp(options: [("", "全部日期")] + Array(Set((store.current?.learning?.subjects ?? []).flatMap { $0.evidence + ($0.progress ?? []) }.map(\.day))).sorted(by: >).map { ($0, $0) },
-                            selection: $dayFilter).fixedSize()
+                FilterPopUp(options: dayOptions, selection: $dayFilter).fixedSize()
             }.listRowSeparator(.hidden).probe("learning-day-filter", text: dayFilter)
             if let l = store.current?.learning {
                 if !l.pack.installed {
