@@ -681,7 +681,7 @@ function manualClick(t) {
   if (t.dataset.manualVerdict) return manualVerdict(t);
   if (t.dataset.manualKind) { m.kind = t.dataset.manualKind; m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-more')) { m.more = true; return manualPaint(); }
-  if (t.hasAttribute('data-manual-photo-clear')) { if (m.photoURL) URL.revokeObjectURL(m.photoURL); Object.assign(m, {photo: null, photoKey: '', photoID: '', photoURL: '', region: null, regionMsg: ''}); m.key = ''; return manualPaint(); }
+  if (t.hasAttribute('data-manual-photo-clear')) { Object.assign(m, {photo: null, photoKey: '', photoID: '', photoURL: '', region: null, regionMsg: ''}); m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-region-clear')) { m.region = null; m.regionMsg = ''; m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-record')) return manualRecord();
   if (t.hasAttribute('data-manual-transcribe')) return manualTranscribe();
@@ -707,7 +707,17 @@ function manualInput(e) {
   }
   else if (e.target.dataset.manualFixfield && m.fix) m.fix[e.target.dataset.manualFixfield] = e.target.value;
   else if (e.target.dataset.manualFilter) { m[e.target.dataset.manualFilter] = e.target.value; const box = root.querySelector('[data-manual-list]'); if (box) box.outerHTML = manualListHTML(); }
-  else if (e.target.matches('[data-manual-photo]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { if (m.photoURL) URL.revokeObjectURL(m.photoURL); Object.assign(m, {photo: file, photoKey: uid(), photoID: '', photoURL: URL.createObjectURL(file), region: null, regionMsg: ''}); m.key = ''; manualPaint(); } }
+  else if (e.target.matches('[data-manual-photo]')) {
+    const file = e.target.files?.[0]; e.target.value = '';
+    if (file) {
+      // 预览用本地 data: 地址（页面 CSP img-src 只许 'self' data:，不放宽为 blob:）；原图仍按原上传保存。
+      Object.assign(m, {photo: file, photoKey: uid(), photoID: '', photoURL: '', region: null, regionMsg: ''}); m.key = ''; manualPaint();
+      const reader = new FileReader();
+      reader.onload = () => { if (m.photo === file && /^data:image\//i.test(String(reader.result))) { m.photoURL = String(reader.result); manualPaint(); } };
+      reader.onerror = () => { if (m.photo === file) { m.regionMsg = '这张照片无法预览，仍可保存原图；也可换一张。'; manualPaint(); } };
+      reader.readAsDataURL(file);
+    }
+  }
   else if (e.target.matches('[data-manual-audio]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { Object.assign(m, {audio: file, audioKey: uid(), audioID: '', audioRecorded: false, voice: '已选音频；点“转写”得到可改草稿。'}); manualPaint(); } }
 }
 function paint() {

@@ -914,6 +914,10 @@ def learning_view(c,child,ts):
         if r['source']!=family_wrong_review.SOURCE: continue
         later=sorted(followups.get(r['id'],[]),key=lambda f:(f['created'] or '',f['id']))
         state={'订正':'已订正','复测':'已复测','独立复测':'已复测'}[later[-1]['followup_kind']] if later else '待订正'
+        # 同一最终派生状态：当前依据待核或家长核定不算错时，优先于旧订正/复测（旧尝试仍在历史里，不当当前完成或掌握）。
+        basis=family_taxonomy.basis_state(r['note']);pending=family_taxonomy.pending_reason(r['note'])
+        if basis=='pending': state='待核'
+        elif basis=='not_wrong': state='不算错'
         task=by_task.get(r['linked_task_id'] or '');task=task if task and task.get('child')==child['name'] else None
         lines,topics,last,diagnosed=[['原错题',' · '.join(x for x in [r['day'],state] if x)]],[],None,set()
         for b in record_topic_basis(c,r,child['id'],tables):
@@ -943,9 +947,8 @@ def learning_view(c,child,ts):
              '原错题已更正；需要时按更正后的错题重新诊断。' if topics else
              '还没有知识点诊断；可从原作业的错题卡开始。' if subject_of(r)=='数学' and task else '知识点尚未评估。')
         if state=='待订正': nxt='先订正。'+nxt
-        pending=family_taxonomy.pending_reason(r['note'])
-        if pending and not later:
-            state,nxt=('不算错','家长核定：'+pending+'。不计答错、知识点或掌握。') if family_taxonomy.basis_state(r['note'])=='not_wrong' else ('待核','待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。')
+        if basis=='not_wrong': nxt='家长核定：'+pending+'。不计答错、知识点或掌握。'
+        elif basis=='pending': nxt='待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。'+('之前的订正/复测只作历史。' if later else '')
         note=str(r['note'] or '')
         entries.append(dict(kind='wrong',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:600],created=r['created'] or '',
                             attachments=json.loads(r['attachments'] or '[]'),full_note=note if len(note)>600 else '',
