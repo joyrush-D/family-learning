@@ -5024,6 +5024,13 @@ struct RecognitionSheet: View {
                     Text("原文无法无损拆成题面和原答，只能整段编辑；不会猜字段。").font(.caption).foregroundStyle(Palette.ink2)
                     if cut { Text("原文较长、这里没有全部显示，不能在此整段保存。").font(.caption).foregroundStyle(Palette.coralInk) }
                 } else {
+                    if fullNote.contains("待核（未判定") {
+                        // 家长对待核题的明确核定：同一原记录、同一版本；不是孩子订正。
+                        FlowRow(spacing: 8, lineSpacing: 6) {
+                            Button("核对：仍是错题") { verdict("wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(save.busy).probe("recognize-verdict-wrong")
+                            Button("识别误差，不算错") { verdict("not_wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(save.busy).probe("recognize-verdict-not-wrong")
+                        }
+                    }
                     TextField("题面", text: $question, axis: .vertical).lineLimit(1...4).probe("recognize-question")
                     TextField("孩子原答", text: $answer, axis: .vertical).lineLimit(1...3).probe("recognize-answer")
                     Text("只改识别错的那一栏，另一栏保持原样。").font(.caption).foregroundStyle(Palette.ink2)
@@ -5037,6 +5044,12 @@ struct RecognitionSheet: View {
             wholeMode = origQ == nil && origA == nil
         }
         .task { for id in record.attachments where image == nil { image = await store.photoImage(id) } }
+    }
+
+    func verdict(_ value: String) {
+        save.busy = true; save.message = ""; save.conflict = false; save.login = false
+        let body: [String: Any] = ["record_id": record.id, "child": store.childName, "expected_created": record.created, "verdict": value]
+        Task { await store.finish(await store.client.post("/api/wrong/correct", body), save, done: value == "wrong" ? "已核定：仍是错题。" : "已核定：识别误差，不算错。") }
     }
 
     func submit() {
