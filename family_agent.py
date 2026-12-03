@@ -1706,33 +1706,34 @@ class Store:
                     id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL, last_run TEXT NOT NULL,
                     last_error TEXT NOT NULL);
             ''')
-            columns = {row['name'] for row in c.execute('PRAGMA table_info(agent_sources)')}
-            item_columns = {row['name'] for row in c.execute('PRAGMA table_info(agent_items)')}
-            if 'unread_count' not in columns or 'plan' not in item_columns:
+            def present():
+                return ({row['name'] for row in c.execute('PRAGMA table_info(agent_sources)')},
+                        {row['name'] for row in c.execute('PRAGMA table_info(agent_items)')},
+                        {row['name'] for row in c.execute('PRAGMA table_info(agent_jobs)')})
+            columns, item_columns, job_columns = present()
+            if ({'unread_count', 'check_request', 'error_code', 'fail_count'} - columns or 'plan' not in item_columns
+                    or {'retries', 'retry_at'} - job_columns):
+                # 多个连接/进程会同时初始化（服务线程与后台轮次）：先取写锁，再在锁内重读列，只补仍缺的列；
+                # 读列与 ALTER 在同一写事务里，后到者等锁后看到前者已补的列，不会重复 ALTER。原列名、默认值与回填不变。
                 c.execute('BEGIN IMMEDIATE')
+                columns, item_columns, job_columns = present()
                 if 'unread_count' not in columns:
                     c.execute('ALTER TABLE agent_sources ADD COLUMN unread_count INTEGER NOT NULL DEFAULT 0')
                     counts = {}
                     for row in c.execute('SELECT source_id,payload FROM agent_messages'):
                         if json.loads(row['payload'])['unread']: counts[row['source_id']] = counts.get(row['source_id'], 0) + 1
                     c.executemany('UPDATE agent_sources SET unread_count=? WHERE id=?', [(n, ident) for ident, n in counts.items()])
-                if 'plan' not in {row['name'] for row in c.execute('PRAGMA table_info(agent_items)')}:
+                if 'plan' not in item_columns:
                     c.execute("ALTER TABLE agent_items ADD COLUMN plan TEXT NOT NULL DEFAULT '{}'")
-            if 'check_request' not in columns:
-                c.execute("ALTER TABLE agent_sources ADD COLUMN check_request TEXT NOT NULL DEFAULT '{}'")
-            job_columns = {row['name'] for row in c.execute('PRAGMA table_info(agent_jobs)')}
-            if 'retries' not in job_columns or 'retry_at' not in job_columns:
-                c.execute('BEGIN IMMEDIATE')
+                if 'check_request' not in columns:
+                    c.execute("ALTER TABLE agent_sources ADD COLUMN check_request TEXT NOT NULL DEFAULT '{}'")
                 if 'retries' not in job_columns:
                     c.execute('ALTER TABLE agent_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0')
                 if 'retry_at' not in job_columns:
                     c.execute("ALTER TABLE agent_jobs ADD COLUMN retry_at TEXT NOT NULL DEFAULT ''")
-            source_columns = {row['name'] for row in c.execute('PRAGMA table_info(agent_sources)')}
-            if 'error_code' not in source_columns or 'fail_count' not in source_columns:
-                c.execute('BEGIN IMMEDIATE')
-                if 'error_code' not in source_columns:
+                if 'error_code' not in columns:
                     c.execute("ALTER TABLE agent_sources ADD COLUMN error_code TEXT NOT NULL DEFAULT ''")
-                if 'fail_count' not in source_columns:
+                if 'fail_count' not in columns:
                     c.execute('ALTER TABLE agent_sources ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0')
 
     @contextmanager
