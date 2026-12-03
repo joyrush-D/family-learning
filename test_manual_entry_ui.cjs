@@ -108,6 +108,7 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         let calls = 0;
         await p.route('**/api/transcribe', route => { calls++; return calls === 1 ? route.fulfill({status: 503, json: {error: '转写服务暂不可用'}})
           : route.fulfill({json: {text: '今天分数应用题在提示后能解释单位1'}}); });
+        await p.waitForLoadState('networkidle');  // 可操作：页面没有进行中的读回/重渲染，再选文件
         await panel.locator('[data-manual-audio]').setInputFiles({name: '虚构口述.wav', mimeType: 'audio/wav', buffer: wav});
         await panel.locator('[data-manual-transcribe]').click();
         await panel.locator('[data-manual-voice]', {hasText: '不会自动重试'}).waitFor();
@@ -121,6 +122,7 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await panel.locator('[data-manual-field="subject"]').fill('数学');
         // 进展同时附一张虚构照片（与上面已选的原音一起作为同一原记录的原件）
         const progressPhoto = pngOf(120, 90);
+        await p.waitForLoadState('networkidle');  // 可操作：页面没有进行中的读回/重渲染，再选文件
         await panel.locator('[data-manual-photo]').setInputFiles({name: '虚构进展.png', mimeType: 'image/png', buffer: progressPhoto});
         await panel.locator('[data-manual-photo-preview] img').waitFor();
         await panel.locator('[data-manual-save]').click();
@@ -210,6 +212,7 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await panel.locator('[data-manual-save]:not([disabled])').waitFor();
         await eventually(async () => !(await panel.locator('[data-manual-photo]').isDisabled()), 'photo input usable after save');
         // 照片：同一短录入内显示原图，拖框选一道题，对照分别写题面/孩子原答；主卡重开回同一范围，只改原答
+        await p.waitForLoadState('networkidle');  // 可操作：页面没有进行中的读回/重渲染，再选文件
         await panel.locator('[data-manual-photo]').setInputFiles({name: '虚构题图.png', mimeType: 'image/png', buffer: pngOf(240, 160)});
         const stage = panel.locator('[data-manual-stage]');
         await stage.locator('img').waitFor();
@@ -234,6 +237,7 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await p.locator('[data-wrong-record]', {hasText: '学生原答：5'}).waitFor();
         assert.match(await p.locator('[data-wrong-record]', {hasText: '学生原答：5'}).innerText(), /9−4/);
         // 零文字照片题（零模型）：同一主入口选照片、框出一道、不填题面/原答直接保存 → 待核；原卡原框重开
+        await p.waitForLoadState('networkidle');  // 可操作：页面没有进行中的读回/重渲染，再选文件
         await panel.locator('[data-manual-photo]').setInputFiles({name: '虚构整页.png', mimeType: 'image/png', buffer: pngOf(200, 150)});
         await stage.locator('img').waitFor();
         await eventually(async () => (await stage.locator('img').evaluate(i => i.naturalWidth)) === 200, 'second photo decoded');
