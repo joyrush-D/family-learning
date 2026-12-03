@@ -472,16 +472,172 @@ function lock() {
   });
 }
 
+
+// ---- 人工录入（AC13）：当前孩子，不拍照、没有原作业/题号也能先记错题或学习进展；口述先存原音，点“转写”才调用原 /api/transcribe，
+// 得到可改草稿再由家长选择填入。错题走 /api/wrong/save，普通进展走原 /api/record（不算错题）。列表读服务端 learning_view 同一推导状态。
+const MANUAL_EMPTY = () => ({kind: 'wrong', subject: '', day: '', text: '', answer: '', correction: '', unknown: '', observation: '', draft: '', late: '',
+  audio: null, audioKey: '', audioID: '', audioRecorded: false, transcribing: false, voice: '', key: '', msg: '', busy: false,
+  list: null, listError: '', today: '', fSubject: '', fDay: '', fState: '', fix: null});
+const manualDrafts = new Map();
+let recorder = null;
+function mstate() { if (!manualDrafts.has(childID)) manualDrafts.set(childID, MANUAL_EMPTY()); return manualDrafts.get(childID); }
+function manualHTML() {
+  const m = mstate(), wrong = m.kind === 'wrong', f = (k, label, area) => `<label>${label}${area ? `<textarea data-manual-field="${k}" rows="2" maxlength="1000">${esc(m[k])}</textarea>` : `<input data-manual-field="${k}" value="${esc(m[k])}" maxlength="200">`}</label>`;
+  return `<section class="card wrong-manual" data-manual><h2>不拍照也能先记</h2><p class="small muted">${esc(state.child)} · 没有原作业、照片或题号也能保存，不会新建作业或反馈。</p>
+<div class="toolbar" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}">错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}">学习进展</button></div>
+${f('subject', '科目（不确定可不填）')}<label>记录日（发生的那天，不是老师截止）<input type="date" data-manual-field="day" value="${esc(m.day || m.today)}"></label>
+${wrong ? f('text', '题面', 1) + f('answer', '孩子原答', 1) + f('correction', '订正 / 正确做法（可不填）') + f('unknown', '看不清或拿不准时写原因（先存为待核，不算答错）') : f('observation', '看到的进展或观察', 1)}
+<div class="wrong-manual-voice"><strong>口述（可不用）</strong><div class="toolbar"><button type="button" data-manual-record ${m.transcribing ? 'disabled' : ''}>${recorder ? '停止录音' : '录音'}</button><label class="button">选已有音频<input type="file" accept="audio/*" data-manual-audio hidden></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}</div>
+${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
+${m.draft || m.late ? `<label>转写草稿（可改）<textarea data-manual-field="draft" rows="3">${esc(m.draft)}</textarea></label>${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}<div class="toolbar">${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}</div>
+<p class="error" role="alert" data-manual-msg>${esc(m.msg)}</p><div class="toolbar"><button type="button" class="primary" data-manual-save ${m.busy || m.transcribing ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : wrong ? '保存错题' : '保存进展'}</button></div></section>
+${manualListHTML()}`;
+}
+function noteLine(note, prefix) { const lines = String(note || '').split('\n').filter(l => l.startsWith(prefix)); return lines.length === 1 ? lines[0].slice(prefix.length) : null; }
+function manualListHTML() {
+  const m = mstate();
+  if (m.listError) return `<section class="card" data-manual-list><p class="error">${esc(m.listError)}</p><button type="button" data-manual-reload>重新读取</button></section>`;
+  if (!m.list) return '<section class="card" data-manual-list><p class="small muted">正在读取错题与进展…</p></section>';
+  const subjects = m.list.map(x => x.subject), keep = e => (!m.fSubject || e.subject === m.fSubject) && (!m.fDay || e.day === m.fDay) &&
+    (!m.fState || (m.fState === '进展' ? e.kind === 'progress' : m.fState === '已订正/复测' ? ['已订正', '已复测'].includes(e.state) : e.state === m.fState));
+  const rows = m.list.flatMap(x => [...x.evidence, ...(x.progress || [])]).filter(keep).sort((a, b) => b.day.localeCompare(a.day) || b.record_id - a.record_id);
+  return `<section class="card" data-manual-list><h2>错题与进展</h2><div class="toolbar wrong-manual-filters"><select data-manual-filter="fSubject" aria-label="科目"><option value="">全部科目</option>${subjects.map(v => `<option ${v === m.fSubject ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select><input type="date" data-manual-filter="fDay" value="${esc(m.fDay)}" aria-label="记录日"><select data-manual-filter="fState" aria-label="状态"><option value="">全部状态</option>${['待订正', '待核', '已订正/复测', '进展'].map(v => `<option ${v === m.fState ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+${rows.map(e => `<article class="task" data-manual-entry="${e.record_id}"><span class="chip">${esc(e.subject)} · ${esc(e.day)}</span>${e.kind === 'progress' ? '<span class="chip">进展</span>' : `<span class="chip ${e.state === '待订正' ? 'amber' : ''}">${esc(e.state)}</span>`}<h3>${esc(e.title)}</h3><p class="source">${esc(e.note)}</p>${e.next ? `<p class="small">下一步：${esc(e.next)}</p>` : ''}${e.kind === 'wrong' ? fixHTML(e) : ''}</article>`).join('') || '<p class="small muted">没有符合筛选的记录。</p>'}</section>`;
+}
+function fixHTML(e) {
+  const m = mstate(), fx = m.fix && m.fix.id === e.record_id ? m.fix : null;
+  if (!fx) return `<div class="toolbar"><button type="button" data-manual-fix="${e.record_id}">改识别（题面/原答）</button></div>`;
+  return `<div class="wrong-manual-fix" data-manual-fix-form><p class="small muted">修正识别错处，不是孩子订正；原图、旧文字和修改历史都保留，旧知识点判断改为历史。</p>${fx.whole !== null ? `<label>整段编辑（原文无法无损拆分）<textarea data-manual-fixfield="whole" rows="5">${esc(fx.whole)}</textarea></label>` : `<label>题面<input data-manual-fixfield="question" value="${esc(fx.question ?? '')}"></label><label>孩子原答<input data-manual-fixfield="answer" value="${esc(fx.answer ?? '')}"></label>`}<p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel>取消</button><button type="button" class="primary" data-manual-fix-save ${fx.busy ? 'disabled' : ''}>保存更正</button></div></div>`;
+}
+function manualPaint() { const old = root.querySelector('[data-manual-root]'); if (old) old.innerHTML = manualHTML(); }
+async function manualJSON(path, body, timeout = 25000) {
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const r = await ctx.apiFetch(path, body === undefined ? {headers: {'X-Family-Token': ctx.token}, signal: controller.signal} :
+      {method: 'POST', signal: controller.signal, headers: {'X-Family-Token': ctx.token, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const out = await r.json().catch(() => ({}));
+    return {ok: r.ok, status: r.status, out};
+  } catch (error) { return {ok: false, status: 0, out: {}, lost: true}; } finally { clearTimeout(timer); }
+}
+async function manualLoad() {
+  const m = mstate(), id = childID;
+  const got = await manualJSON('/api/day?child_id=' + encodeURIComponent(id));
+  const target = manualDrafts.get(id);
+  if (!target) return;
+  if (got.ok && got.out.learning) { target.list = got.out.learning.subjects; target.today = got.out.today || ''; target.listError = ''; }
+  else target.listError = '错题与进展暂时读不到（' + (got.status || '未连上') + '）；已记内容不受影响。';
+  if (id === childID) manualPaint();
+}
+async function manualUpload(m) {
+  if (m.audioID) return m.audioID;
+  if (!m.audioKey) m.audioKey = uid();
+  const r = await ctx.apiFetch('/api/upload', {method: 'POST', headers: {'X-Family-Token': ctx.token, 'X-File-Name': encodeURIComponent(m.audio.name),
+    'Content-Type': 'application/octet-stream', 'X-Request-Key': m.audioKey}, body: m.audio}).catch(() => null);
+  const out = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok || !out.attachment?.id) throw new Error(out.error || '原音没有保存成功');
+  m.audioID = out.attachment.id;
+  return m.audioID;
+}
+async function manualTranscribe() {
+  const m = mstate(), asked = m.audio;
+  m.transcribing = true; m.voice = '正在保存原音…'; manualPaint();
+  try {
+    const id = await manualUpload(m);
+    m.voice = '原音已保存，正在转写（最长约两分半）…'; manualPaint();
+    const got = await manualJSON('/api/transcribe', {attachment: id}, 145000);
+    if (m.audio !== asked) return;
+    const text = String(got.out.text || '').trim();
+    if (!got.ok) m.voice = '转写没有完成（不会自动重试）：' + (got.out.error || (got.lost ? '没有收到结果' : got.status)) + '；原音已保存，可再点“转写”或直接手填。';
+    else if (!text) m.voice = '没有转写出文字；原音已保存，可直接手填。';
+    else if (!m.draft) { m.draft = text; m.voice = '转写是待核文字：改好后选择填入。'; }
+    else { m.late = text; m.voice = '新转写已到，没有覆盖你改过的草稿。'; }
+  } catch (error) { m.voice = error.message + '；可再点“转写”，或直接手填。'; }
+  finally { m.transcribing = false; manualPaint(); }
+}
+async function manualRecord() {
+  const m = mstate();
+  if (recorder) { recorder.stop(); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { m.voice = '这个浏览器不能录音；可选已有音频或直接手填。'; return manualPaint(); }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
+  catch { m.voice = '没有麦克风权限；可选已有音频或直接手填。'; return manualPaint(); }
+  const type = ['audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
+  const chunks = [], rec = new MediaRecorder(stream, type ? {mimeType: type} : undefined), owner = m;
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = () => {
+    stream.getTracks().forEach(t => t.stop()); recorder = null;
+    const ext = (rec.mimeType || type).includes('mp4') ? 'm4a' : (rec.mimeType || type).includes('ogg') ? 'ogg' : 'webm';
+    Object.assign(owner, {audio: new File(chunks, '口述.' + ext, {type: rec.mimeType || type}), audioKey: uid(), audioID: '', audioRecorded: true, voice: '已录好；点“转写”得到可改草稿。'});
+    manualPaint();
+  };
+  recorder = rec; rec.start(); setTimeout(() => rec.state === 'recording' && rec.stop(), 180000);
+  m.voice = '正在录音（最长3分钟），再点一次停止。'; manualPaint();
+}
+async function manualSave() {
+  const m = mstate(), wrong = m.kind === 'wrong', filled = v => String(v || '').trim();
+  if (wrong ? ![m.text, m.answer, m.correction, m.unknown].some(filled) : !filled(m.observation)) { m.msg = wrong ? '请至少写题面、孩子原答、订正或看不清的原因之一。' : '请写下看到的进展或观察。'; return manualPaint(); }
+  m.busy = true; m.msg = ''; if (!m.key) m.key = uid(); manualPaint();
+  try {
+    const audio = m.audio ? await manualUpload(m) : '', day = m.day || m.today;
+    const body = wrong ? {child: state.child, day, subject: filled(m.subject), request_key: m.key,
+      items: [Object.assign({text: m.text, answer: m.answer, correction: m.correction}, filled(m.unknown) ? {unknown_reason: m.unknown} : {}, audio ? {audio} : {})]}
+      : {child: state.child, day, category: '学习进展', subject: filled(m.subject), title: filled(m.observation).slice(0, 30), note: filled(m.observation), attachments: audio ? [audio] : [], request_key: m.key};
+    const got = await manualJSON(wrong ? '/api/wrong/save' : '/api/record', body);
+    if (got.ok) { const keep = {list: m.list, today: m.today, kind: m.kind, subject: m.subject, fSubject: m.fSubject, fDay: m.fDay, fState: m.fState};
+      manualDrafts.set(childID, Object.assign(MANUAL_EMPTY(), keep, {msg: '已保存。'})); manualLoad(); return; }
+    m.msg = got.lost ? '没有收到保存结果，不确定是否已保存；输入和这次提交标识都保留，请点“用同一次提交重试”。'
+      : (got.out.error || ('没有保存（' + got.status + '）')) + '；输入已保留。';
+    if (got.status === 409 || got.status === 400) m.key = '';
+  } catch (error) { m.msg = error.message + '；输入已保留，可以重试。'; }
+  finally { if (manualDrafts.get(childID) === m) { m.busy = false; manualPaint(); } }
+}
+async function manualFixSave() {
+  const m = mstate(), fx = m.fix, entry = m.list.flatMap(x => x.evidence).find(e => e.record_id === fx.id);
+  const body = {record_id: fx.id, child: state.child, expected_created: entry.created};
+  if (fx.whole !== null) body.whole_note = fx.whole;
+  else { if (fx.question !== fx.origQuestion) body.question = fx.question; if (fx.answer !== fx.origAnswer) body.answer = fx.answer; }
+  if (Object.keys(body).length === 3) { fx.msg = '没有改动。'; return manualPaint(); }
+  fx.busy = true; manualPaint();
+  const got = await manualJSON('/api/wrong/correct', body);
+  fx.busy = false;
+  if (got.ok) { m.fix = null; return manualLoad(); }
+  if (got.out.code === 'whole_note_required') { fx.whole = entry.note; fx.msg = got.out.error; }
+  else fx.msg = got.lost ? '没有收到结果，不确定是否已保存；改动保留，可再点“保存更正”（同一版本只会改一次）。' : (got.out.error || ('没有保存（' + got.status + '）')) + '；改动保留。';
+  manualPaint();
+}
+function manualClick(t) {
+  const m = mstate();
+  if (t.dataset.manualKind) { m.kind = t.dataset.manualKind; m.key = ''; return manualPaint(); }
+  if (t.hasAttribute('data-manual-record')) return manualRecord();
+  if (t.hasAttribute('data-manual-transcribe')) return manualTranscribe();
+  if (t.hasAttribute('data-manual-late')) { m.draft = m.late; m.late = ''; return manualPaint(); }
+  if (t.dataset.manualFill) { m[t.dataset.manualFill] = m.draft; return manualPaint(); }
+  if (t.hasAttribute('data-manual-save')) return manualSave();
+  if (t.hasAttribute('data-manual-reload')) { m.listError = ''; m.list = null; manualPaint(); return manualLoad(); }
+  if (t.dataset.manualFix) { const e = m.list.flatMap(x => x.evidence).find(x => x.record_id === Number(t.dataset.manualFix)); const q = noteLine(e.note, '题面：'), a = noteLine(e.note, '学生原答：');
+    m.fix = {id: e.record_id, question: q ?? '', answer: a ?? '', origQuestion: q ?? '', origAnswer: a ?? '', whole: q === null && a === null ? e.note : null, msg: '', busy: false}; return manualPaint(); }
+  if (t.hasAttribute('data-manual-fix-cancel')) { m.fix = null; return manualPaint(); }
+  if (t.hasAttribute('data-manual-fix-save')) return manualFixSave();
+}
+function manualInput(e) {
+  const m = mstate();
+  if (e.target.dataset.manualField) m[e.target.dataset.manualField] = e.target.value;
+  else if (e.target.dataset.manualFixfield && m.fix) m.fix[e.target.dataset.manualFixfield] = e.target.value;
+  else if (e.target.dataset.manualFilter) { m[e.target.dataset.manualFilter] = e.target.value; const box = root.querySelector('[data-manual-list]'); if (box) box.outerHTML = manualListHTML(); }
+  else if (e.target.matches('[data-manual-audio]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { Object.assign(m, {audio: file, audioKey: uid(), audioID: '', audioRecorded: false, voice: '已选音频；点“转写”得到可改草稿。'}); manualPaint(); } }
+}
 function paint() {
-  root.innerHTML = html();
+  root.innerHTML = '<div data-manual-root></div>' + html();
+  root.querySelector('[data-manual-root]').innerHTML = manualHTML();
   root.querySelector('[data-wrong-pool]').innerHTML = poolHTML();
   if (state.draft) rerenderResult();
   lock();
 }
 
 function onClick(e) {
-  if (busy) return;
   const t = e.target.closest('button');
+  if (t && t.closest('[data-manual-root]')) return manualClick(t);
+  if (busy) return;
   if (!t) return;
   if (t.hasAttribute('data-batch-retry')) return runImport();
   if (t.dataset.batchContinue) return batchAction(t, '/api/photo-batch/continue', {batch_id: t.dataset.batchContinue, version: Number(t.dataset.batchVersion)});
@@ -493,6 +649,7 @@ function onClick(e) {
 }
 
 function onChange(e) {
+  if (e.target.closest('[data-manual-root]')) return manualInput(e);
   if (busy) return;
   if (e.target.matches('[data-wrong-child]')) {
     const owner = ctx.children.find(c => c.name === e.target.value);
@@ -504,6 +661,7 @@ function onChange(e) {
     state.child = owner.name;
     paint();
     loadBatches();
+    manualLoad();
     return;
   }
   if (e.target.matches('[data-batch-pick]')) {
@@ -530,7 +688,7 @@ function onChange(e) {
 }
 
 function canSwitch() {
-  if (busy || state?.saveKey || batchStates.get(childID)?.busy) {
+  if (busy || state?.saveKey || batchStates.get(childID)?.busy || recorder || mstate().busy || mstate().transcribing) {
     if (root?.isConnected) setError('请先完成上传、标注或核对上次保存，再切换孩子。');
     return false;
   }
@@ -553,9 +711,11 @@ function mount(options) {
   state.child = owner?.name || state.child;
   paint();
   loadBatches();
+  manualLoad();
   root.addEventListener('click', onClick);
   root.addEventListener('change', onChange);
   root.addEventListener('input', e => {
+    if (e.target.closest('[data-manual-root]')) { if (!e.target.matches('[data-manual-audio]')) manualInput(e); return; }
     if (busy) return;
     if (e.target.matches('[data-wrong-field],[data-wrong-keep]')) remember();
   });
