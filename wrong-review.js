@@ -512,15 +512,16 @@ let recorder = null;
 function mstate() { if (!manualDrafts.has(childID)) manualDrafts.set(childID, MANUAL_EMPTY()); return manualDrafts.get(childID); }
 function manualHTML() {
   const m = mstate(), wrong = m.kind === 'wrong', more = m.more || [m.correction, m.unknown].some(v => String(v || '').trim());
-  const area = (k, label, rows = 2) => `<textarea data-manual-field="${k}" rows="${rows}" maxlength="1000" aria-label="${label}" placeholder="${label}">${esc(m[k])}</textarea>`;
+  const lockAll = m.busy || m.transcribing ? 'disabled' : '';
+  const area = (k, label, rows = 2) => `<textarea data-manual-field="${k}" rows="${rows}" maxlength="1000" aria-label="${label}" placeholder="${label}" ${lockAll}>${esc(m[k])}</textarea>`;
   return `<div class="wrong-manual-layout"><section class="card wrong-manual" data-manual>
-<div class="wrong-manual-head"><h2>记一笔</h2><select data-wrong-child required aria-label="孩子">${(ctx.children || []).map(c => `<option value="${esc(c.name)}" ${state.child === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><div class="wrong-manual-kinds" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}">错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}">学习进展</button></div></div>
-<div class="wrong-manual-row"><input data-manual-field="subject" value="${esc(m.subject)}" maxlength="80" placeholder="科目（可不填）" aria-label="科目"><input type="date" data-manual-field="day" value="${esc(m.day || m.today)}" aria-label="发生日"></div>
+<div class="wrong-manual-head"><h2>记一笔</h2><select data-wrong-child required aria-label="孩子">${(ctx.children || []).map(c => `<option value="${esc(c.name)}" ${state.child === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><div class="wrong-manual-kinds" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}" ${lockAll}>错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}" ${lockAll}>学习进展</button></div></div>
+<div class="wrong-manual-row"><input data-manual-field="subject" value="${esc(m.subject)}" maxlength="80" placeholder="科目（可不填）" aria-label="科目" ${lockAll}><input type="date" data-manual-field="day" value="${esc(m.day || m.today)}" aria-label="发生日" ${lockAll}></div>
 ${m.photoURL && !wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图"><figcaption class="small muted">原图随这条进展原样保存。</figcaption></figure>` : ''}${m.photoURL && wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><div class="task-wrong-stage" data-manual-stage><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图（可拖动框出这一道题）" draggable="false">${m.region ? `<span class="task-wrong-box new" data-manual-region style="left:${m.region.x * 100}%;top:${m.region.y * 100}%;width:${m.region.width * 100}%;height:${m.region.height * 100}%"></span>` : ''}</div><figcaption class="small muted" data-manual-region-status>${esc(m.regionMsg || (m.region ? '已框出这道题；保存时记原图和范围，原图不变。' : '可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。'))}</figcaption>${m.region ? '<button type="button" data-manual-region-clear>清除框</button>' : ''}</figure>` : ''}${wrong ? area('text', '这道题（写一句也行）') + area('answer', '孩子原答（可不填）', 1) : area('observation', '看到的进展或观察', 3)}
 ${wrong && more ? area('correction', '订正 / 正确做法（可不填）', 1) + area('unknown', '看不清或拿不准时写原因：先存为待核，不算答错', 1) : ''}
 ${m.draft || m.late ? `<div class="wrong-manual-draft">${area('draft', '转写草稿（可改）', 3)}${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}
 ${m.photo ? `<p class="small muted" data-manual-photo-name>照片（原图原样保留）：${esc(m.photo.name)} <button type="button" data-manual-photo-clear>不用这张</button></p>` : ''}${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
-<div class="wrong-manual-actions"><button type="button" data-manual-record ${m.transcribing ? 'disabled' : ''}>${recorder ? '停止录音' : '口述'}</button><label class="button">照片<input type="file" accept="image/jpeg,image/png,image/webp" data-manual-photo hidden></label><label class="button">选音频<input type="file" accept="audio/*" data-manual-audio hidden></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}${wrong && !more ? '<button type="button" data-manual-more>订正/看不清…</button>' : ''}<button type="button" class="primary" data-manual-save ${m.busy || m.transcribing ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : '保存'}</button></div>
+<div class="wrong-manual-actions"><button type="button" data-manual-record ${m.transcribing ? 'disabled' : ''}>${recorder ? '停止录音' : '口述'}</button><label class="button">照片<input type="file" accept="image/jpeg,image/png,image/webp" data-manual-photo hidden ${lockAll}></label><label class="button">选音频<input type="file" accept="audio/*" data-manual-audio hidden ${lockAll}></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}${wrong && !more ? '<button type="button" data-manual-more>订正/看不清…</button>' : ''}<button type="button" class="primary" data-manual-save ${m.busy || m.transcribing ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : '保存'}</button></div>
 <p class="error" role="alert" data-manual-msg>${esc(m.msg)}</p></section>
 ${entryOnly ? '' : manualListHTML()}</div>`;
 }
@@ -565,8 +566,9 @@ function wireManualStage() {
     const a = start; start = null;
     const {regionFromPoints} = await cropModule(), box = regionFromPoints(...a, ...point(e)), m = mstate();
     if (box.width * img.naturalWidth < 16 || box.height * img.naturalHeight < 16) { m.regionMsg = '框选太小，请框住整道题；不框也可以保存。'; return manualPaint(); }
+    if (m.busy || m.transcribing) return;
     m.region = {x: box.x, y: box.y, width: box.width, height: box.height, natural_width: img.naturalWidth, natural_height: img.naturalHeight};
-    m.regionMsg = ''; m.key = ''; manualPaint();
+    m.rev = (m.rev || 0) + 1; m.regionMsg = ''; m.key = ''; manualPaint();
   };
 }
 function manualPaint() { const old = root.querySelector('[data-manual-root]'); if (old) { old.innerHTML = manualHTML(); wireManualStage(); } }
@@ -639,20 +641,27 @@ async function manualSave() {
   const m = mstate(), wrong = m.kind === 'wrong', filled = v => String(v || '').trim();
   // 附了照片并已框出一道题：零文字也可先存为待核；整张图不框又没文字时提示框题或说/写一句。
   if (wrong ? ![m.text, m.answer, m.correction, m.unknown].some(filled) && !(m.photo && m.region) : !filled(m.observation)) { m.msg = wrong ? (m.photo ? '请在照片上框出这一道题，或说/写一句再保存。' : '请至少写题面、孩子原答、订正或看不清的原因之一。') : '请写下看到的进展或观察。'; return manualPaint(); }
-  m.busy = true; m.msg = ''; if (!m.key) m.key = uid(); manualPaint();
+  m.busy = true; m.msg = ''; if (!m.key) m.key = uid(); const startRev = m.rev || 0; manualPaint();
   try {
     const audio = m.audio ? await manualUpload(m) : '', photo = m.photo ? await manualUpload(m, 'photo') : '', day = m.day || m.today;
     const body = wrong ? {child: state.child, day, subject: filled(m.subject), request_key: m.key, manual: true,
       items: [Object.assign({text: m.text, answer: m.answer, correction: m.correction}, filled(m.unknown) ? {unknown_reason: m.unknown} : {}, audio ? {audio} : {}, photo ? {attachment: photo} : {}, photo && m.region ? {region: m.region} : {})]}
       : {child: state.child, day, category: '学习进展', subject: filled(m.subject), title: filled(m.observation).slice(0, 30), note: filled(m.observation), attachments: [photo, audio].filter(Boolean), request_key: m.key};
     const got = await manualJSON(wrong ? '/api/wrong/save' : '/api/record', body);
-    if (got.ok) { const keep = {list: m.list, today: m.today, kind: m.kind, subject: m.subject, fSubject: m.fSubject, fDay: m.fDay, fState: m.fState};
-      manualDrafts.set(childID, Object.assign(MANUAL_EMPTY(), keep, {msg: '已保存。', homeKind: m.homeKind})); manualLoad(); ctx.reload?.(); return; }
+    if (got.ok) {
+      // 同一草稿对象就地重置（迟到的读图/转写回调仍指向它）；保存期间若家长又有新输入（版本变了），保留新输入不擦掉。
+      if (m.rev === startRev) {
+        const keep = {list: m.list, today: m.today, kind: m.kind, subject: m.subject, fSubject: m.fSubject, fDay: m.fDay, fState: m.fState, homeKind: m.homeKind, rev: m.rev};
+        for (const k of Object.keys(m)) delete m[k];
+        Object.assign(m, MANUAL_EMPTY(), keep, {msg: '已保存。'});
+      } else { m.key = ''; m.msg = '已保存上一条；新输入仍保留。'; }
+      m.busy = false; manualPaint(); manualLoad(); ctx.reload?.(); return;
+    }
     m.msg = got.lost ? '没有收到保存结果，不确定是否已保存；输入和这次提交标识都保留，请点“用同一次提交重试”。'
       : (got.out.error || ('没有保存（' + got.status + '）')) + '；输入已保留。';
     if (got.status === 409 || got.status === 400) m.key = '';
   } catch (error) { m.msg = error.message + '；输入已保留，可以重试。'; }
-  finally { if (manualDrafts.get(childID) === m) { m.busy = false; manualPaint(); } }
+  finally { if (m.busy) { m.busy = false; manualPaint(); } }
 }
 async function manualFixSave() {
   const m = mstate(), fx = m.fix, entry = m.list.flatMap(x => x.evidence).find(e => e.record_id === fx.id);
@@ -680,6 +689,8 @@ async function manualVerdict(t) {
 function manualClick(t) {
   const m = mstate();
   if (t.dataset.manualVerdict) return manualVerdict(t);
+  if ((m.busy || m.transcribing) && !t.hasAttribute('data-manual-record')) return;
+  if (t.dataset.manualKind || t.dataset.manualFill || t.hasAttribute('data-manual-late') || t.hasAttribute('data-manual-photo-clear') || t.hasAttribute('data-manual-region-clear') || t.hasAttribute('data-manual-more')) m.rev = (m.rev || 0) + 1;
   if (t.dataset.manualKind) { m.kind = t.dataset.manualKind; m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-more')) { m.more = true; return manualPaint(); }
   if (t.hasAttribute('data-manual-photo-clear')) { Object.assign(m, {photo: null, photoKey: '', photoID: '', photoURL: '', region: null, regionMsg: ''}); m.key = ''; return manualPaint(); }
@@ -697,6 +708,8 @@ function manualClick(t) {
 }
 function manualInput(e) {
   const m = mstate();
+  if (m.busy || m.transcribing) { if (e.target.type === 'file') e.target.value = ''; return manualPaint(); }  // 进行中：不接受新输入（控件已禁用）
+  m.rev = (m.rev || 0) + 1;
   if (e.target.dataset.manualField) {
     const k = e.target.dataset.manualField;
     m[k] = e.target.value;
@@ -836,8 +849,6 @@ function mountManual(options) {
   const m = mstate(), dirty = ['text', 'answer', 'correction', 'unknown', 'observation', 'draft'].some(k => String(m[k] || '').trim()) || m.audio || m.photo || m.busy;
   if (options.kind && !dirty && m.homeKind !== options.kind) { m.kind = options.kind; m.homeKind = options.kind; m.key = ''; }
   root.innerHTML = '<div data-manual-root></div>';
-  manualPaint();
-  manualLoad();
   root.addEventListener('click', e => { const t = e.target.closest('button'); if (t && t.closest('[data-manual-root]')) { e.stopPropagation(); manualClick(t); } });
   root.addEventListener('change', e => {
     if (!e.target.closest('[data-manual-root]')) return;
@@ -850,6 +861,9 @@ function mountManual(options) {
     manualInput(e);
   });
   root.addEventListener('input', e => { if (e.target.closest('[data-manual-root]') && e.target.type !== 'file' && !e.target.matches('[data-wrong-child]')) manualInput(e); });
+  // 先绑定监听再绘制：绘制出错也不会留下没有监听的录入区。
+  manualPaint();
+  manualLoad();
 }
 // 主错题卡“改识别 / 核对”：打开同一记录的原图对照更正（列表还没读到就先读再开）。
 async function openFix(id) {
