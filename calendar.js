@@ -514,16 +514,15 @@ function groveFollowUpsHintHTML(r){
  const n=groveFollowUps(r).length;if(!n)return '';
  return `<span class="grove-followups-hint" data-grove-followups="${n}">后续通知 ${n} 条 · 查看 ›</span>`;
 }
-function groveFollowUpsSectionHTML(r,childID){
+function groveFollowUpsSectionHTML(r){
  const list=groveFollowUps(r);if(!list.length)return '';
  return `<section class="grove-card grove-followups" data-grove-followups data-follow-ups="1" aria-label="后续通知 ${list.length} 条"><h3>后续通知（${list.length}）</h3>`
   +`<ul class="grove-followups-list">${list.map(f=>`<li class="grove-followup" data-followup>`
    +`<span class="grove-followup-time">${esc(groveFollowUpTime(f.time))}</span>`
    +`<span class="grove-followup-label is-${groveFollowUpKind(f.label)}">${esc(f.label)}</span>`
    +(f.sender?`<span class="grove-followup-who">${esc(f.sender)}</span>`:'')
-   +`<span class="grove-followup-text">${esc(f.text)}</span>`
-   // 它自己的原消息：沿用既有原消息按钮，不带事项id（未采用，不当本事项来源/依据）；身份不属本孩子就不给按钮。
-   +(f.ref&&childID&&schoolMessageIdentity(f.ref,childID)?`<button type="button" data-school-original-ref="${esc(f.ref)}" data-school-original-child="${esc(childID)}" data-school-original-pending="1">看原消息</button>`:'')+`</li>`).join('')}</ul></section>`;
+   // 它自己的原消息按钮只在未采用来源处一个（按自己的身份读、不带事项id），这里不重复。
+   +`<span class="grove-followup-text">${esc(f.text)}</span></li>`).join('')}</ul></section>`;
 }
 
 // ———— Build 314：≥1200 三栏（集合 rail / 三列看板 / 常显详情）；900–1199 两列 + 右侧抽屉；<900 单列 + 底部拉起详情。
@@ -832,14 +831,16 @@ async function groveLoadMaterials(id,force=false){
 function grovePendingOriginalsHTML(r,childID,adopted){
  const own=new Set(adopted||[]);
  return (r.publications||[]).filter(p=>p&&p.pending===true&&p.ref&&!own.has(p.ref)&&schoolMessageIdentity(p.ref,childID)).map(p=>{
-  const when=String(p.time||'').slice(0,16).replace('T',' '),label=String(p.label||'待核提醒（未采用）'),who=String(p.sender||'').trim()||'发言人未记录';
-  return `<button data-school-original-ref="${esc(p.ref)}" data-school-original-child="${esc(childID)}" data-school-original-pending="1" aria-label="${esc(label+' · '+who+(when?' · '+when:''))}">${esc(label)} · ${esc(who)}${when?' · '+esc(when):''}</button>`}).join('');
+  const when=String(p.time||'').slice(0,16).replace('T',' '),label=String(p.label||'待核提醒（未采用）'),who=String(p.sender||'').trim()||'发言人未记录',from=String(p.source_name||'').trim();
+  const text=[label,who,from,when].filter(Boolean).join(' · ');
+  return `<button data-school-original-ref="${esc(p.ref)}" data-school-original-child="${esc(childID)}" data-school-original-pending="1" aria-label="${esc(text)}">${esc(text)}</button>`}).join('');
 }
 function groveDetailHTML(r){
  const back='<div class="grove-back"><button type="button" data-grove-back>‹ 返回清单</button></div>';
  if(!r)return `${back}<div class="grove-empty"><p>从清单里选一项，看要做什么、资料和反馈。</p></div>`;
  const item=taskInboxItems().find(x=>x.id===r.id),t=r.task_id&&data.tasks.find(t=>t.id===r.task_id);
- if(!t)return back+(item?agendaItemHTML(item,r.lines):'<p class="small muted">此条尚未载入详情，请刷新记录。</p>');
+ // 待核对卡：原卡片（含未采用后续通知的原消息按钮）之后，列出行上“后续通知 n 条 · 查看”所指的同一后续通知。
+ if(!t)return back+(item?agendaItemHTML(item,r.lines)+groveFollowUpsSectionHTML(r):'<p class="small muted">此条尚未载入详情，请刷新记录。</p>');
  const uncertain=r.same_affair?.state==='uncertain'&&!r.closed;
  const open=uncertain||!taskClosed(t),done=!uncertain&&status(t)==='已完成',homework=t.agenda?.category==='homework',reportPending=open&&homework&&t.homework_report?.needs_review;
  const childID=data.children.find(c=>c.name===t.child)?.id;
@@ -898,7 +899,7 @@ function groveDetailHTML(r){
   +(completeBits?`<section class="grove-card grove-detail-standard"><h3>完成标准</h3>${completeBits}</section>`:'')
   +(plan.length?`<section class="grove-card grove-plan-card" data-grove-plan-lines data-family-plan="1"><h3>${esc(grovePlanLabel(r))}</h3><ul class="grove-plan-list">${plan.map(l=>`<li>${esc(l)}</li>`).join('')}</ul></section>`:'')
   +groveProgressSectionHTML(r)
-  +groveFollowUpsSectionHTML(r,childID)
+  +groveFollowUpsSectionHTML(r)
   +(r.same_affair?.state==='uncertain'&&r.same_affair.note?`<p class="grove-unclear" role="note" data-same-affair="uncertain">${esc(r.same_affair.note)}</p>`:'')
   +groveVersionHTML(r.version)
   +sourcesSection

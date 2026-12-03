@@ -153,6 +153,7 @@
 !/test_school_same_affair.py
 !/test_school_same_ready_notice.py
 !/test_school_fold_visibility.py
+!/test_school_folded_publications.py
 !/test_p1a_requirement_units.py
 !/test_p1b_material_completeness.py
 !/test_p1a_requirement_units.json

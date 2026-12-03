@@ -1667,10 +1667,12 @@ def snapshot(app,start,end,connection=None):
         profiles=app.profiles(c);owners={p['name']:p['id'] for p in profiles};ids=set(owners.values())
         tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         updates={r['id']:dict(r) for r in c.execute('SELECT * FROM task_updates')};unread_holds=[];proved={}
-        items=[];current={}
+        items=[];current={};origins={}
         for task in app.tasks(c):
             if task['child'] not in owners:continue
             if 'current_action' in task:current[task['id']]=task['current_action']
+            # Its own accepted school item (the row enrich reads), named by the task's first source line: read after every proof.
+            if task.get('school_origin'):origins[task['id']]=(task['source'].splitlines()[0].removeprefix('Agent建议:'),owners[task['child']])
             u=updates.get(task['id'],{});status=app.task_status(task,u.get('status'))
             items.append(dict(id=task['id'],task_id=task['id'],kind='task',child_ids=[owners[task['child']]],
                 title=task['title'],agenda=task['agenda'],status=status,closed=status in app.TASK_CLOSED,
@@ -1729,8 +1731,9 @@ def snapshot(app,start,end,connection=None):
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store,proved)
             items=[x for x in items if not x.get('legacy_fold')]  # a legacy fold is only ever read onto its own task's card
-            # Only after every proof above: a pending card's folded later originals join its own publications, marked pending.
-            items=[_with_folded_publications(x) for x in items]
+            # Only after every proof above: a pending card's folded later originals join its own publications, marked pending;
+            # accepted, the same card keeps them the same way from its own accepted item (read as whole originals, no task scope).
+            items=[_with_folded_publications(_accepted_folded(c,store,x,origins)) for x in items]
         # Every proof above read each adopted task's own saved words, the basis it checked (_affair_facts); the body every consumer
         # shows (the day's agenda and inbox, the week, a reopened day) is the current requirement its card reads (enrich). New
         # dicts: nothing a proof kept is changed, and no row is written.
@@ -2846,6 +2849,21 @@ def day_role(agenda, day):
     # The parent's own earlier plan of a past lesson or arranged day, still open, is 之前安排, never history.
     if _passed(a, day) and not exact_day(a.get('scheduled_on')): return 'passed'
     return 'earlier' if any(dates) else 'unknown'
+
+
+def _accepted_folded(c,store,x,origins):
+    """An accepted school task whose own accepted item still holds folded later originals: they stay that card's later notices,
+    read only from their own saved messages of this child (the pending card's same readers), never its stored evidence, task
+    scope, print/check or adopted basis: read='source' (whole original only) and pending (not adopted). Nothing is written."""
+    origin=origins.get(x.get('task_id')) if x.get('kind')=='task' else None
+    if not origin:return x
+    row=c.execute("SELECT * FROM agent_items WHERE id=? AND task_id=? AND child_id=? AND kind='school' AND state='accepted'",
+                  (origin[0],x['task_id'],origin[1])).fetchone()
+    try:folded=bool(row) and json.loads(row['plan'] or '{}').get('school_folded')
+    except (TypeError,ValueError,AttributeError):folded=None
+    if not folded:return x
+    return dict(x,folded_provenance=family_agent.school_folded_provenance(store,c,row),
+                folded_publications=[dict(p,read='source') for p in family_agent.school_folded_publications(store,c,row)])
 
 
 def _with_folded_publications(x):
