@@ -322,6 +322,22 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await moreChooser.setFiles({name: '虚构面板重绘.png', mimeType: 'image/png', buffer: pngOf(160, 100)});
         await morePanel.locator('[data-manual-photo-name]', {hasText: '虚构面板重绘.png'}).waitFor();
         await morePanel.locator('[data-manual-photo-clear]').click();
+        // 批量导入同类反例：重新进入“试卷错题集”，首次批次读回被挡住；打开批量“选择照片”选择框后放行，paintBatch 整块重绘拆下该输入；
+        // 之后选定照片仍按原导入流程发起一次创建（原同号身份），不被静默吞掉。
+        let releaseBatches, batchesHeld = false, creates = 0;
+        const batchesGate = new Promise(r => releaseBatches = r);
+        await p.route('**/api/photo-batches?*', async route => { if (!batchesHeld) { batchesHeld = true; await batchesGate; } return route.continue(); });
+        await p.route('**/api/photo-batch/create', route => { creates++; return route.continue(); });
+        await p.locator('nav [data-page="more"]').click();
+        await p.locator('.more-links [data-page="wrong"]').click();
+        await eventually(async () => batchesHeld, 'the first batch read-back is held');
+        const [batchChooser] = await Promise.all([p.waitForEvent('filechooser'), p.locator('label.pb-pick').click()]);
+        releaseBatches();
+        await eventually(async () => !(await batchChooser.element().evaluate(el => el.isConnected)), 'the batch repaint detached the chooser input');
+        await p.unroute('**/api/photo-batches?*');
+        await batchChooser.setFiles([{name: '虚构批量1.png', mimeType: 'image/png', buffer: pngOf(200, 140)}]);
+        await eventually(async () => creates === 1, 'the chosen batch photo was imported once');
+        await p.unroute('**/api/photo-batch/create');
         await fit(p);
         assert.deepEqual(errors, []);
         console.log(`PASS manual entry ${width}`);

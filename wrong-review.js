@@ -105,6 +105,22 @@ function questionHTML(batch, q, isOpen) {
 function paintBatch() {
   const el = root?.querySelector('[data-batch-root]');
   if (el) el.outerHTML = batchHTML();
+  wireBatchPick();
+}
+
+// 批量“选择照片”输入直接绑定处理并记住打开时的孩子：选择框打开期间批量区被重绘（paintBatch 整块替换）把这个输入拆下，
+// 选中的照片仍按原导入流程（原批次身份与同号提交）导入；孩子已切换则不导入，不串孩子。
+function wireBatchPick() {
+  const owner = childID;
+  for (const input of root?.querySelectorAll('[data-batch-pick]') || []) {
+    input.onchange = e => {
+      e.stopPropagation();
+      const files = [...(input.files || [])];
+      input.value = '';
+      if (owner !== childID) return;
+      if (files.length && !bstate().busy) importPhotos(files);
+    };
+  }
 }
 
 function schedulePoll() {
@@ -773,7 +789,7 @@ function manualInput(e) {
 function paint() {
   root.innerHTML = '<div data-manual-root></div>' + html();
   root.querySelector('[data-manual-root]').innerHTML = manualHTML();
-  wireManualStage(); wireManualFiles(root.querySelector('[data-manual-root]'));
+  wireManualStage(); wireManualFiles(root.querySelector('[data-manual-root]')); wireBatchPick();
   root.querySelector('[data-wrong-pool]').innerHTML = poolHTML();
   if (state.draft) rerenderResult();
   lock();
