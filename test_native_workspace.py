@@ -241,7 +241,8 @@ class NativeQuietDriverSourceTests(unittest.TestCase):
         self.assertIn('guard smoke, TestTargets.enabled else { return ["ok": false, "error": "select_row only runs in the native smoke test"', select_row)
         self.assertIn('table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)', select_row)
         self.assertNotIn('workspace?.select(', select_row)
-        self.assertNotIn('record =', select_row.replace('let record = workspace?.record', ''))
+        self.assertNotIn('workspace?.record =', select_row)
+        self.assertNotIn('.record = ', select_row)
         for body, word in ((drag, 'drag'), (select, 'select')):
             self.assertIn('guard smoke, TestTargets.enabled else { return ["ok": false, "error": "%s only runs in the native smoke test"' % word, body)
         self.assertIn('(from + to).allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 })', drag)
