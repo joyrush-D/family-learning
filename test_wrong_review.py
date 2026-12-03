@@ -795,5 +795,13 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], whole)
 
 
+    def test_web_panel_reads_learning_without_a_day_parameter(self):
+        child = next(c for c in self.request('/api/state')[1]['children'] if c['name'] == '示例甲')
+        status, out = self.request('/api/day?child_id=' + child['id'])
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out['today'])
+        self.assertIn('subjects', out['learning'])
+
+
 if __name__ == '__main__':
     unittest.main()
