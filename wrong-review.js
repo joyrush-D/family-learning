@@ -522,8 +522,8 @@ function manualHTML() {
 ${wrong ? area('text', '这道题（写一句也行）') + area('answer', '孩子原答（可不填）', 1) : area('observation', '看到的进展或观察', 3)}
 ${wrong && more ? area('correction', '订正 / 正确做法（可不填）', 1) + area('unknown', '看不清或拿不准时写原因：先存为待核，不算答错', 1) : ''}
 ${m.draft || m.late ? `<div class="wrong-manual-draft">${area('draft', '转写草稿（可改）', 3)}${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}
-${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
-<div class="wrong-manual-actions"><button type="button" data-manual-record ${m.transcribing ? 'disabled' : ''}>${recorder ? '停止录音' : '口述'}</button><label class="button">选音频<input type="file" accept="audio/*" data-manual-audio hidden></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}${wrong && !more ? '<button type="button" data-manual-more>订正/看不清…</button>' : ''}<button type="button" class="primary" data-manual-save ${m.busy || m.transcribing ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : '保存'}</button></div>
+${m.photo ? `<p class="small muted" data-manual-photo-name>照片（原图原样保留）：${esc(m.photo.name)} <button type="button" data-manual-photo-clear>不用这张</button></p>` : ''}${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
+<div class="wrong-manual-actions"><button type="button" data-manual-record ${m.transcribing ? 'disabled' : ''}>${recorder ? '停止录音' : '口述'}</button><label class="button">照片<input type="file" accept="image/jpeg,image/png,image/webp" data-manual-photo hidden></label><label class="button">选音频<input type="file" accept="audio/*" data-manual-audio hidden></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}${wrong && !more ? '<button type="button" data-manual-more>订正/看不清…</button>' : ''}<button type="button" class="primary" data-manual-save ${m.busy || m.transcribing ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : '保存'}</button></div>
 <p class="error" role="alert" data-manual-msg>${esc(m.msg)}</p></section>
 ${manualListHTML()}</div>`;
 }
@@ -571,15 +571,17 @@ async function manualLoad() {
   else target.listError = '错题与进展暂时读不到（' + (got.status || '未连上') + '）；已记内容不受影响。';
   if (id === childID) manualPaint();
 }
-async function manualUpload(m) {
-  if (m.audioID) return m.audioID;
-  if (!m.audioKey) m.audioKey = uid();
-  const r = await ctx.apiFetch('/api/upload', {method: 'POST', headers: {'X-Family-Token': ctx.token, 'X-File-Name': encodeURIComponent(m.audio.name),
-    'Content-Type': 'application/octet-stream', 'X-Request-Key': m.audioKey}, body: m.audio}).catch(() => null);
+async function manualUpload(m, kind = 'audio') {
+  // 同一次选取沿用同一上传标识：回执丢失后重传读回原件，不另存一份。
+  if (m[kind + 'ID']) return m[kind + 'ID'];
+  if (!m[kind + 'Key']) m[kind + 'Key'] = uid();
+  const file = m[kind];
+  const r = await ctx.apiFetch('/api/upload', {method: 'POST', headers: {'X-Family-Token': ctx.token, 'X-File-Name': encodeURIComponent(file.name),
+    'Content-Type': 'application/octet-stream', 'X-Request-Key': m[kind + 'Key']}, body: file}).catch(() => null);
   const out = r ? await r.json().catch(() => ({})) : {};
-  if (!r || !r.ok || !out.attachment?.id) throw new Error(out.error || '原音没有保存成功');
-  m.audioID = out.attachment.id;
-  return m.audioID;
+  if (!r || !r.ok || !out.attachment?.id) throw new Error(out.error || (kind === 'photo' ? '照片没有保存成功' : '原音没有保存成功'));
+  m[kind + 'ID'] = out.attachment.id;
+  return m[kind + 'ID'];
 }
 async function manualTranscribe() {
   const m = mstate(), asked = m.audio;
@@ -621,10 +623,10 @@ async function manualSave() {
   if (wrong ? ![m.text, m.answer, m.correction, m.unknown].some(filled) : !filled(m.observation)) { m.msg = wrong ? '请至少写题面、孩子原答、订正或看不清的原因之一。' : '请写下看到的进展或观察。'; return manualPaint(); }
   m.busy = true; m.msg = ''; if (!m.key) m.key = uid(); manualPaint();
   try {
-    const audio = m.audio ? await manualUpload(m) : '', day = m.day || m.today;
+    const audio = m.audio ? await manualUpload(m) : '', photo = m.photo ? await manualUpload(m, 'photo') : '', day = m.day || m.today;
     const body = wrong ? {child: state.child, day, subject: filled(m.subject), request_key: m.key,
-      items: [Object.assign({text: m.text, answer: m.answer, correction: m.correction}, filled(m.unknown) ? {unknown_reason: m.unknown} : {}, audio ? {audio} : {})]}
-      : {child: state.child, day, category: '学习进展', subject: filled(m.subject), title: filled(m.observation).slice(0, 30), note: filled(m.observation), attachments: audio ? [audio] : [], request_key: m.key};
+      items: [Object.assign({text: m.text, answer: m.answer, correction: m.correction}, filled(m.unknown) ? {unknown_reason: m.unknown} : {}, audio ? {audio} : {}, photo ? {attachment: photo} : {})]}
+      : {child: state.child, day, category: '学习进展', subject: filled(m.subject), title: filled(m.observation).slice(0, 30), note: filled(m.observation), attachments: [photo, audio].filter(Boolean), request_key: m.key};
     const got = await manualJSON(wrong ? '/api/wrong/save' : '/api/record', body);
     if (got.ok) { const keep = {list: m.list, today: m.today, kind: m.kind, subject: m.subject, fSubject: m.fSubject, fDay: m.fDay, fState: m.fState};
       manualDrafts.set(childID, Object.assign(MANUAL_EMPTY(), keep, {msg: '已保存。'})); manualLoad(); return; }
@@ -652,6 +654,7 @@ function manualClick(t) {
   const m = mstate();
   if (t.dataset.manualKind) { m.kind = t.dataset.manualKind; m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-more')) { m.more = true; return manualPaint(); }
+  if (t.hasAttribute('data-manual-photo-clear')) { Object.assign(m, {photo: null, photoKey: '', photoID: ''}); m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-record')) return manualRecord();
   if (t.hasAttribute('data-manual-transcribe')) return manualTranscribe();
   if (t.hasAttribute('data-manual-late')) { m.draft = m.late; m.late = ''; return manualPaint(); }
@@ -668,6 +671,7 @@ function manualInput(e) {
   if (e.target.dataset.manualField) m[e.target.dataset.manualField] = e.target.value;
   else if (e.target.dataset.manualFixfield && m.fix) m.fix[e.target.dataset.manualFixfield] = e.target.value;
   else if (e.target.dataset.manualFilter) { m[e.target.dataset.manualFilter] = e.target.value; const box = root.querySelector('[data-manual-list]'); if (box) box.outerHTML = manualListHTML(); }
+  else if (e.target.matches('[data-manual-photo]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { Object.assign(m, {photo: file, photoKey: uid(), photoID: ''}); m.key = ''; manualPaint(); } }
   else if (e.target.matches('[data-manual-audio]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { Object.assign(m, {audio: file, audioKey: uid(), audioID: '', audioRecorded: false, voice: '已选音频；点“转写”得到可改草稿。'}); manualPaint(); } }
 }
 function paint() {
@@ -760,14 +764,14 @@ function mount(options) {
   root.addEventListener('click', onClick);
   root.addEventListener('change', onChange);
   root.addEventListener('input', e => {
-    if (e.target.closest('[data-manual-root]')) { if (!e.target.matches('[data-manual-audio]')) manualInput(e); return; }
+    if (e.target.closest('[data-manual-root]')) { if (e.target.type !== 'file') manualInput(e); return; }
     if (busy) return;
     if (e.target.matches('[data-wrong-field],[data-wrong-keep]')) remember();
   });
 }
 
 function manualDirty() {
-  return [...manualDrafts.values()].some(m => m.busy || m.transcribing || m.fix || m.audio ||
+  return [...manualDrafts.values()].some(m => m.busy || m.transcribing || m.fix || m.audio || m.photo ||
     ['text', 'answer', 'correction', 'unknown', 'observation', 'draft'].some(k => String(m[k] || '').trim()));
 }
 window.addEventListener('beforeunload', e => { if (root?.isConnected && (manualDirty() || recorder)) { e.preventDefault(); e.returnValue = ''; } });
