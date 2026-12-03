@@ -638,10 +638,21 @@ class Store:
             if row is None or row['source'] != SOURCE or self.app.child_names(c).get(row['child'], row['child']) != child:
                 raise WrongReviewError('找不到这个孩子的这条错题，未保存', 404, 'wrong_unknown')
             if row['created'] != expected:
-                last = c.execute('SELECT previous FROM revisions WHERE record_id=? ORDER BY id DESC LIMIT 1', (ident,)).fetchone()
+                last = c.execute('SELECT previous,changed FROM revisions WHERE record_id=? ORDER BY id DESC LIMIT 1', (ident,)).fetchone()
                 prior = json.loads(last['previous']) if last else None
-                if prior and prior.get('created') == expected and merge_note(prior.get('note') or '', **edits) == row['note']:
-                    return dict(ok=True, record_id=ident, created=row['created'], note=row['note'], replayed=True)
+                current = dict(row)
+                # 只认自己的重放：最后一次修订正好从请求的版本产生当前版本，且除正文/版本外的每一列（孩子、日、科目、来源、
+                # 原件、关联、提交标识……）都与当时依据相同，按同一合并规则得到的正文也等于当前正文。别人改了任何其他列，
+                # 即使正文碰巧一样，也不是同一原依据：409 零写。
+                if (prior is not None and prior.get('created') == expected and last['changed'] == row['created']
+                        and set(prior) == set(current)
+                        and all(prior[k] == current[k] for k in current if k not in ('note', 'created'))):
+                    try:
+                        merged = merge_note(prior.get('note') or '', **edits)
+                    except WrongReviewError:
+                        merged = None
+                    if merged == row['note']:
+                        return dict(ok=True, record_id=ident, created=row['created'], note=row['note'], replayed=True)
                 raise WrongReviewError('这条记录已被改过，本次未保存；草稿仍保留，请重开核对后再改', 409, 'record_changed')
             note = merge_note(row['note'] or '', **edits)
             if len(note) > 4000:

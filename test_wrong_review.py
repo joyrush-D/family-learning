@@ -803,5 +803,45 @@ class ManualEntryTest(unittest.TestCase):
         self.assertIn('subjects', out['learning'])
 
 
+    def snapshot(self):
+        import sqlite3
+        with sqlite3.connect(app.DB) as c:
+            return '\n'.join(c.iterdump())
+
+    def test_stale_page_is_not_a_replay_when_another_session_changed_the_basis(self):
+        """Root 复现：旧页面带 v1 再发同一更正，而另一会话已合法改了日期和题面 → 409 零写；真正自重放仍 200。"""
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '5＋2', 'answer': '3'}]))
+        self.assertEqual(status, 200, out)
+        ident = out['saved'][0]['id']
+        v1 = next(r for r in self.manual() if r['id'] == ident)
+        status, other = self.request('/api/record', dict(
+            id=ident, child='示例甲', day='2026-12-02', category=v1['category'], subject=v1['subject'], title=v1['title'],
+            note=v1['note'].replace('题面：5＋2', '题面：5−2'), source=v1['source'], attachments=v1['attachments']))
+        self.assertEqual(status, 200, other)
+        v2 = next(r for r in self.manual() if r['id'] == ident)
+        self.assertEqual((v2['day'], v2['note'].split('\n')[0]), ('2026-12-02', '题面：5−2'))
+        before, revs = self.snapshot(), self.revisions(ident)
+        status, stale = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
+                                     expected_created=v1['created'], question='5−2'))
+        self.assertEqual((status, stale.get('code')), (409, 'record_changed'), stale)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.revisions(ident), revs)
+        # 对照：真正自己的更正与同一请求重放
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '5＋2', 'answer': '3'}]))
+        mine = out['saved'][0]['id']
+        w1 = next(r for r in self.manual() if r['id'] == mine)
+        body = dict(record_id=mine, child='示例甲', expected_created=w1['created'], question='5−2')
+        status, first = self.request('/api/wrong/correct', body)
+        self.assertEqual((status, first['replayed']), (200, False), first)
+        before = self.snapshot()
+        status, again = self.request('/api/wrong/correct', body)
+        self.assertEqual((status, again['replayed'], again['record_id'], again['created']), (200, True, mine, first['created']))
+        self.assertEqual((self.snapshot(), self.revisions(mine)), (before, 1))
+
+
 if __name__ == '__main__':
     unittest.main()
