@@ -46,5 +46,5 @@ for(const [tz] of ZONES)test(`original message modal and task source keep a date
  const known=[message('201','2026-11-10T17:00:00+08:00'),message('202','2026-11-10T20:30:00+08:00')];
  for(const m of known){const shown=openOriginal(h,m);assert.equal(shown,new Date(m.time).toLocaleString('zh-CN',OLD),'a known send time keeps its own local time');if(tz==='Asia/Shanghai')assert.equal(shown,m.id==='201'?'11/10 17:00':'11/10 20:30')}
  const source=h.c.taskSchoolMaterialHTML(view(later));
- assert.match(source,/data-task-source-only/);assert.ok(source.includes('虚构班级群 · 11/10</span>'),'the task source header shows the date only');assert.doesNotMatch(source,CLOCK);
+ assert.match(source,/class="task-record-heading"/);assert.ok(source.includes('虚构班级群 · 11/10</span>'),'the task source header shows the date only');assert.doesNotMatch(source,CLOCK);
 }));
