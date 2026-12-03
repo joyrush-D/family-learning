@@ -858,7 +858,7 @@ function groveDetailHTML(r){
   ...(r.wrong||[]).map(w=>`<li data-grove-wrong="${esc(w.id)}"><span class="grove-chip${w.state==='待订正'?' is-coral':' is-leaf'}">${esc(w.state||'待订正')}</span> <span>错题：${esc(w.title)}</span></li>`)].join('');
  const workAct=open?groveWorkAction(r):null;
  const workGap=groveWorkGap(r);
- const workGapNote=workGap?`<p class="grove-work-gap-note" data-work-gap-note>这件属于「${esc(workGap.label||'这一类')}」，按规矩要一张作业照片；已经记完成的话，照片补上才算核对过。</p>`:'';
+ const workGapNote=workGap?`<p class="grove-work-gap-note" data-work-gap-note>这件属于「${esc(workGap.label||'这一类')}」，可以加一张作业照片在这里核对；这是本应用的核对方式，不是老师的要求，没有照片不影响记完成。</p>`:'';
  const primary=reportPending?`<button class="primary" data-study-task-add="${esc(t.id)}">核对报来的功课</button>`:open?(workAct?`<button class="primary" data-task="${esc(t.id)}" data-feedback-new="${esc(t.id)}" data-work-action="${esc(workAct.kind)}">${esc(workAct.text)}</button>`:`<button class="primary" data-task="${esc(t.id)}" data-feedback-new="${esc(t.id)}">${homework?'拍照反馈 / 写反馈':'写反馈'}</button>`):`<button data-task="${esc(t.id)}">查看反馈</button>`;
  const more=(open?`<button data-task-decisions="${esc(t.id)}">不参加 / 不用做</button><button data-task-plan="${esc(t.id)}">${t.agenda?.scheduled_on?'改计划日期':'转成计划'}</button><button data-task-focus="${esc(t.id)}">修改标题 / 日期</button>`:'')
   +(open&&homework?`<button data-study-task-add="${esc(t.id)}">作业计时</button>`:'')+`<button data-school-record-task="${esc(t.id)}">留作学习记录</button>`
