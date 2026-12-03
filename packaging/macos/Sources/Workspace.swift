@@ -66,7 +66,7 @@ extension Color {
 enum ListMode: String, CaseIterable, Identifiable { case calendar = "日历", wrong = "错题本", learning = "学习进展"; var id: String { rawValue } }
 
 enum SheetKind: Identifiable {
-    case feedback(DayItem), oral, wrong(DayItem, SavedRecord), correction(SavedRecord), recognize(SavedRecord), addWrong, taskWrong(DayItem), source(DayItem, Publication, String)
+    case feedback(DayItem), oral, wrong(DayItem, SavedRecord), correction(SavedRecord), recognize(SavedRecord), addWrong, addProgress, taskWrong(DayItem), source(DayItem, Publication, String)
     var id: String {
         switch self {
         case .feedback(let i): return "feedback-" + i.id
@@ -75,6 +75,7 @@ enum SheetKind: Identifiable {
         case .correction(let r): return "correction-\(r.id)"
         case .recognize(let r): return "recognize-\(r.id)"
         case .addWrong: return "wrong-add"
+        case .addProgress: return "progress-add"
         case .taskWrong(let i): return "wrong-task-" + i.id
         case .source(let i, let p, _): return "source-\(i.id)-" + p.ref
         }
@@ -2037,6 +2038,8 @@ struct LearningList: View {
     }
     var body: some View {
         List(selection: Binding(get: { store.record }, set: { store.record = $0 })) {
+            Button { store.sheet = .addProgress; store.sheetDirty = false } label: { Label("记一笔进展（可口述/附照片）", systemImage: "plus") }
+                .buttonStyle(GroveButtonStyle()).listRowSeparator(.hidden).probe("learning-add")
             Picker("筛选", selection: $filter) {
                 Text("全部").tag("all"); Text("待订正").tag("todo"); Text("待核").tag("pending"); Text("不算错").tag("notwrong"); Text("已订正/复测").tag("done"); Text("进展").tag("progress")
             }.pickerStyle(.segmented).labelsHidden().listRowSeparator(.hidden).probe("learning-filter", text: filter)
@@ -2083,7 +2086,9 @@ struct LearningCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(entry.title).font(Palette.round(15, .bold)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+                // 只是显示：不再待核时不显示旧标题里的【待核】，原记录标题不改。
+                Text(entry.state == "待核" ? entry.title : String(entry.title.hasPrefix("【待核】") ? entry.title.dropFirst(4) : Substring(entry.title)))
+                    .font(Palette.round(15, .bold)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 Badge(text: entry.state ?? "待订正", tone: entry.state == "待订正" ? Palette.coral : entry.state == "待核" ? Palette.paper2 : Palette.leaf100,
                       ink: entry.state == "待订正" ? Palette.coralInk : entry.state == "待核" ? Palette.ink2 : Palette.leafInk)
@@ -4601,6 +4606,8 @@ struct SheetHost: View {
         case .correction(let record): CorrectionSheet(store: store, record: record)
         case .recognize(let record): RecognitionSheet(store: store, record: record)
         case .addWrong: WrongAddSheet(store: store)
+        // 学习进展主入口：同一短录入，默认记进展（不算错题）
+        case .addProgress: WrongAddSheet(store: store, kind: "progress")
         case .taskWrong(let item): WrongAddSheet(store: store, item: item)
         case .source(let item, let p, let child): SourceSheet(store: store, item: item, publication: p, child: child)
         }
