@@ -967,6 +967,7 @@ def view_row(app, c, row):
                                   conflict=q['conflict'] or (saved.get('review', '') if saved else ''), page_id=q['page_id'], upload_id=page['upload_id'] if page else '',
                                   box=q['box'], located=bool(q['box']), signed='AI判断',
                                   record_id=saved['record_id'] if saved else None,
+                                  current=_current(app, saved['record_id'] if saved else None),
                                   chosen=bool(saved and saved.get('chosen'))))
         counts = {k: sum(q['state'] == k for q in questions) for k in STATE_WORDS}
         segments = paper.get('segments') or []
@@ -1000,6 +1001,24 @@ def view_row(app, c, row):
                               failed=[dict(id=s['id'], kind=s['kind'], error=s['error']) for s in steps if s['state'] in ('failed', 'unknown', 'blocked')],
                               calls=u['calls']['used'], attempts=_spent(u)),
                 can_continue=any(_resumable(u, s) for s in steps))
+
+
+def _current(app, record_id):
+    """题卡读回同一条原错题的当前正文（不复制到批次）：家长更正过（有修订）就署名家长更正为当前，AI原识别只作历史。"""
+    if record_id is None:
+        return None
+    with app.connect() as c:
+        row = c.execute('SELECT note,created FROM records WHERE id=?', (record_id,)).fetchone()
+        if row is None:
+            return None
+        edited = c.execute('SELECT 1 FROM revisions WHERE record_id=? LIMIT 1', (record_id,)).fetchone() is not None
+    note = row[0] or ''
+
+    def line(prefix):
+        hits = [x[len(prefix):] for x in note.split('\n') if x.startswith(prefix)]
+        return hits[0] if len(hits) == 1 else None
+    return dict(record_created=row[1], question=line('题面：'), student_answer=line('学生原答：'),
+                corrected=edited, signed='家长更正' if edited else 'AI判断')
 
 
 def view(app, query):

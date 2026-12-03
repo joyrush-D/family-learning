@@ -77,7 +77,9 @@ UNKNOWN_PREFIX = family_taxonomy.PENDING_PREFIX
 
 
 SEGMENTS = ('题面：', '学生原答：', '可见订正/正确答案：', '家长备注：', '知识点（家长核对）：', '错误类型（家长核对）：',
-            UNKNOWN_PREFIX, '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '家长人工记录')
+            UNKNOWN_PREFIX, '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '家长人工记录',
+            # 照片批次原错题的已标注行（family_photo_batch._save_questions 写入）
+            '参考答案：', '判断依据：', '订正建议：', '不确定：', '原图：', '判断来源：')
 
 
 def merge_note(note, question=None, answer=None, whole_note=None):
