@@ -5272,7 +5272,7 @@ struct WrongAddSheet: View {
                    context: item.map { "\(store.childName) · \($0.subject) · \($0.title)（不用先写反馈，不会新建作业）" } ?? "\(store.childName) · 没有原作业也能先存（不会新建作业或反馈）",
                    dirty: !(subject + label + text + answer + correction + unknown + observation + draft).isEmpty || !photos.isEmpty || audio != nil,
                    canSave: !transcribing && (progress ? filled(observation)
-                       : (item == nil || !recordDay.isEmpty) && [label, text, answer, correction, unknown].contains(where: filled)),
+                       : (item == nil || !recordDay.isEmpty) && ([label, text, answer, correction, unknown].contains(where: filled) || (item == nil && !photos.isEmpty && region != nil))),
                    saveTitle: progress ? "保存进展" : "保存错题", onSave: submit) {
             Section {
                 if item == nil {
@@ -5465,7 +5465,7 @@ struct WrongAddSheet: View {
                                  "natural_width": Int(pixels.width), "natural_height": Int(pixels.height)]
             }
             if !audioID.isEmpty { row["audio"] = audioID }
-            var body: [String: Any] = ["child": store.childName, "day": day, "subject": cleanSubject, "request_key": save.key, "items": [row]]
+            var body: [String: Any] = ["child": store.childName, "day": day, "subject": cleanSubject, "request_key": save.key, "items": [row], "manual": true]
             if let item = item {
                 // 只带 task_id、不带任何 feedback_* 键：服务端在保存事务里核同孩原作业，不造反馈、不标完成。
                 body["subject"] = [WorkspaceStore.general, WorkspaceStore.unknown].contains(item.subject) ? "" : item.subject

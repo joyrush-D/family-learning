@@ -536,7 +536,7 @@ function manualListHTML() {
 ${rows.map(e => `<article class="task wrong-manual-card" data-manual-entry="${e.record_id}"><span class="chip">${esc(e.subject)} · ${esc(e.day)}</span>${e.kind === 'progress' ? '<span class="chip">进展</span>' : `<span class="chip ${e.state === '待订正' ? 'amber' : ''}">${esc(e.state)}</span>`}${cardBody(e)}${e.kind === 'wrong' ? fixHTML(e) : ''}</article>`).join('') || '<p class="small muted">没有符合筛选的记录。</p>'}</section>`;
 }
 // 卡片主内容只给家长看的内容：题面/原答/订正/备注与待核原因；来源与系统说明（家长人工记录、判断来源、原图位置等）不放在主内容。
-const SYSTEM_LINES = ['家长人工记录', '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '判断来源：', '原图：', '待核（未判定', '识别已更正（家长）'];
+const SYSTEM_LINES = ['家长人工选图记录', '家长人工记录', '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '判断来源：', '原图：', '待核（未判定', '识别已更正（家长）'];
 function cardBody(e) {
   const lines = String(e.full_note || e.note || '').split('\n').filter(l => l.trim() && !SYSTEM_LINES.some(x => l.startsWith(x)));
   if (e.kind === 'progress') return `<p>${esc(lines.join('\n') || e.title)}</p>`;
@@ -637,11 +637,12 @@ async function manualRecord() {
 }
 async function manualSave() {
   const m = mstate(), wrong = m.kind === 'wrong', filled = v => String(v || '').trim();
-  if (wrong ? ![m.text, m.answer, m.correction, m.unknown].some(filled) : !filled(m.observation)) { m.msg = wrong ? '请至少写题面、孩子原答、订正或看不清的原因之一。' : '请写下看到的进展或观察。'; return manualPaint(); }
+  // 附了照片并已框出一道题：零文字也可先存为待核；整张图不框又没文字时提示框题或说/写一句。
+  if (wrong ? ![m.text, m.answer, m.correction, m.unknown].some(filled) && !(m.photo && m.region) : !filled(m.observation)) { m.msg = wrong ? (m.photo ? '请在照片上框出这一道题，或说/写一句再保存。' : '请至少写题面、孩子原答、订正或看不清的原因之一。') : '请写下看到的进展或观察。'; return manualPaint(); }
   m.busy = true; m.msg = ''; if (!m.key) m.key = uid(); manualPaint();
   try {
     const audio = m.audio ? await manualUpload(m) : '', photo = m.photo ? await manualUpload(m, 'photo') : '', day = m.day || m.today;
-    const body = wrong ? {child: state.child, day, subject: filled(m.subject), request_key: m.key,
+    const body = wrong ? {child: state.child, day, subject: filled(m.subject), request_key: m.key, manual: true,
       items: [Object.assign({text: m.text, answer: m.answer, correction: m.correction}, filled(m.unknown) ? {unknown_reason: m.unknown} : {}, audio ? {audio} : {}, photo ? {attachment: photo} : {}, photo && m.region ? {region: m.region} : {})]}
       : {child: state.child, day, category: '学习进展', subject: filled(m.subject), title: filled(m.observation).slice(0, 30), note: filled(m.observation), attachments: [photo, audio].filter(Boolean), request_key: m.key};
     const got = await manualJSON(wrong ? '/api/wrong/save' : '/api/record', body);
