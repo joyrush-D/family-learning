@@ -5066,6 +5066,8 @@ struct RecognitionSheet: View {
     var cut: Bool { record.note_truncated && (record.full_note ?? "").isEmpty }
     var origQ: String? { Self.line(fullNote, "题面：") }
     var origA: String? { Self.line(fullNote, "学生原答：") }
+    /// 正文里完全没有题面/原答行（如零文字框题）：给两栏，保存时把家长填写的行放在完整原文前面整段提交；有重复等不可拆情况仍整段编辑。
+    var compose: Bool { !fullNote.components(separatedBy: "\n").contains { $0.hasPrefix("题面：") || $0.hasPrefix("学生原答：") } }
     var changed: Bool { wholeMode ? whole != fullNote : (question != (origQ ?? "") || answer != (origA ?? "")) }
 
     var body: some View {
@@ -5096,7 +5098,7 @@ struct RecognitionSheet: View {
             guard !loaded else { return }
             loaded = true
             question = origQ ?? ""; answer = origA ?? ""; whole = fullNote
-            wholeMode = origQ == nil && origA == nil
+            wholeMode = origQ == nil && origA == nil && !compose
         }
         .task { for id in record.attachments where image == nil { image = await store.photoImage(id) } }
     }
@@ -5111,7 +5113,11 @@ struct RecognitionSheet: View {
         save.busy = true; save.message = ""; save.conflict = false; save.login = false
         var body: [String: Any] = ["record_id": record.id, "child": store.childName, "expected_created": record.created]
         if wholeMode { body["whole_note"] = whole }
-        else {
+        else if compose {
+            let added = [question.trimmingCharacters(in: .whitespacesAndNewlines), answer.trimmingCharacters(in: .whitespacesAndNewlines)]
+            let lines = [added[0].isEmpty ? nil : "题面：" + added[0], added[1].isEmpty ? nil : "学生原答：" + added[1]].compactMap { $0 }
+            body["whole_note"] = (lines + [fullNote]).joined(separator: "\n")
+        } else {
             if question != (origQ ?? "") { body["question"] = question }
             if answer != (origA ?? "") { body["answer"] = answer }
         }
