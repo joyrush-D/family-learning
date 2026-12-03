@@ -2907,7 +2907,8 @@ def publications(agenda):
 
 def _record_row(r):
     note = str(r.get('note') or '')
-    return dict(id=r['id'], day=r.get('day', ''), created=r.get('created', ''), title=r.get('title', ''), subject=r.get('subject', ''),
+    region = {'wrong_region': r['wrong_region']} if r.get('wrong_region') else {}
+    return dict(**region,id=r['id'], day=r.get('day', ''), created=r.get('created', ''), title=r.get('title', ''), subject=r.get('subject', ''),
                 note=note[:600], note_truncated=len(note) > 600, full_note=note if len(note) > 600 else '', attachments=list(r.get('attachments') or []),
                 followup_kind=r.get('followup_kind', ''), related_record_id=r.get('related_record_id'),
                 assistance=str(r.get('assistance') or ''), practice_relation=str(r.get('practice_relation') or ''),

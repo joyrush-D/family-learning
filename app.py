@@ -691,6 +691,8 @@ def day_view(child_id,day):
         children=profiles(c);ts=tasks(c)
         records=[dict(r) for r in c.execute('SELECT * FROM records ORDER BY day DESC,id DESC')]
         attach_retry_views(c,records,children)
+        # 与 /api/state 同一只读范围守卫：同孩子/原件字节/原依据仍成立才是 current，否则只作历史。
+        family_wrong_review.read_regions(SimpleNamespace(**globals()),c,records,child_names(c))
         child=next((p for p in children if p['id']==child_id),None) if child_id else (children[0] if children else None)
         learning=learning_view(c,child,ts) if child else None
     for r in records: r['attachments']=json.loads(r['attachments'])
