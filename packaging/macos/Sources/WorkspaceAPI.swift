@@ -137,10 +137,10 @@ struct LearningTopic: Decodable, Hashable {
 struct LearningEntry: Decodable, Hashable, Identifiable {
     let kind: String; let record_id: Int; let subject: String; let day: String; let title: String; let note: String
     let source: String?; let state: String?; let task_id: String?; let task_title: String?
-    let topics: [LearningTopic]?; let lines: [[String]]?; let next: String?
+    let topics: [LearningTopic]?; let lines: [[String]]?; let next: String?; let created: String?
     var id: String { kind + "-\(record_id)" }
 }
-struct LearningSubject: Decodable, Hashable { let subject: String; let course: [LearningEntry]; let evidence: [LearningEntry] }
+struct LearningSubject: Decodable, Hashable { let subject: String; let course: [LearningEntry]; let evidence: [LearningEntry]; let progress: [LearningEntry]? }
 struct LearningPack: Decodable, Hashable { let installed: Bool; let message: String }
 struct Learning: Decodable, Hashable { let subjects: [LearningSubject]; let pack: LearningPack }
 
@@ -248,7 +248,7 @@ final class WorkspaceClient: NSObject, URLSessionTaskDelegate {
         self.origin = origin
         super.init()
         let configuration: URLSessionConfiguration = ephemeral ? .ephemeral : .default
-        configuration.timeoutIntervalForRequest = 25
+        configuration.timeoutIntervalForRequest = 25  // 口述转写单独用请求级150秒（transcribe），这里不整体放宽
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
@@ -365,6 +365,17 @@ final class WorkspaceClient: NSObject, URLSessionTaskDelegate {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        return await send(request)
+    }
+
+    /// 口述转写：只对已上传的音频原件。服务端ASR最长90秒、WebM转换另可45秒（网页等145秒），只有这一个请求放宽到150秒，
+    /// 其他请求仍是会话的25秒。转写没有幂等回执：失败不自动重试，由家长明确再点。
+    func transcribe(_ attachment: String) async -> PostOutcome {
+        var request = URLRequest(url: url("/api/transcribe"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 150
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["attachment": attachment])
         return await send(request)
     }
 
