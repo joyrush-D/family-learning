@@ -1867,6 +1867,17 @@ extension AppDelegate {
         // 读回表格选中行、表格 target/action、store 最终选中的记录（只读）与详情探针。用法：{"select_row":"wrong-row-1"}
         // 仅测试：标准编辑动作。对本测试窗口当前第一响应者（NSTextView/字段编辑器）发出真实 NSResponder selectAll:（与“编辑→全选”同一动作）；
         // 不改文字、不写绑定、不发全局按键、不激活、不打开菜单。读回前后文字与选区，只有文字未变且完整选中才 ok。用法：{"edit":"selectAll"}
+        // 仅测试：显式显露。调用现有 reveal（真实 NSScrollView/表格逐行显露），渲染准备后按同一 ID 重新取，读回是否存在、可见与位置；
+        // 不改选择/记录/绑定，不开关详情，不按别的文字匹配；不存在或不可见如实 false。用法：{"reveal":"wrong-row-4"}
+        if let id = step["reveal"] as? String {
+            guard smoke, TestTargets.enabled else { return ["ok": false, "error": "reveal only runs in the native smoke test", "id": id] }
+            let scrolled = await reveal(id)
+            prepareTestRender()
+            guard let (view, _) = TestTargets.live(id) else { return ["ok": false, "error": "control not found", "id": id, "scrolled": scrolled] }
+            let visible = onScreen(view), frame = view.window.map { $0.convertToScreen(view.convert(view.bounds, to: nil)) } ?? .zero
+            return ["ok": visible, "id": id, "visible": visible, "scrolled": scrolled, "frame": NSStringFromRect(frame),
+                    "method": "existing reveal helper (real NSScrollView / table row scrolling)"]
+        }
         if let action = step["edit"] as? String {
             guard smoke, TestTargets.enabled else { return ["ok": false, "error": "edit only runs in the native smoke test"] }
             guard action == "selectAll" else { return ["ok": false, "error": "unsupported edit action", "edit": action] }
