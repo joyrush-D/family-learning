@@ -590,7 +590,7 @@ test('a school review the model read as ready shows only the program gap on the 
    school_task:{...receipt,origin_basis:{},policy:10,reason:why+cover,state:'review'}}};
  const saved=clean(math),agenda={category:'homework',published_on:'2026-10-22',complete_on:'2026-10-22',due_on:'2026-10-23'};
  vm.runInContext(core.slice(core.indexOf('function requirementHTML('),core.indexOf('function taskFocus(')),h.ctx);vm.runInContext(core.slice(core.indexOf('function agentItemHTML'),core.indexOf('function agentChildHTML')),h.ctx);
- Object.assign(h.ctx,{esc:escape,schoolOriginalButtons:xs=>xs.map(x=>`<button data-school-original-ref="${escape(x)}">原通知与原件</button>`).join('')});h.ctx.data.agent={items:[math]};
+ Object.assign(h.ctx,{esc:escape,schoolPendingOriginalsHTML:()=>'',schoolOriginalButtons:xs=>xs.map(x=>`<button data-school-original-ref="${escape(x)}">原通知与原件</button>`).join('')});h.ctx.data.agent={items:[math]};
  const split=html=>{const at=html.indexOf('<details class="task-reference task-more">');assert.ok(at>0,'the existing details remain');return [html.slice(0,at),html.slice(at)]};
  const gapText=main=>{const m=main.match(/data-school-review-gap>([^<]*)</g)||[];assert.equal(m.length,1,'exactly one gap on the card');return m[0].replace(/^data-school-review-gap>|<$/g,'')};
  const card=html=>{const [main,more]=split(html);return {main,more,gap:gapText(main)}};
