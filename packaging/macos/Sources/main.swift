@@ -1729,6 +1729,36 @@ extension AppDelegate {
         await sleep(0.6)
     }
 
+    /// 只读：本测试窗口无障碍树中与探针相交的元素（Cocoa 与 AX 两种屏幕坐标都比对），以及全部弹出/菜单按钮类元素（最多30个），
+    /// 给出类名、角色、子角色、标题、描述、值、标识、帧与可用动作。仅测试诊断，不执行任何动作。
+    func axNear(_ frame: NSRect) -> (matches: [(NSObject, [String: Any])], menuLike: [[String: Any]], visited: Int) {
+        var matches: [(NSObject, [String: Any])] = [], menuLike: [[String: Any]] = [], visited = 0
+        let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+        let flipped = NSRect(x: frame.minX, y: screenHeight - frame.maxY, width: frame.width, height: frame.height)
+        func describe(_ o: NSObject, _ f: NSRect) -> [String: Any] {
+            ["class": String(describing: type(of: o)), "role": String(describing: o.accessibilityAttributeValue(.role) ?? ""),
+             "subrole": String(describing: o.accessibilityAttributeValue(.subrole) ?? ""), "title": String(describing: o.accessibilityAttributeValue(.title) ?? ""),
+             "description": String(describing: o.accessibilityAttributeValue(.description) ?? ""), "value": String(describing: o.accessibilityAttributeValue(.value) ?? ""),
+             "identifier": String(describing: o.accessibilityAttributeValue(.identifier) ?? ""), "frame": NSStringFromRect(f),
+             "actions": o.accessibilityActionNames().map(\.rawValue)]
+        }
+        func walk(_ o: NSObject, _ depth: Int) {
+            guard depth < 60, visited < 6000 else { return }
+            visited += 1
+            let pos = (o.accessibilityAttributeValue(.position) as? NSValue)?.pointValue
+            let size = (o.accessibilityAttributeValue(.size) as? NSValue)?.sizeValue
+            if let pos, let size, size.width > 0, size.height > 0 {
+                let f = NSRect(origin: pos, size: size)
+                let role = String(describing: o.accessibilityAttributeValue(.role) ?? "")
+                if f.intersects(frame) || f.intersects(flipped) { matches.append((o, describe(o, f))) }
+                if ["AXPopUpButton", "AXMenuButton", "AXComboBox"].contains(role), menuLike.count < 30 { menuLike.append(describe(o, f)) }
+            }
+            for child in (o.accessibilityAttributeValue(.children) as? [NSObject]) ?? [] { walk(child, depth + 1) }
+        }
+        for w in testWindows() { walk(w, 0) }
+        return (matches, menuLike, visited)
+    }
+
     func nativeStep(_ step: [String: Any]) async -> [String: Any] {
         let limit = step["timeout"] as? Double ?? 10
         // 仅 --smoke-test 隔离 Support 与受信虚构 origin 上的网页面板：把测试声明交给现有 runStep，不新增接口或正式入口。
@@ -1802,8 +1832,28 @@ extension AppDelegate {
             let holder = inside.first { c in ((c as? NSPopUpButton)?.menu ?? c.menu)?.items.contains { $0.title == title } == true }
             guard let control = holder, let menu = (control as? NSPopUpButton)?.menu ?? control.menu,
                   let index = menu.items.firstIndex(where: { $0.title == title }) else {
+                // 没有 AppKit 菜单控件：读本窗口的无障碍树（只读）。只在元素支持 AXIncrement/AXDecrement 时逐步调整到目标值；
+                // 不执行 AXPress/AXShowMenu（会弹出真实菜单），不写绑定。
+                let ax = axNear(node.frame)
+                var axResult: [String: Any] = [:]
+                if let (element, info) = ax.matches.first(where: { m in
+                    let actions = m.1["actions"] as? [String] ?? []
+                    return ["AXPopUpButton", "AXMenuButton", "AXComboBox"].contains(m.1["role"] as? String ?? "") && (actions.contains("AXIncrement") || actions.contains("AXDecrement"))
+                }) {
+                    let value = { String(describing: element.accessibilityAttributeValue(.value) ?? "") }
+                    var steps: [String] = [value()]
+                    for action in [NSAccessibility.Action.increment, .decrement] where (info["actions"] as? [String] ?? []).contains(action.rawValue) {
+                        for _ in 0..<12 where value() != title { element.accessibilityPerformAction(action); await sleep(0.2); steps.append(value()) }
+                        if value() == title { break }
+                    }
+                    axResult = ["ax_selected": value() == title, "ax_steps": steps, "ax_element": info]
+                    if value() == title {
+                        return ["ok": true, "id": id, "item": title, "via": "accessibility increment/decrement", "ax_value": value(), "ax": axResult, "hit_chain": chain]
+                    }
+                }
                 return ["ok": false, "error": "no menu item with this title under this probe", "id": id, "item": title, "hit_chain": chain,
-                        "controls": described, "popups_in_windows": controls.filter { $0 is NSPopUpButton }.count, "controls_in_windows": controls.count]
+                        "controls": described, "popups_in_windows": controls.filter { $0 is NSPopUpButton }.count, "controls_in_windows": controls.count,
+                        "ax_matches": ax.matches.map(\.1), "ax_menu_like": ax.menuLike, "ax_visited": ax.visited, "ax_attempt": axResult]
             }
             menu.performActionForItem(at: index)
             await sleep(0.5)
