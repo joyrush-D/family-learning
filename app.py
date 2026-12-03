@@ -944,7 +944,8 @@ def learning_view(c,child,ts):
              '还没有知识点诊断；可从原作业的错题卡开始。' if subject_of(r)=='数学' and task else '知识点尚未评估。')
         if state=='待订正': nxt='先订正。'+nxt
         pending=family_taxonomy.pending_reason(r['note'])
-        if pending and not later: state,nxt='待核','待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。'
+        if pending and not later:
+            state,nxt=('不算错','家长核定：'+pending+'。不计答错、知识点或掌握。') if family_taxonomy.basis_state(r['note'])=='not_wrong' else ('待核','待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。')
         note=str(r['note'] or '')
         entries.append(dict(kind='wrong',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:600],created=r['created'] or '',
                             attachments=json.loads(r['attachments'] or '[]'),full_note=note if len(note)>600 else '',

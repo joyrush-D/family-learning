@@ -35,11 +35,39 @@ WRONG_SOURCE = '错题照片核对'
 PENDING_PREFIX = '待核（未判定，不计答错或掌握）：'
 
 
+# 识别更正（家长改题面/原答）后的历史标注：旧识别、旧知识点与AI判断只作历史，不算当前。
+CORRECTED_PREFIX = '识别已更正（家长）：'
+# 家长对待核题的明确核定结果（署名家长，写在同一原记录正文，历史留 revisions）。
+VERDICT_PREFIX = '家长核定：'
+STILL_WRONG = '按当前题面与原答仍是错题'
+NOT_WRONG = '识别误差，不算错题'
+
+
+def basis_state(note):
+    """共用当前依据：'pending' 待核 / 'not_wrong' 家长核定不算错 / 'wrong' 当前仍算错题。列表、计数、知识点、补救同口径。"""
+    lines = str(note or '').split('\n')
+    if any(line.startswith(PENDING_PREFIX) for line in lines):
+        return 'pending'
+    if any(line.startswith(VERDICT_PREFIX) and NOT_WRONG in line for line in lines):
+        return 'not_wrong'
+    return 'wrong'
+
+
 def pending_reason(note):
-    for line in str(note or '').split('\n'):
+    """不计当前答错/知识点/补救/掌握的原因（待核或家长核定不算错）；空字符串表示当前仍算错题。"""
+    lines = str(note or '').split('\n')
+    for line in lines:
         if line.startswith(PENDING_PREFIX):
             return line[len(PENDING_PREFIX):].strip() or '原因未写明'
+    for line in lines:
+        if line.startswith(VERDICT_PREFIX) and NOT_WRONG in line:
+            return line[len(VERDICT_PREFIX):].strip()
     return ''
+
+
+def topics_stale(note):
+    """识别更正过：旧题面下的知识点提示与AI结论只作历史，核定仍错也不复用。"""
+    return any(line.startswith(CORRECTED_PREFIX) for line in str(note or '').split('\n'))
 RETRY_SOURCE = '知识点诊断·新题再试'
 DIAG_LIMIT = 8  # createSession的limit；confirm用上游DEFAULT_CONFIRM=3（连续答对3题）
 ANSWER_MAX = 500  # 原答字数上限：超长整笔400拒收，不截断后再保存、比对或交判定
