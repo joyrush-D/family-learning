@@ -548,7 +548,8 @@ function cardBody(e) {
 }
 function fixHTML(e) {
   const m = mstate(), fx = m.fix && m.fix.id === e.record_id ? m.fix : null;
-  if (!fx) return `<div class="toolbar"><button type="button" data-manual-fix="${e.record_id}">改识别（题面/原答）</button></div>`;
+  const verdict = e.state === '待核' ? `<button type="button" data-manual-verdict="wrong" data-record="${e.record_id}">核对：仍是错题</button><button type="button" data-manual-verdict="not_wrong" data-record="${e.record_id}">识别误差，不算错</button>` : '';
+  if (!fx) return `<div class="toolbar">${verdict}<button type="button" data-manual-fix="${e.record_id}">改识别（题面/原答）</button></div>${m.verdictMsg && m.verdictMsg.id === e.record_id ? `<p class="error" role="alert">${esc(m.verdictMsg.text)}</p>` : ''}`;
   const originals = (e.attachments || []).map(id => `<img class="wrong-manual-original" src="${ctx.endpoint('/upload/')}${encodeURIComponent(id)}" alt="原图" onerror="this.remove()">`).join('');
   return `<div class="wrong-manual-fix" data-manual-fix-form>${originals || '<p class="small muted">这条没有原图。</p>'}<p class="small muted">修正识别错处，不是孩子订正；原图、旧文字和修改历史都保留，旧知识点判断改为历史。</p>${fx.whole !== null ? `<label>整段编辑（原文无法无损拆分）<textarea data-manual-fixfield="whole" rows="5">${esc(fx.whole)}</textarea></label>` : `<label>题面<input data-manual-fixfield="question" value="${esc(fx.question ?? '')}"></label><label>孩子原答<input data-manual-fixfield="answer" value="${esc(fx.answer ?? '')}"></label>`}<p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel>取消</button><button type="button" class="primary" data-manual-fix-save ${fx.busy ? 'disabled' : ''}>保存更正</button></div></div>`;
 }
@@ -650,8 +651,18 @@ async function manualFixSave() {
   else fx.msg = got.lost ? '没有收到结果，不确定是否已保存；改动保留，可再点“保存更正”（同一版本只会改一次）。' : (got.out.error || ('没有保存（' + got.status + '）')) + '；改动保留。';
   manualPaint();
 }
+// 家长对待核题的明确核定（同一原记录、同版本CAS）：仍是错题 → 待订正；识别误差 → 不算错。不是孩子订正。
+async function manualVerdict(t) {
+  const m = mstate(), id = Number(t.dataset.record), entry = m.list.flatMap(x => x.evidence).find(e => e.record_id === id);
+  t.disabled = true;
+  const got = await manualJSON('/api/wrong/correct', {record_id: id, child: state.child, expected_created: entry.created, verdict: t.dataset.manualVerdict});
+  m.verdictMsg = got.ok ? null : {id, text: got.lost ? '没有收到结果，不确定是否已保存；可再点一次（同一版本只会记一次）。' : (got.out.error || ('没有保存（' + got.status + '）'))};
+  if (got.ok) return manualLoad();
+  manualPaint();
+}
 function manualClick(t) {
   const m = mstate();
+  if (t.dataset.manualVerdict) return manualVerdict(t);
   if (t.dataset.manualKind) { m.kind = t.dataset.manualKind; m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-more')) { m.more = true; return manualPaint(); }
   if (t.hasAttribute('data-manual-photo-clear')) { Object.assign(m, {photo: null, photoKey: '', photoID: ''}); m.key = ''; return manualPaint(); }
