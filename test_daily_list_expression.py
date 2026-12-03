@@ -868,3 +868,105 @@ class SharedLinesDedupTests(unittest.TestCase):
                              ('完成后请家长在卡片下方签名。\n卡片下方需老师签名。', 2), ('完成后请家长在卡片下方签名。\n卡片背面需家长签名。', 2),
                              ('读课文，明天带来。\n做完放进英语夹里，明天带来。\n明早带来。', 3), ('抄写一遍。\n抄写两遍。', 2)):
             self.assertEqual(len(family_agenda.action_lines('英语：A', action)), kept, action)
+
+
+# A pending school notice's saved body reads through the same action_lines as an adopted task: every saved line, never the
+# first twelve. Wholly fictional (Root's minimal developer case rebuilt): a 14-line 语文 notice kept for review only because
+# its paper size is still unknown; its tail requirements (签字, who it is handed to) are ordinary known requirements.
+LONG_DAY, LONG_NEXT = '2026-12-03', '2026-12-04'
+LONG_TITLE = '语文：完成《植物观察日记》'
+LONG_SAVED = ['今晚完成《植物观察日记》。', '选择家中的一盆植物。', '第一行写植物名称。', '记录今天的观察日期。', '写出叶子的颜色。',
+              '写出叶子的形状。', '比较两片叶子的大小。', '用直尺测量一片叶子的长度。', '测量结果要写单位。', '画出观察到的叶片。',
+              '在图旁标出叶脉。', '正文不少于150字。', '请家长检查记录本后签字。', '明天早上由孩子交给语文课代表。']
+LONG_BODY = '\n'.join(LONG_SAVED)
+LONG_FACTS = [dict(role='published', label='发布', value='2026-12-03 16:08', known=True),
+              dict(role='complete', label='完成', value=LONG_DAY, known=True, today=True),
+              dict(role='due', kind='handback', label='交回', value=LONG_NEXT, known=True, state='next_morning')]
+
+
+class PendingSchoolEverySavedLineTests(unittest.TestCase):
+    """No line count cuts a pending notice's saved requirements; the card's own reading (title, repeats) is unchanged."""
+
+    def _item(self, body, title=LONG_TITLE, child=CHILD, ident='AGENT-long-1', **agenda):
+        a = dict(due_on=LONG_NEXT, due_kind='handback', complete_on=LONG_DAY, category='homework', published_on=LONG_DAY,
+                 published_at=LONG_DAY + 'T16:08:00+08:00')
+        a.update(agenda)
+        return {'id': ident, 'kind': 'school', 'task_id': '', 'title': title, 'child_ids': [child['id']], 'agenda': a,
+                'closed': False, 'status': '待核对', 'body': body}
+
+    def _rows(self, items, child=CHILD, tasks=()):
+        view = family_agenda.day_view(items, list(tasks), [], child, LONG_DAY, LONG_DAY, 'wrong')
+        return [r for g in view['groups'] for r in g['items']]
+
+    def test_the_fourteen_line_pending_notice_keeps_its_signature_and_receiver(self):
+        item = self._item(LONG_BODY)
+        before = copy.deepcopy(item)
+        row, = self._rows([item])
+        # The title and the completion day already read the opening line (今晚完成《植物观察日记》); every other saved line stays.
+        self.assertEqual(row['lines'], LONG_SAVED[1:])
+        self.assertEqual(row['lines'][-2:], ['请家长检查记录本后签字。', '明天早上由孩子交给语文课代表。'])
+        self.assertEqual((row['title'], row['id'], row['pending_review'], row['category']), (LONG_TITLE, 'AGENT-long-1', True, 'homework'))
+        self.assertEqual(row['facts'], LONG_FACTS)
+        self.assertEqual(item, before, 'display only: the saved body, agenda and review state are never rewritten')
+
+    def test_twelve_thirteen_and_fourteen_saved_lines_each_read_whole(self):
+        for count in (12, 13, 14):
+            with self.subTest(count=count):
+                row, = self._rows([self._item('\n'.join(LONG_SAVED[:count]))])
+                self.assertEqual(row['lines'], LONG_SAVED[1:count])
+                self.assertEqual(row['lines'][-1], LONG_SAVED[count - 1], 'the last saved line is the last shown')
+
+    def test_blank_and_padded_lines_neither_count_nor_cut(self):
+        padded = '\n\n'.join('  ' + line + ' ' for line in LONG_SAVED) + '\n \n\t\n'
+        row, = self._rows([self._item(padded)])
+        self.assertEqual(row['lines'], LONG_SAVED[1:])
+
+    def test_one_long_line_and_other_subjects_keep_counts_negations_conditions_and_receivers(self):
+        long_line = ('完成《口算天天练》第12页；竖式计算第1至8题要写验算；第9题不用做；应用题第10至14题写出算式和单位；'
+                     '错题用红笔订正两遍；如果周四下雨，改为周五早上交；做完请家长在页脚签名；明天早上交给数学组长。')
+        english = ['今晚完成《课时练习》第5课。', '听录音选图。', '读句子判断对错。', '连词成句。', '看图写单词。', '补全对话。',
+                   '朗读课文两遍。', '背诵第一段。', '抄写单词表的四个新单词。', '每个新单词抄写三遍。', '完成阅读理解。',
+                   '写三句话介绍自己的家。', '最后一页的拓展题不用做。', '做完请家长在封面签名。', '周五前把两张练习纸交给英语组长。']
+        maths, eng = self._rows([self._item(long_line, title='数学：完成《口算天天练》第12页', ident='AGENT-long-2'),
+                                 self._item('\n'.join(english), title='英语：完成《课时练习》第5课', ident='AGENT-long-3')])
+        shown = '\n'.join(maths['lines'])
+        for words in ('第1至8题要写验算', '第9题不用做', '第10至14题写出算式和单位', '红笔订正两遍', '如果周四下雨，改为周五早上交',
+                      '请家长在页脚签名', '明天早上交给数学组长'):
+            self.assertIn(words, shown)
+        self.assertEqual(eng['lines'][-14:], english[1:], 'a 15-line notice of another subject reads every line after its opening')
+        self.assertEqual(eng['lines'][-3:], ['最后一页的拓展题不用做。', '做完请家长在封面签名。', '周五前把两张练习纸交给英语组长。'])
+
+    def test_repeats_the_card_already_reads_still_go_after_the_twelfth_line(self):
+        # The shared reading still drops a line repeating the title or an earlier line, wherever it sits; nothing else goes.
+        body = LONG_BODY + '\n完成《植物观察日记》。\n请家长检查记录本后签字。'
+        row, = self._rows([self._item(body)])
+        self.assertEqual(row['lines'], LONG_SAVED[1:])
+
+    def test_adopted_and_parent_edited_tasks_read_their_own_saved_lines_and_unknown_stays_unknown(self):
+        edited = LONG_SAVED[1:] + ['家长修改：记录本改用方格本。']
+        task = {'id': 'task-long-1', 'child': CHILD['name'], 'title': LONG_TITLE, 'action': '\n'.join(edited),
+                'action_lines': edited, 'focus': {'next_action': '晚饭后先测量叶子'}, 'source': 'school', 'school_origin': True, 'progress': None}
+        adopted = {'id': 'item-long-1', 'kind': 'task', 'task_id': task['id'], 'title': LONG_TITLE, 'child_ids': [CHILD['id']],
+                   'agenda': {'due_on': LONG_NEXT, 'due_kind': 'handback', 'complete_on': LONG_DAY, 'category': 'homework'},
+                   'closed': False, 'status': '待跟进'}
+        saved = copy.deepcopy(task)
+        row, = self._rows([adopted], tasks=[task])
+        self.assertEqual(row['lines'], edited, 'an adopted task keeps exactly its saved (and parent-edited) action lines')
+        self.assertEqual(row['plan_lines'], ['晚饭后先测量叶子']); self.assertEqual(task, saved)
+        # A notice with no saved day stays undated (never guessed onto today) and still reads every saved line.
+        view = family_agenda.day_view([self._item(LONG_BODY, due_on='', due_kind='', complete_on='')], [], [], CHILD, LONG_DAY, LONG_DAY, 'wrong')
+        self.assertFalse(view['groups'])
+        unknown, = [r for g in view['undated'] for r in g['items']]
+        self.assertEqual(unknown['lines'][-2:], LONG_SAVED[-2:])
+        self.assertFalse([f for f in unknown['facts'] if f['role'] in ('due', 'complete') and f.get('known')], unknown['facts'])
+
+    def test_another_childs_long_notice_never_joins_this_childs_list(self):
+        other = {'id': 'child-display-2', 'name': '小麦'}
+        mine = self._item(LONG_BODY)
+        theirs = self._item(LONG_BODY.replace('植物', '秋叶'), title='语文：完成《秋叶观察日记》', child=other, ident='AGENT-long-9')
+        own, = self._rows([mine, theirs])
+        their, = self._rows([mine, theirs], child=other)
+        self.assertEqual((own['id'], their['id']), ('AGENT-long-1', 'AGENT-long-9'))
+        self.assertNotIn('秋叶', '\n'.join([own['title']] + own['lines']))
+        self.assertNotIn('植物', '\n'.join([their['title']] + their['lines']))
+        self.assertEqual(their['lines'][-2:], ['请家长检查记录本后签字。', '明天早上由孩子交给语文课代表。'])

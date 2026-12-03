@@ -2927,10 +2927,12 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
         a = x.get('agenda') or {}; school = x.get('kind') == 'school' or bool((task or {}).get('school_origin'))
         oral = bool(task) and task.get('source') in family_study.CAPTURE_SOURCES
         lines = (task.get('action_lines') or [l.strip() for l in str(task.get('action') or '').splitlines() if l.strip()]) if task else \
-            action_lines(x.get('title', ''), '\n'.join([l.strip() for l in str(x.get('body') or '').splitlines() if l.strip()][:12]), None,
+            action_lines(x.get('title', ''), '\n'.join([l.strip() for l in str(x.get('body') or '').splitlines() if l.strip()]), None,
                          a.get('complete_on', '')) if x.get('kind') == 'school' else []
         # A pending school notice reads the same saved lines through the same card reading as an adopted task (action_lines):
-        # display only; its body, review state and unknown scope are never rewritten or marked read.
+        # display only; its body, review state and unknown scope are never rewritten or marked read. Every saved line is
+        # read, as an adopted task's every action line is: the brief was bounded when it was saved (_school_brief), so no
+        # line count may drop a tail requirement (签字, 交给谁, a count, a negation or a condition).
         saved = sorted(feedback.get(x.get('task_id') or '', []), key=lambda r: (r.get('created') or '', r['id']))
         notes = [dict(wrong_row(r), task_id=x['task_id']) for r in wrong if x.get('task_id') and r.get('linked_task_id') == x['task_id']]
         pubs = publications(a)

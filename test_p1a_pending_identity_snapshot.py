@@ -16,7 +16,9 @@ import family_review
 import test_agent
 
 SOURCES = [dict(id='fic-en-qq', platform='qq', child_id='child-1', name='虚构甲英语群', cursor='10', enabled=True),
-           dict(id='fic-sci-wx', platform='wechat', child_id='child-1', name='虚构甲科学群', cursor='10', enabled=True)]
+           dict(id='fic-sci-wx', platform='wechat', child_id='child-1', name='虚构甲科学群', cursor='10', enabled=True),
+           dict(id='synthetic-long-notice', platform='wechat', child_id='child-1', name='虚构独立验收班级', cursor='10', enabled=True),
+           dict(id='synthetic-long-other', platform='wechat', child_id='child-2', name='虚构乙语文群', cursor='10', enabled=True)]
 EN, SCI = 'fic-en-qq', 'fic-sci-wx'
 DAY, THU, FRI, MON = '2026-11-10', '2026-11-12', '2026-11-13', '2026-11-16'
 READING = '今晚听录音跟读Lesson8第2–7词，每词四遍，不用抄写；本周五课堂听写，范围另通知。'
@@ -268,6 +270,64 @@ class PendingIdentitySnapshotTests(unittest.TestCase):
 
     def test_pending_classroom_notice_naming_another_unit_stays_in_full(self):
         self._changed_classroom_listed('周五课堂听写Lesson9的单词')
+
+    # Root's minimal developer case (wholly fictional): a 14-line 语文 notice, pending only because its paper size is still
+    # unknown, read whole on the shared row (lines) every client consumes, saved and reopened; reading writes nothing.
+    LONG = ('语文：今晚完成《植物观察日记》。\n选择家中的一盆植物。\n第一行写植物名称。\n记录今天的观察日期。\n写出叶子的颜色。\n'
+            '写出叶子的形状。\n比较两片叶子的大小。\n用直尺测量一片叶子的长度。\n测量结果要写单位。\n画出观察到的叶片。\n在图旁标出叶脉。\n'
+            '正文不少于150字。\n请家长检查记录本后签字。\n明天早上由孩子交给语文课代表。\n纸张规格老师另行通知，其他要求照常执行。')
+    LONG_GOAL = '\n'.join(LONG.splitlines()[:14]).removeprefix('语文：')
+
+    def long_notice(self, source, ident, text, title, goal, clock='16:08', quote=''):
+        teacher = dict(sender='虚构语文老师', sender_id='fic-zh-teacher')
+        note = dict(msg(ident, text, clock, **teacher), time='2026-12-03T%s:00+08:00' % clock)
+        ref = 'message:%s:%s' % (source, ident)
+        self.batch(source, [note], lambda targets, pending: [
+            proposal(ref, quote or text.splitlines()[0].removeprefix('语文：').rstrip('。'), title, goal, state='review', due='2026-12-04', subject='语文')])
+        item, = self.items_for(ref)
+        return item, ref
+
+    def saved_state(self):
+        with self.app.connect() as c:
+            names = [r['name'] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+            return {n: sorted(repr(tuple(r)) for r in c.execute('SELECT * FROM "%s"' % n)) for n in names}
+
+    def test_long_pending_notice_keeps_every_saved_requirement_through_save_and_reopen(self):
+        item, ref = self.long_notice('synthetic-long-notice', '11', self.LONG, '语文：完成《植物观察日记》', self.LONG_GOAL)
+        other, other_ref = self.long_notice('synthetic-long-other', '12', '语文：今晚完成《秋叶书签》。\n书签背面写上日期。\n明早交给语文老师。',
+                                            '语文：完成《秋叶书签》', '今晚完成《秋叶书签》。\n书签背面写上日期。\n明早交给语文老师。', clock='16:20')
+        self.assertEqual((item['state'], item['child_id'], item['body']), ('pending', 'child-1', self.LONG_GOAL), 'saved whole, still for review')
+        self.assertEqual((len(item['body']), len(item['body'].splitlines())), (157, 14))
+        self.assertEqual(other['child_id'], 'child-2')
+        expected = self.LONG_GOAL.splitlines()[1:]
+        before = self.saved_state()
+        for day in ('2026-12-03',):
+            for view in self.views(day):
+                row, = [r for r in self.rows(view) if '植物观察日记' in r['title']]
+                self.assertEqual((row['id'], row['kind'], row['pending_review'], row['task_id']), (item['id'], 'school', True, ''))
+                self.assertEqual(row['title'], '语文：完成《植物观察日记》')
+                self.assertEqual(row['lines'], expected, 'every saved requirement after the title, the tail included')
+                self.assertEqual(row['lines'][-2:], ['请家长检查记录本后签字。', '明天早上由孩子交给语文课代表。'])
+                self.assertNotIn('纸张规格', '\n'.join(row['lines']), 'the unknown paper size is never made a requirement')
+                # The stand-in reply's date words (its quote: 今晚完成…) read the publication and tonight's completion; the
+                # handback day those words never state stays unknown, unguessed (the shared row's exact roles: PendingSchoolEverySavedLineTests).
+                self.assertEqual([(f['role'], f['value'], f['known']) for f in row['facts']],
+                                 [('published', '2026-12-03 16:08', True), ('complete', '2026-12-03', True), ('due', '日期未写明，不猜', False)])
+                self.assertTrue(row['today'])
+                self.assertEqual([(p['ref'], p['sender']) for p in row['publications']], [(ref, '虚构语文老师')])
+                self.assertFalse([r for r in self.rows(view) if '秋叶' in r['title']], 'another child never joins this list')
+        for day in ('2026-12-03',):
+            theirs = self.app.day_view('child-2', day)
+            mine = [r for r in self.rows(theirs) if '秋叶' in r['title']]
+            self.assertEqual([r['id'] for r in mine], [other['id']]); self.assertEqual(mine[0]['lines'][-1], '明早交给语文老师。')
+            self.assertFalse([r for r in self.rows(theirs) + theirs['upcoming'] if '植物' in r['title']])
+        self.assertEqual(self.saved_state(), before, 'reading the list writes nothing: rows, originals and family state unchanged')
+        with self.app.connect() as c:
+            stored = c.execute('SELECT state,body,title FROM agent_items WHERE id=?', (item['id'],)).fetchone()
+            message = c.execute("SELECT payload FROM agent_messages WHERE source_id='synthetic-long-notice' AND id='11'").fetchone()
+        self.assertEqual((stored['state'], stored['body']), ('pending', self.LONG_GOAL))
+        self.assertEqual(json.loads(message['payload'])['text'], self.LONG, 'the whole original stays')
+
 
 if __name__ == '__main__':
     unittest.main()
