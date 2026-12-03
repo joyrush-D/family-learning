@@ -5427,8 +5427,12 @@ struct WrongAddSheet: View {
                 ForEach(photos, id: \.self) { url in Text("照片（原图原样保留）：" + url.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle).probe("wrong-add-photo-name", text: url.lastPathComponent) }
                 if let img = photoImage, !progress {
                     // 标准 AppKit 视图框题（真实鼠标事件，未激活窗口也接受首个鼠标），与网页同一相对坐标与16源像素规则。
-                    PhotoFrameStage(image: img, pixels: pixels, region: $region)
-                        .frame(height: 220).probe("wrong-add-photo-stage")
+                    // 视图与探针都正好是原图的实际显示矩形（fitted，靠左上），归一化不含空白边；外层高度仍是220。
+                    GeometryReader { g in
+                        let size = fitted(img.size, in: g.size)
+                        PhotoFrameStage(image: img, pixels: pixels, region: $region)
+                            .frame(width: size.width, height: size.height).probe("wrong-add-photo-stage")
+                    }.frame(height: 220)
                     Text(region == nil ? "可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。" : "已框出这道题；保存时记原图和范围，原图不变。")
                         .font(.caption).foregroundStyle(Palette.ink2).probe("wrong-add-region-status", text: region == nil ? "none" : "framed")
                 }
