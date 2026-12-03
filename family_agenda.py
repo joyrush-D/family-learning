@@ -2967,9 +2967,8 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
         basis = getattr(inbox, 'photo_basis', {}).get(r['id'])
         if basis: row['photo_basis'] = basis
         row['state'] = {'订正': '已订正', '复测': '已复测', '独立复测': '已复测'}[later[-1]['followup_kind']] if later else '待订正'
-        if not later:
-            import family_taxonomy  # 与 learning_view、错题计数同一当前依据：待核/家长核定不算错不显示为待订正
-            row['state'] = {'pending': '待核', 'not_wrong': '不算错'}.get(family_taxonomy.basis_state(r.get('note')), row['state'])
+        import family_taxonomy  # 与 learning_view、错题计数同一当前依据：待核/家长核定不算错优先于旧订正/复测（旧尝试仍在 followups 历史）
+        row['state'] = {'pending': '待核', 'not_wrong': '不算错'}.get(family_taxonomy.basis_state(r.get('note')), row['state'])
         # The original homework only through the record's explicit link, and only a task of this same child.
         task = by_task.get(r.get('linked_task_id') or '')
         if task and task.get('child') == child['name']: row.update(task_id=task['id'], task_title=task.get('title', ''))

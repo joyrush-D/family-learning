@@ -981,5 +981,33 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual(len(self.manual()), 1)
 
 
+    def test_learning_header_and_state_follow_the_current_basis_even_after_an_old_correction(self):
+        """首行与状态同一派生：识别更正后首行即待核；有旧订正的题更正原依据后也是待核（旧订正只作历史），核定不算错亦然。"""
+        status, out = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex,
+                                   items=[{'text': '5＋2', 'answer': '3'}]))
+        ident = out['saved'][0]['id']
+        rec = next(r for r in self.manual() if r['id'] == ident)
+        status, follow = self.request('/api/record', dict(child='示例甲', day='2026-12-03', category='学习进展', subject='数学',
+                                      title='虚构订正', note='孩子重新算了一遍', related_record_id=ident, followup_kind='订正',
+                                      request_key=uuid.uuid4().hex))
+        self.assertEqual(status, 200, follow)
+        self.assertEqual(self.states('示例甲', ident), ('已订正', '已订正'))
+        rec = next(r for r in self.manual() if r['id'] == ident)
+        status, fixed = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=rec['created'], question='5−2'))
+        self.assertEqual(status, 200, fixed)
+        self.assertEqual(self.states('示例甲', ident), ('待核', '待核'))
+        entry = next(e for s in self.learning('示例甲') for e in s['evidence'] if e['record_id'] == ident)
+        self.assertEqual(entry['lines'][0], ['原错题', '2026-12-03 · 待核'])
+        self.assertIn('之前的订正/复测只作历史', entry['next'])
+        status, ok = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=fixed['created'], verdict='not_wrong'))
+        self.assertEqual(status, 200, ok)
+        self.assertEqual(self.states('示例甲', ident), ('不算错', '不算错'))
+        entry = next(e for s in self.learning('示例甲') for e in s['evidence'] if e['record_id'] == ident)
+        self.assertEqual(entry['lines'][0], ['原错题', '2026-12-03 · 不算错'])
+        status, still = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=ok['created'], verdict='wrong'))
+        self.assertEqual(status, 200, still)
+        self.assertEqual(self.states('示例甲', ident), ('已订正', '已订正'))
+
+
 if __name__ == '__main__':
     unittest.main()
