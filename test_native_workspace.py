@@ -235,8 +235,13 @@ class NativeQuietDriverSourceTests(unittest.TestCase):
         self.assertIn('installOwnActivationProbe()\n    application.run()', self.main)
 
     def test_drag_and_select_are_smoke_only_and_never_assign_bindings(self):
-        drag = self.section('if let id = step["drag"] as? String {', 'if let id = step["select"] as? String {')
+        drag = self.section('if let id = step["drag"] as? String {', 'if let id = step["select_row"] as? String {')
         select = self.section('if let id = step["select"] as? String {', 'if let id = step["click"] as? String {')
+        select_row = self.section('if let id = step["select_row"] as? String {', 'if let id = step["select"] as? String {')
+        self.assertIn('guard smoke, TestTargets.enabled else { return ["ok": false, "error": "select_row only runs in the native smoke test"', select_row)
+        self.assertIn('table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)', select_row)
+        self.assertNotIn('workspace?.select(', select_row)
+        self.assertNotIn('record =', select_row.replace('let record = workspace?.record', ''))
         for body, word in ((drag, 'drag'), (select, 'select')):
             self.assertIn('guard smoke, TestTargets.enabled else { return ["ok": false, "error": "%s only runs in the native smoke test"' % word, body)
         self.assertIn('(from + to).allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 })', drag)
