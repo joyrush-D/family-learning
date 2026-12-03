@@ -1865,6 +1865,23 @@ extension AppDelegate {
         // 仅测试：列表行选择。找到锚点所在的真实 NSTableView/NSOutlineView 行，经表格自身 selectRowIndexes（其选择变化通知/委托
         // 把选择交给界面）选中该行；不调用 Workspace.select、不写 store.record。如实标为 Cocoa 表格选择动作，不是鼠标点击。
         // 读回表格选中行、表格 target/action、store 最终选中的记录（只读）与详情探针。用法：{"select_row":"wrong-row-1"}
+        // 仅测试：标准编辑动作。对本测试窗口当前第一响应者（NSTextView/字段编辑器）发出真实 NSResponder selectAll:（与“编辑→全选”同一动作）；
+        // 不改文字、不写绑定、不发全局按键、不激活、不打开菜单。读回前后文字与选区，只有文字未变且完整选中才 ok。用法：{"edit":"selectAll"}
+        if let action = step["edit"] as? String {
+            guard smoke, TestTargets.enabled else { return ["ok": false, "error": "edit only runs in the native smoke test"] }
+            guard action == "selectAll" else { return ["ok": false, "error": "unsupported edit action", "edit": action] }
+            guard let w = testWindows().first(where: { $0.firstResponder is NSTextView }), let tv = w.firstResponder as? NSTextView else {
+                return ["ok": false, "error": "no text view or field editor is first responder in the test windows", "edit": action]
+            }
+            let before = tv.string
+            let sent = NSApp.sendAction(#selector(NSText.selectAll(_:)), to: tv, from: nil)
+            await sleep(0.2)
+            let range = tv.selectedRange(), length = (tv.string as NSString).length
+            return ["ok": sent && tv.string == before && range.location == 0 && range.length == length, "edit": action,
+                    "method": "actual responder edit action (selectAll: sent to the first responder), not a Command-A keyboard shortcut",
+                    "action_sent": sent, "text_unchanged": tv.string == before, "selected_location": range.location,
+                    "selected_length": range.length, "utf16_length": length, "responder": String(describing: type(of: tv)), "field_editor": tv.isFieldEditor]
+        }
         if let id = step["select_row"] as? String {
             guard smoke, TestTargets.enabled else { return ["ok": false, "error": "select_row only runs in the native smoke test", "id": id] }
             _ = await reveal(id)

@@ -238,6 +238,11 @@ class NativeQuietDriverSourceTests(unittest.TestCase):
         drag = self.section('if let id = step["drag"] as? String {', 'if let id = step["select_row"] as? String {')
         select = self.section('if let id = step["select"] as? String {', 'if let id = step["click"] as? String {')
         select_row = self.section('if let id = step["select_row"] as? String {', 'if let id = step["select"] as? String {')
+        edit = self.section('if let action = step["edit"] as? String {', 'if let id = step["select_row"] as? String {')
+        self.assertIn('guard smoke, TestTargets.enabled else { return ["ok": false, "error": "edit only runs in the native smoke test"] }', edit)
+        self.assertIn('NSApp.sendAction(#selector(NSText.selectAll(_:)), to: tv, from: nil)', edit)
+        for forbidden in ('tv.string =', 'insertText', 'stringValue =', 'postEvent', 'activate('):
+            self.assertNotIn(forbidden, edit)
         self.assertIn('guard smoke, TestTargets.enabled else { return ["ok": false, "error": "select_row only runs in the native smoke test"', select_row)
         self.assertIn('table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)', select_row)
         self.assertNotIn('workspace?.select(', select_row)
