@@ -478,3 +478,50 @@ class TierTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FoldedOwnPublicationMetadataTests(unittest.TestCase):
+    """A folded later notice reads its own saved message's time/sender (same child guard); unknown stays unknown."""
+
+    class _Store:
+        def __init__(self, messages): self.messages = messages
+        def _config(self): return dict(sources=[])
+        def _message_context(self, c, link):
+            import family_agent as fa
+            key = (link['child_id'], link['source_id'], link['message_id'])
+            if key not in self.messages: raise fa.AgentError('不属于本孩子', 404, 'missing')
+            return dict(id=link['source_id'], name='虚构甲英语群', child_id=link['child_id']), self.messages[key]
+
+    def _row(self, time=None):
+        import json
+        plan = dict(school_folded=[dict(change='same', refs=['message:fic-en-qq:202'], at='2026-11-10T20:35:00+08:00',
+                    originals=[dict(ref='message:fic-en-qq:202', text='跟读改每词三遍，不用抄写；周五课堂听写仍在课内，范围还没定。',
+                                    time=time, sender=None, publisher=None)])])
+        return dict(child_id='child-1', plan=json.dumps(plan, ensure_ascii=False))
+
+    def test_legacy_fold_recovers_own_time_and_sender_read_only(self):
+        import family_agent as fa
+        msg = dict(id='202', text='x', sender='虚构英语老师', sender_id='fic-en-teacher', time='2026-11-10T12:30:00Z', kind='text')
+        row = self._row()
+        before = dict(row)
+        found = fa.school_folded_provenance(self._Store({('child-1', 'fic-en-qq', '202'): msg}), None, row)
+        self.assertTrue(found)
+        for own in found.values():
+            self.assertEqual(own, dict(time='2026-11-10 20:30', sender='虚构英语老师', ref='message:fic-en-qq:202'))
+        self.assertEqual(row, before)
+
+    def test_other_child_missing_or_date_only_stays_unknown(self):
+        import family_agent as fa
+        msg = dict(id='202', text='x', sender='虚构英语老师', sender_id='fic-en-teacher', time='2026-11-10T20:30:00+08:00', kind='text')
+        for own in fa.school_folded_provenance(self._Store({('child-2', 'fic-en-qq', '202'): msg}), None, self._row()).values():
+            self.assertEqual((own['time'], own['sender']), ('', ''))
+        dated = dict(msg, time='2026-11-10')
+        self.assertEqual(fa._school_folded_own(self._Store({('child-1', 'fic-en-qq', '202'): dated}), None, 'child-1', 'message:fic-en-qq:202')['time'], '2026-11-10')
+        for own in fa.school_folded_provenance(self._Store({('child-1', 'fic-en-qq', '202'): dated}), None, self._row()).values():
+            self.assertEqual(own['time'], '')
+
+    def test_follow_up_keeps_own_minute(self):
+        import family_agenda as ag
+        line = '后到提醒原文（2026-11-10 20:30）：跟读改每词三遍'
+        self.assertEqual(ag._follow_up(line)['time'], '2026-11-10 20:30')
+        self.assertEqual(ag._follow_up('后到提醒原文（2026-11-10）：跟读改每词三遍')['time'], '')

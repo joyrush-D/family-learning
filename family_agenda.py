@@ -1722,7 +1722,9 @@ def snapshot(app,start,end,connection=None):
                 (unread_holds if unread else items).append(dict(id=row['id'],task_id='',kind='school',child_ids=[row['child_id']],title=row['title'],
                     agenda=m,status='待核对',closed=False,closed_on='',body=row['body'],**({'relation':relation} if relation else {}),
                     **({'school_material':True} if material else {}),**({'school_unread':True,'refs':family_agent.own_message_refs(agent_config,row['child_id'],refs)[:6],'reason':str(brief.get('reason') or '')[:200],'known':str(brief.get('goal') or '')[:400]} if unread else {}),
-                    **({'pending_link':link} if link else {}),**({'legacy_fold':True,'folded_lines':_legacy_folded_lines(c,row['id'],plan,legacy_targets)} if row['state']=='accepted' else {})))
+                    **({'pending_link':link} if link else {}),
+                    **({'folded_provenance':family_agent.school_folded_provenance(store,c,row)} if row['state']=='pending' and plan.get('school_folded') else {}),
+                    **({'legacy_fold':True,'folded_lines':_legacy_folded_lines(c,row['id'],plan,legacy_targets)} if row['state']=='accepted' else {})))
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store,proved)
             items=[x for x in items if not x.get('legacy_fold')]  # a legacy fold is only ever read onto its own task's card
@@ -2961,6 +2963,9 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
                 plan_lines.extend(x.strip() for x in family[1].splitlines() if x.strip())
                 continue
             later = _follow_up(line)
+            # Its own original's saved time/sender (read only, same child): an older fold saved without them recovers them.
+            own = (x.get('folded_provenance') or {}).get(str(line).strip()) if later else None
+            if own: later = dict(later, time=later['time'] or own['time'], sender=own['sender'], ref=own['ref'])
             if later: follow_ups.append(later)
             else: kept.append(line)
         lines = kept
