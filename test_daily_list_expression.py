@@ -655,6 +655,24 @@ class ReviewerCheckupTests(unittest.TestCase):
         self.assertEqual(family_agenda.work_kind('明天交作品', [])['kind'], 'craft')
         self.assertEqual(family_agenda.work_kind('语文：读《小王子》第1—2章', [])['kind'], 'reading')
 
+    def test_a_known_learning_task_is_not_redefined_by_its_hand_in_step(self):
+        # Wholly fictional: a homework item whose last lines are 家长签字 and 交给课代表 stays generic 作业, not 事务/拍照回执.
+        lines = ['今晚完成《植物观察日记》。', '选择家中的一盆植物。', '用直尺测量一片叶子的长度。', '画出观察到的叶片。',
+                 '正文不少于150字。', '请家长检查记录本后签字。', '明天早上由孩子交给语文课代表。']
+        generic = {'kind': 'other', 'label': '作业', 'evidence': 'confirm', 'need_photo': False}
+        self.assertEqual(family_agenda.work_kind('语文：完成《植物观察日记》', lines, '语文', True), generic)
+        self.assertEqual(family_agenda.work_kind('数学：完成学案', ['家长签字。'], '数学', True), generic)
+        # A real request for a photo is kept; a form word keeps the administrative errand even in a homework item.
+        self.assertEqual(family_agenda.work_kind('语文：观察日记', lines + ['拍照上传到班级群。'], '语文', True)['need_photo'], True)
+        self.assertEqual(family_agenda.work_kind('语文：完成日记', ['填写回执，明天交给班主任。'], '语文', True)['kind'], 'errand')
+        # A named work type still wins, and an item not saved as homework (parent chose 事务) keeps the old route.
+        self.assertEqual(family_agenda.work_kind('数学', ['完成练习册第12页。家长签字。'], '数学', True)['kind'], 'practice')
+        self.assertEqual(family_agenda.work_kind('语文：完成《植物观察日记》', lines, '语文')['kind'], 'errand')
+        admin = family_agenda.work_kind('交《秋季校园开放日回执》', ['《秋季校园开放日回执》今晚请家长签字。', '明天早上让孩子交给班主任。'], '', False)
+        self.assertEqual(admin, {'kind': 'errand', 'label': '事务', 'evidence': 'photo', 'need_photo': True})
+        self.assertEqual(family_agenda.work_kind('交《秋季校园开放日回执》', ['明天早上让孩子交给班主任。'], '', True)['kind'], 'errand')
+        self.assertEqual(family_agenda.capture_category('语文：完成《植物观察日记》', '\n'.join(lines)), 'homework')
+
     def test_the_five_snapshot_cards_are_unchanged(self):
         cards = [
             ('英语：完成《每日练习》并明天带回', ['一、看图选词第1—3题', '二、标星单词 under、near 各抄写一遍。'], 'practice', 'photo'),

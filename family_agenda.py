@@ -1115,7 +1115,14 @@ def _work_phase(text, order):
     return 'other'
 
 
-def work_kind(title, lines, subject=''):
+# A known learning task (saved category homework) handed in or signed is still learning: when only a hand-in/sign step
+# (交给/带回/签字…, no form word like 回执/报名) would decide the whole-text kind, it stays generic 作业 instead of a guessed
+# 事务/手工 subtype, and a photo is asked for only when the words themselves ask for one.
+_ERRAND_FORM = re.compile(r'报名|征集|问卷|填报|选课|缴费|交费|回执|填表|表格')
+_PHOTO_ASKED = re.compile(r'拍照|照片|拍下|上传')
+
+
+def work_kind(title, lines, subject='', homework=False):
     """What kind of work this is, so the card can ask for the right evidence. Display only.
 
     A title that names the work wins over a hand-in step in the lines (英语…明天带回 stays practice); otherwise the
@@ -1126,7 +1133,11 @@ def work_kind(title, lines, subject=''):
     heading = _WORK_NEGATED.sub('', str(title or ''))
     whole = _WORK_NEGATED.sub('', '\n'.join([str(title or '')] + parts))
     kind = _work_phase(heading, _WORK_TITLE_ORDER)
-    if kind == 'other': kind = _work_phase(whole, _WORK_ORDER)
+    if kind == 'other':
+        kind = _work_phase(whole, _WORK_ORDER)
+        if homework and kind in ('errand', 'errand_weak') and not _ERRAND_FORM.search(whole):
+            asked = bool(_PHOTO_ASKED.search(whole))
+            return dict(kind='other', label='作业', evidence='photo' if asked else 'confirm', need_photo=asked)
     if kind == 'errand_weak': kind = 'errand'
     label = next(label for kind_, label, _ in _WORK_KINDS if kind_ == kind) if kind != 'other' else '其他'
     evidence, need_photo = _WORK_EVIDENCE[kind]
@@ -3018,7 +3029,7 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
                     **({'material': True} if x.get('school_material') else {}),
                     origin='school' if school else 'oral' if oral else 'family',
                     origin_label='学校消息' if school else '孩子口头转述' if oral else '家长录入',
-                    lines=lines, plan_lines=plan_lines, follow_ups=follow_ups, work=work_kind(title, lines, subject), complete_words=a.get('complete_words') or '', facts=day_facts(a, day, today, school),
+                    lines=lines, plan_lines=plan_lines, follow_ups=follow_ups, work=work_kind(title, lines, subject, a.get('category') == 'homework' or x.get('kind') == 'study'), complete_words=a.get('complete_words') or '', facts=day_facts(a, day, today, school),
                     today=any(exact_day(a.get(k)) == day for k in ('due_on', 'scheduled_on', 'complete_on', 'submit_on')),
                     when=when, publications=pubs, published_at=str(a.get('published_at') or ''),
                     publisher=next((p['sender'] or p['source_name'] for p in pubs if not p.get('pending') and (p['sender'] or p['source_name'])), ''),
