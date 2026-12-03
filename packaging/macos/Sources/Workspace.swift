@@ -2029,6 +2029,7 @@ struct LearningList: View {
         switch filter {
         case "todo": return e.state == "待订正"
         case "pending": return e.state == "待核"
+        case "notwrong": return e.state == "不算错"
         case "done": return e.state == "已订正" || e.state == "已复测"
         case "progress": return false
         default: return true
@@ -2037,7 +2038,7 @@ struct LearningList: View {
     var body: some View {
         List(selection: Binding(get: { store.record }, set: { store.record = $0 })) {
             Picker("筛选", selection: $filter) {
-                Text("全部").tag("all"); Text("待订正").tag("todo"); Text("待核").tag("pending"); Text("已订正/复测").tag("done"); Text("进展").tag("progress")
+                Text("全部").tag("all"); Text("待订正").tag("todo"); Text("待核").tag("pending"); Text("不算错").tag("notwrong"); Text("已订正/复测").tag("done"); Text("进展").tag("progress")
             }.pickerStyle(.segmented).labelsHidden().listRowSeparator(.hidden).probe("learning-filter", text: filter)
             // 发生日（记录日 day，不是更正时间）：只列已有记录里出现过的日子。
             Picker("记录日", selection: $dayFilter) {
