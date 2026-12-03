@@ -202,7 +202,7 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         const saveGate = new Promise(r => releaseSave = r);
         await p.route('**/api/wrong/save', async route => { await saveGate; return route.continue(); });
         await panel.locator('[data-manual-field="text"]').fill('7−1');
-        await panel.locator('[data-manual-field="answer"]').fill('5');
+        await panel.locator('[data-manual-field="answer"]').fill('8');
         await panel.locator('[data-manual-save]').click();
         await eventually(async () => await panel.locator('[data-manual-photo]').isDisabled() && await panel.locator('[data-manual-field="text"]').isDisabled(), 'inputs locked while saving');
         releaseSave();
