@@ -676,7 +676,15 @@ function manualClick(t) {
 }
 function manualInput(e) {
   const m = mstate();
-  if (e.target.dataset.manualField) m[e.target.dataset.manualField] = e.target.value;
+  if (e.target.dataset.manualField) {
+    const k = e.target.dataset.manualField;
+    m[k] = e.target.value;
+    // 同一孩子的科目/日期只填一次：照片流程空闲时同步到单张框题的同名输入（原输入仍在，可单独改）。
+    if ((k === 'subject' || k === 'day') && !busy && !state.saveKey) {
+      const twin = root.querySelector(k === 'day' ? '[data-wrong-day]' : '[data-wrong-subject]');
+      if (twin && e.target.value) { twin.value = e.target.value; state[k] = e.target.value; }
+    }
+  }
   else if (e.target.dataset.manualFixfield && m.fix) m.fix[e.target.dataset.manualFixfield] = e.target.value;
   else if (e.target.dataset.manualFilter) { m[e.target.dataset.manualFilter] = e.target.value; const box = root.querySelector('[data-manual-list]'); if (box) box.outerHTML = manualListHTML(); }
   else if (e.target.matches('[data-manual-photo]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { Object.assign(m, {photo: file, photoKey: uid(), photoID: ''}); m.key = ''; manualPaint(); } }
