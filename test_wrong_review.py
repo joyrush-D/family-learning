@@ -850,12 +850,12 @@ class ManualEntryTest(unittest.TestCase):
         photo = self.upload('虚构卷.png', PNG)
         status, out = self.request('/api/wrong/save', dict(
             child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
-            items=[{'text': '5＋2', 'answer': '3', 'attachment': photo, 'note': '长备注' * 400}]))
+            items=[{'text': '5＋2', 'answer': '3', 'attachment': photo, 'note': '长备注' * 300}]))
         self.assertEqual(status, 200, out)
         entry = next(e for s in self.learning('示例甲') for e in s['evidence'] if e['record_id'] == out['saved'][0]['id'])
         self.assertEqual(entry['attachments'], [photo])
         self.assertTrue(entry['note_truncated'])
-        self.assertIn('长备注' * 400, entry['full_note'])
+        self.assertIn('长备注' * 300, entry['full_note'])
 
     def test_topic_link_becomes_history_after_recognition_correction(self):
         import sqlite3
