@@ -1066,5 +1066,30 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual(self.manual(), [])
 
 
+    def test_day_projection_carries_the_saved_region_of_a_manual_photo_question(self):
+        """原生重开读回同一框：/api/day 的错题行带服务端同一守卫读出的 wrong_region；未框的记录不带；原件不变。"""
+        import struct, zlib
+
+        def png(w, h):
+            raw = b''.join(b'\x00' + b'\xff\xff\xff' * w for _ in range(h))
+            chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+            return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+                    + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+        photo = self.upload('虚构框题.png', png(400, 300))
+        region = dict(x=0.1, y=0.2, width=0.5, height=0.5, natural_width=400, natural_height=300)
+        status, out = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex,
+                                   manual=True, items=[{'attachment': photo, 'region': region}]))
+        self.assertEqual(status, 200, out)
+        framed = out['saved'][0]['id']
+        status, plain = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex,
+                                     items=[{'text': '9−4', 'answer': '6'}]))
+        rows = {r['id']: r for g in self.day('示例甲')['wrong'] for r in g['items']}
+        got = rows[framed]['wrong_region']
+        self.assertEqual((got['upload_id'], got['current'], got['x'], got['y'], got['width'], got['height'], got['natural_width'], got['natural_height']),
+                         (photo, True, 0.1, 0.2, 0.5, 0.5, 400, 300))
+        self.assertEqual(rows[framed]['attachments'], [photo])
+        self.assertNotIn('wrong_region', rows[plain['saved'][0]['id']])
+
+
 if __name__ == '__main__':
     unittest.main()

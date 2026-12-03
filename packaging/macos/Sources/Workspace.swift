@@ -1601,8 +1601,11 @@ struct PhotoFrameStage: NSViewRepresentable {
     let image: NSImage
     let pixels: CGSize
     @Binding var region: CGRect?
+    /// 只读：重开时显示已保存的原框，不接受鼠标、不可改。
+    var readOnly = false
     func makeNSView(context: Context) -> PhotoFrameView {
         let v = PhotoFrameView()
+        v.readOnly = readOnly
         v.image = image; v.pixels = pixels; v.region = region
         v.onCommit = { region = $0 }
         return v
@@ -1621,10 +1624,12 @@ final class PhotoFrameView: NSView {
     var pixels = CGSize.zero
     var region: CGRect?
     var onCommit: ((CGRect?) -> Void)?
+    var readOnly = false
     private var start: CGPoint?
     private(set) var dragging = false
     override var isFlipped: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { !readOnly }
+    override func hitTest(_ point: NSPoint) -> NSView? { readOnly ? nil : super.hitTest(point) }
     /// 原图按比例放进自身范围、靠左上（与原来的显示一致）。
     var imageRect: CGRect {
         guard let image, image.size.width > 0, image.size.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }
@@ -1647,7 +1652,7 @@ final class PhotoFrameView: NSView {
             let path = NSBezierPath(rect: frame.insetBy(dx: 1.5, dy: 1.5)); path.lineWidth = 3; path.stroke()
         }
     }
-    override func mouseDown(with event: NSEvent) { start = normalized(convert(event.locationInWindow, from: nil)); dragging = true }
+    override func mouseDown(with event: NSEvent) { guard !readOnly else { return }; start = normalized(convert(event.locationInWindow, from: nil)); dragging = true }
     override func mouseDragged(with event: NSEvent) {
         guard let a = start else { return }
         region = box(a, normalized(convert(event.locationInWindow, from: nil))); needsDisplay = true
@@ -1689,6 +1694,33 @@ struct FilterPopUp: NSViewRepresentable {
             let i = sender.indexOfSelectedItem
             if i >= 0 && i < parent.options.count { parent.selection = parent.options[i].0 }
         }
+    }
+}
+
+/// 已保存的框题（只读）：同一原图（同源 /upload/编号，原样不改）用同一个 PhotoFrameView 左上对齐与归一化画出原框，不可编辑。
+/// 服务端判定为当前依据才画框；依据已变只写“只作历史”，不画当前框。回读探针 record-region-<记录编号>。
+struct SavedRegionPreview: View {
+    @ObservedObject var store: WorkspaceStore
+    let recordID: Int
+    let region: SavedRegion
+    @State var image: NSImage?
+    var box: CGRect? { region.current ? CGRect(x: region.x, y: region.y, width: region.width, height: region.height) : nil }
+    var readback: String {
+        String(format: "upload=%@ current=%d rendered=%d x=%.4f y=%.4f w=%.4f h=%.4f", region.upload_id, region.current ? 1 : 0,
+               image == nil || box == nil ? 0 : 1, region.x, region.y, region.width, region.height)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let image {
+                PhotoFrameStage(image: image, pixels: CGSize(width: region.natural_width, height: region.natural_height),
+                                region: .constant(box), readOnly: true).frame(height: 220)
+            } else {
+                Text("正在读取原图…").font(.caption).foregroundStyle(Palette.ink2)
+            }
+            Text(region.current ? "已框出的这道题（原图原样保存）" : "原框选的依据已变，只作历史，不作当前").font(.caption).foregroundStyle(Palette.ink2)
+        }
+        .probe("record-region-\(recordID)", text: readback)
+        .task(id: region.upload_id) { image = await store.photoImage(region.upload_id) }
     }
 }
 
@@ -1910,6 +1942,7 @@ struct RecordDetail: View {
                         if let e = fullError[r.id] { Text(e).font(Palette.small).foregroundStyle(Palette.coralInk).probe("record-full-error", text: e) }
                     }
                     if !r.attachments.isEmpty {
+                        if let saved = r.wrong_region { SavedRegionPreview(store: store, recordID: r.id, region: saved) }
                         // 原图逐张可开：同源 /upload/编号，与资料“打开原件”同一个窗口和登录；原图不重做、不经模型。
                         FlowRow(spacing: 8, lineSpacing: 6) {
                             ForEach(Array(r.attachments.enumerated()), id: \.offset) { n, id in
@@ -5185,7 +5218,8 @@ struct RecognitionSheet: View {
         SheetFrame(store: store, save: save, title: "改识别错处", context: "\(store.childName) · \(record.title)（不是订正；原图和修改历史保留）",
                    dirty: changed, canSave: changed && !(wholeMode && cut), saveTitle: "保存更正", onSave: submit) {
             Section {
-                if let image { Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 260).probe("recognize-original") }
+                if let saved = record.wrong_region { SavedRegionPreview(store: store, recordID: record.id, region: saved) }
+                else if let image { Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 260).probe("recognize-original") }
                 else if !record.attachments.isEmpty { Text("正在读取原图…（没有图片的原件不显示）").font(.caption).foregroundStyle(Palette.ink2) }
                 if wholeMode {
                     TextField("整段正文", text: $whole, axis: .vertical).lineLimit(4...10).probe("recognize-whole")

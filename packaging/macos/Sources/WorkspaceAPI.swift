@@ -27,6 +27,8 @@ struct SavedRecord: Decodable, Hashable, Identifiable {
     let note_truncated: Bool
     /// 卡片正文被截到600字时的完整原文（更正表单用，避免截断后整段保存丢字）；较早后台没有。
     var full_note: String? = nil
+    /// 已保存的框题范围（服务端同一守卫读回；current 为假时只作历史）。较早后台没有。
+    var wrong_region: SavedRegion? = nil
     let attachments: [String]
     let followup_kind: String
     let related_record_id: Int?
@@ -143,6 +145,10 @@ struct LearningEntry: Decodable, Hashable, Identifiable {
     /// 进展的同一原记录原件（较早后台没有）与超过600字时的完整原话。
     let attachments: [String]?; let originals: [LearningOriginal]?; let full_note: String?
     var id: String { kind + "-\(record_id)" }
+}
+struct SavedRegion: Decodable, Hashable {
+    let upload_id: String; let x: Double; let y: Double; let width: Double; let height: Double
+    let natural_width: Int; let natural_height: Int; let current: Bool
 }
 struct LearningOriginal: Decodable, Hashable { let id: String; let name: String; let mime: String }
 struct LearningSubject: Decodable, Hashable { let subject: String; let course: [LearningEntry]; let evidence: [LearningEntry]; let progress: [LearningEntry]? }
