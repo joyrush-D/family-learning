@@ -177,7 +177,8 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await eventually(async () => await p.locator('[data-wrong-record]').count() === 2, 'all states');
         await pend.locator('[data-grove-recognize]').click();
         await pend.locator('[data-inline-verdict="not_wrong"]').click();
-        await p.locator('[data-wrong-record][data-wrong-state="不算错"]', {hasText: '运算符号模糊'}).waitFor();
+        // 核定后待核原因只留在修改历史，卡片按题面找到同一条
+        await p.locator('[data-wrong-record][data-wrong-state="不算错"]', {hasText: '5 ? 2'}).waitFor();
         // 照片：同一短录入内显示原图，拖框选一道题，对照分别写题面/孩子原答；主卡重开回同一范围，只改原答
         await panel.locator('[data-manual-photo]').setInputFiles({name: '虚构题图.png', mimeType: 'image/png', buffer: pngOf(240, 160)});
         const stage = panel.locator('[data-manual-stage]');
