@@ -1999,11 +1999,30 @@ extension AppDelegate {
             window.setFrame(f, display: true); await sleep(0.5)
             return ["ok": true, "window_width": Double(window.frame.width)]
         case "reopen":
-            // 像重新打开 App 一样：丢掉内存里的清单，从后台重新读同一天。
-            guard let policy = config.policy, let keep = workspace?.selection, let child = workspace?.childID, let day = workspace?.day else { return ["ok": false, "error": "nothing open"] }
+            // 仅测试：丢掉内存里的工作台 Store，再经原 API 从后台重新读同一孩子、同一天（不是进程冷启动）。
+            // 日历：回到原选中的那一项（原逻辑）。错题本/学习进展（没有原作业也可）：回到同一模式；错题本里原来选中的
+            // 记录按原 showRecord 回到同一 ID，由脚本核对原记录。不往表单或记录里塞值，不写输入绑定，不改真实启动/持久化。
+            guard let policy = config.policy, let old = workspace, let child = old.childID.isEmpty ? nil : Optional(old.childID) else { return ["ok": false, "error": "nothing open"] }
+            let day = old.day, mode = old.mode, keep = old.selection, record = old.record
+            if mode == .calendar && keep == nil { return ["ok": false, "error": "nothing open", "mode": mode.rawValue] }
             workspace = nil; showWorkspace(policy); workspace?.childID = child; workspace?.day = day
-            await workspace?.load(); workspace?.select(keep); await sleep(0.8)
-            return ["ok": workspace?.selected != nil, "selection": workspace?.selection ?? ""]
+            await workspace?.load()
+            switch mode {
+            case .calendar:
+                if let keep { workspace?.select(keep) }
+                await sleep(0.8)
+                return ["ok": workspace?.selected != nil, "mode": mode.rawValue, "selection": workspace?.selection ?? ""]
+            case .wrong:
+                if let record { workspace?.showRecord(record) } else { workspace?.mode = .wrong }
+                await sleep(0.8)
+                let found = record.map { id in (workspace?.wrongGroups ?? []).contains { $0.items.contains { $0.id == id } } } ?? true
+                return ["ok": workspace?.mode == .wrong && workspace?.record == record && found, "mode": mode.rawValue,
+                        "record": record ?? NSNull(), "record_found": found, "child": child, "day": day]
+            case .learning:
+                workspace?.mode = .learning
+                await sleep(0.8)
+                return ["ok": workspace?.mode == .learning && workspace?.current?.learning != nil, "mode": mode.rawValue, "child": child, "day": day]
+            }
         case "close_attempts":
             guard let window else { return ["ok": false] }
             let dirty = workspace?.hasUnsavedInput == true
