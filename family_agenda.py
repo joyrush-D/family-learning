@@ -1724,10 +1724,13 @@ def snapshot(app,start,end,connection=None):
                     **({'school_material':True} if material else {}),**({'school_unread':True,'refs':family_agent.own_message_refs(agent_config,row['child_id'],refs)[:6],'reason':str(brief.get('reason') or '')[:200],'known':str(brief.get('goal') or '')[:400]} if unread else {}),
                     **({'pending_link':link} if link else {}),
                     **({'folded_provenance':family_agent.school_folded_provenance(store,c,row)} if row['state']=='pending' and plan.get('school_folded') else {}),
+                    **({'folded_publications':family_agent.school_folded_publications(store,c,row)} if row['state']=='pending' and plan.get('school_folded') and not unread else {}),
                     **({'legacy_fold':True,'folded_lines':_legacy_folded_lines(c,row['id'],plan,legacy_targets)} if row['state']=='accepted' else {})))
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store,proved)
             items=[x for x in items if not x.get('legacy_fold')]  # a legacy fold is only ever read onto its own task's card
+            # Only after every proof above: a pending card's folded later originals join its own publications, marked pending.
+            items=[_with_folded_publications(x) for x in items]
         # Every proof above read each adopted task's own saved words, the basis it checked (_affair_facts); the body every consumer
         # shows (the day's agenda and inbox, the week, a reopened day) is the current requirement its card reads (enrich). New
         # dicts: nothing a proof kept is changed, and no row is written.
@@ -2845,6 +2848,16 @@ def day_role(agenda, day):
     return 'earlier' if any(dates) else 'unknown'
 
 
+def _with_folded_publications(x):
+    """A pending card's folded later originals listed after its own publications (first notice kept, never replaced)."""
+    if 'folded_publications' not in x: return x
+    x=dict(x);later=x.pop('folded_publications') or []
+    a=x.get('agenda') or {};pubs=list(a.get('publications') or [])
+    pubs+=[p for p in later if all(p['ref']!=q.get('ref') for q in pubs)]
+    x['agenda']=dict(a,publications=pubs)
+    return x
+
+
 def publications(agenda):
     """Who published it and when that own message was sent, as read for the item (source name, sender, message ref, time;
     an unknown time stays ''); nothing is re-read, borrowed from the item's published_at or shortened by guess."""
@@ -2852,7 +2865,9 @@ def publications(agenda):
     # as its whole original message from the first request (task_id '' - Publication.task_id's existing no-scope value).
     return [dict(ref=str(p.get('ref') or ''), source_name=str(p.get('source_name') or ''), sender=str(p.get('sender') or ''),
                  time=str(p.get('time') or ''), **({'read': p['read']} if p.get('read') in ('task', 'source') else {}),
-                 **({'task_id': ''} if p.get('read') == 'source' else {}))
+                 **({'task_id': ''} if p.get('read') == 'source' else {}),
+                 # A later notice not adopted (pending) keeps its role and label, so every list shows it as such, never as the basis.
+                 **({'pending': True, 'role': str(p.get('role') or ''), 'label': str(p.get('label') or '')} if p.get('pending') is True else {}))
             for p in (agenda or {}).get('publications') or [] if isinstance(p, dict)]
 
 
@@ -2965,7 +2980,8 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
             later = _follow_up(line)
             # Its own original's saved time/sender (read only, same child): an older fold saved without them recovers them.
             own = (x.get('folded_provenance') or {}).get(str(line).strip()) if later else None
-            if own: later = dict(later, time=later['time'] or own['time'], sender=own['sender'], ref=own['ref'])
+            # Its time is its own message's only: a saved banner's time no readable original proves stays unknown.
+            if own: later = dict(later, time=own['time'], sender=own['sender'], ref=own['ref'])
             if later: follow_ups.append(later)
             else: kept.append(line)
         lines = kept
@@ -2987,7 +3003,7 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
                     lines=lines, plan_lines=plan_lines, follow_ups=follow_ups, work=work_kind(title, lines, subject), complete_words=a.get('complete_words') or '', facts=day_facts(a, day, today, school),
                     today=any(exact_day(a.get(k)) == day for k in ('due_on', 'scheduled_on', 'complete_on', 'submit_on')),
                     when=when, publications=pubs, published_at=str(a.get('published_at') or ''),
-                    publisher=next((p['sender'] or p['source_name'] for p in pubs if p['sender'] or p['source_name']), ''),
+                    publisher=next((p['sender'] or p['source_name'] for p in pubs if not p.get('pending') and (p['sender'] or p['source_name'])), ''),
                     # The task's own saved progress exactly as /api/state reads it (task_progress): feedback, linked wrong
                     # records, current-basis clues, independent new attempts and history; clues are not mastery.
                     progress=(task or {}).get('progress') or None,
