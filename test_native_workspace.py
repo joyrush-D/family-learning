@@ -244,6 +244,8 @@ class NativeQuietDriverSourceTests(unittest.TestCase):
         self.assertNotIn('region =', drag)
         self.assertIn('menu.performActionForItem(at: index)', select)
         self.assertIn('as? NSPopUpButton', select)
+        self.assertIn('"hit_chain": chain', select)
+        self.assertIn('"controls": described', select)
         self.assertNotIn('Binding', select)
 
 
