@@ -3575,16 +3575,23 @@ def _school_folded_originals(plan):
     return found
 
 
+def _school_folded_message(store, c, child_id, ref):
+    """A folded original's own saved message (source, message) by its own ref, through the existing same-child guard; else None."""
+    ref=str(ref or '');parts=ref[8:].rsplit(':',1) if ref.startswith('message:') else []
+    if len(parts)!=2 or not all(parts): return None
+    try: return store._message_context(c,dict(child_id=child_id,source_id=parts[0],message_id=parts[1]))
+    except AgentError: return None
+
+
 def _school_folded_own(store, c, child_id, ref):
     """A folded original's own saved message, read through the same child/source guard: its time, sender and publisher.
 
     Unknown stays unknown (None): a missing, other-child or unreadable message never borrows another message's time, and a
     date-only time stays that date (never 00:00); a full time is normalized as every publication's sending time is.
     """
-    ref=str(ref or '');parts=ref[8:].rsplit(':',1) if ref.startswith('message:') else []
-    if len(parts)!=2 or not all(parts): return dict(time=None,sender=None,publisher=None)
-    try: source,msg=store._message_context(c,dict(child_id=child_id,source_id=parts[0],message_id=parts[1]))
-    except AgentError: return dict(time=None,sender=None,publisher=None)
+    found=_school_folded_message(store,c,child_id,ref)
+    if found is None: return dict(time=None,sender=None,publisher=None)
+    source,msg=found
     from family_agenda import exact_day,sent_at
     raw=str(msg.get('time') or '').strip()
     return dict(time=exact_day(raw) or sent_at(raw) or None,sender=str(msg.get('sender') or '').strip() or None,
@@ -3608,6 +3615,35 @@ def school_folded_provenance(store, c, row):
             minute=stamp[:16].replace('T',' ') if len(stamp)>10 else ''
             for line in _school_folded_lines({'school_folded':[dict(change=entry.get('change'),originals=[dict(original)])]}):
                 found.setdefault(line,dict(time=minute,sender=own['sender'] or '',ref=original['ref']))
+    return found
+
+
+_SCHOOL_FOLDED_ROLE = {'cancel':'取消依据','update':'后到更正','append':'后到补充','same':'后到提醒','earlier':'先前提醒','document':'附件要求'}
+
+
+def school_folded_publications(store, c, row):
+    """Read only: each later original folded into this pending card as one more of its publications, marked a later notice.
+
+    Identity is the folded original's own ref; its source name, sender and sending time are read only from that saved message
+    of this same child (the guard every publication reads through), never the first notice, the saved banner or the reply's
+    evidence. A missing, other-child or invalid message adds nothing (its line keeps an unknown time). pending=True keeps it
+    out of the card's adopted originals: it is never the task, print or check basis. Nothing is written.
+    """
+    try: plan=json.loads(row['plan'] or '{}')
+    except (TypeError,ValueError): return []
+    from family_agenda import exact_day,sent_at
+    found,seen=[],set()
+    for entry in plan.get('school_folded') or [] if isinstance(plan,dict) else []:
+        if not isinstance(entry,dict): continue
+        role=_SCHOOL_FOLDED_ROLE.get(str(entry.get('change') or 'same'),'后续通知')
+        for original in entry.get('originals') or []:
+            ref=str(original.get('ref') or '') if isinstance(original,dict) else ''
+            if not ref or ref in seen: continue
+            own=_school_folded_message(store,c,row['child_id'],ref)
+            if own is None: continue
+            seen.add(ref);source,msg=own;raw=str(msg.get('time') or '').strip()
+            found.append(dict(ref=ref,source_name=str(source['name'] or ''),sender=str(msg.get('sender') or ''),
+                              time=exact_day(raw) or sent_at(raw),pending=True,role='folded_follow_up',label=role+'（后续通知，未采用）'))
     return found
 
 

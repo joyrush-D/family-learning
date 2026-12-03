@@ -497,7 +497,7 @@ function groveFollowUps(r){
  return raw.map(f=>{
   if(!f||typeof f!=='object')return null;
   const text=String(f.text??'').trim();if(!text)return null;
-  return {label:String(f.label??'').trim()||'后续通知',time:String(f.time??'').trim(),text};
+  return {label:String(f.label??'').trim()||'后续通知',time:String(f.time??'').trim(),text,sender:String(f.sender??'').trim(),ref:String(f.ref??'').trim()};
  }).filter(Boolean).sort((a,b)=>(a.time||'').localeCompare(b.time||''));
 }
 function groveFollowUpKind(label){
@@ -514,13 +514,16 @@ function groveFollowUpsHintHTML(r){
  const n=groveFollowUps(r).length;if(!n)return '';
  return `<span class="grove-followups-hint" data-grove-followups="${n}">后续通知 ${n} 条 · 查看 ›</span>`;
 }
-function groveFollowUpsSectionHTML(r){
+function groveFollowUpsSectionHTML(r,childID){
  const list=groveFollowUps(r);if(!list.length)return '';
  return `<section class="grove-card grove-followups" data-grove-followups data-follow-ups="1" aria-label="后续通知 ${list.length} 条"><h3>后续通知（${list.length}）</h3>`
   +`<ul class="grove-followups-list">${list.map(f=>`<li class="grove-followup" data-followup>`
    +`<span class="grove-followup-time">${esc(groveFollowUpTime(f.time))}</span>`
    +`<span class="grove-followup-label is-${groveFollowUpKind(f.label)}">${esc(f.label)}</span>`
-   +`<span class="grove-followup-text">${esc(f.text)}</span></li>`).join('')}</ul></section>`;
+   +(f.sender?`<span class="grove-followup-who">${esc(f.sender)}</span>`:'')
+   +`<span class="grove-followup-text">${esc(f.text)}</span>`
+   // 它自己的原消息：沿用既有原消息按钮，不带事项id（未采用，不当本事项来源/依据）；身份不属本孩子就不给按钮。
+   +(f.ref&&childID&&schoolMessageIdentity(f.ref,childID)?`<button type="button" data-school-original-ref="${esc(f.ref)}" data-school-original-child="${esc(childID)}" data-school-original-pending="1">看原消息</button>`:'')+`</li>`).join('')}</ul></section>`;
 }
 
 // ———— Build 314：≥1200 三栏（集合 rail / 三列看板 / 常显详情）；900–1199 两列 + 右侧抽屉；<900 单列 + 底部拉起详情。
@@ -895,7 +898,7 @@ function groveDetailHTML(r){
   +(completeBits?`<section class="grove-card grove-detail-standard"><h3>完成标准</h3>${completeBits}</section>`:'')
   +(plan.length?`<section class="grove-card grove-plan-card" data-grove-plan-lines data-family-plan="1"><h3>${esc(grovePlanLabel(r))}</h3><ul class="grove-plan-list">${plan.map(l=>`<li>${esc(l)}</li>`).join('')}</ul></section>`:'')
   +groveProgressSectionHTML(r)
-  +groveFollowUpsSectionHTML(r)
+  +groveFollowUpsSectionHTML(r,childID)
   +(r.same_affair?.state==='uncertain'&&r.same_affair.note?`<p class="grove-unclear" role="note" data-same-affair="uncertain">${esc(r.same_affair.note)}</p>`:'')
   +groveVersionHTML(r.version)
   +sourcesSection
