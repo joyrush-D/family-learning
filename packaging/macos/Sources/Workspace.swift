@@ -1594,12 +1594,53 @@ struct FitProbe: ViewModifier {
 }
 
 /// 错题本：左栏是可选中的错题（按编号），右栏是所选那一道；空本和有错题时都能直接记一道。
+/// 错题本/学习进展同一紧凑筛选：科目、记录日（day，不是更正时间）与服务端同一规则得出的状态；只过滤显示，不改记录。
+struct RecordFilterBar: View {
+    let subjects: [String]
+    let days: [String]
+    let states: [String]
+    @Binding var subject: String
+    @Binding var day: String
+    @Binding var state: String
+    let prefix: String
+    var body: some View {
+        HStack(spacing: 6) {
+            Picker("科目", selection: $subject) { Text("全部科目").tag(""); ForEach(subjects, id: \.self) { Text($0).tag($0) } }
+                .labelsHidden().pickerStyle(.menu).probe(prefix + "-filter-subject", text: subject)
+            Picker("记录日", selection: $day) { Text("全部日期").tag(""); ForEach(days, id: \.self) { Text($0).tag($0) } }
+                .labelsHidden().pickerStyle(.menu).probe(prefix + "-filter-day", text: day)
+            if !states.isEmpty {
+                Picker("状态", selection: $state) { Text("全部状态").tag(""); ForEach(states, id: \.self) { Text($0).tag($0) } }
+                    .labelsHidden().pickerStyle(.menu).probe(prefix + "-filter-state", text: state)
+            }
+        }
+        .controlSize(.small)
+    }
+}
+
 struct WrongList: View {
     @ObservedObject var store: WorkspaceStore
+    @State var subject = ""
+    @State var day = ""
+    @State var state = ""
+    var groups: [WrongGroup] {
+        store.wrongGroups.filter { subject.isEmpty || $0.subject == subject }
+            .map { g in WrongGroup(subject: g.subject, items: g.items.filter { (day.isEmpty || $0.day == day) && (state.isEmpty || ($0.state ?? "待订正") == state) }) }
+            .filter { !$0.items.isEmpty }
+    }
     var body: some View {
         List(selection: Binding(get: { store.record }, set: { store.record = $0 })) {
             if store.current != nil { PhotoImportSection(store: store).listRowSeparator(.hidden); addRow.listRowSeparator(.hidden) }
-            ForEach(store.wrongGroups, id: \.subject) { group in
+            if !store.wrongGroups.isEmpty {
+                let items = store.wrongGroups.flatMap(\.items)
+                RecordFilterBar(subjects: store.wrongGroups.map(\.subject), days: Array(Set(items.map(\.day))).sorted(by: >),
+                                states: Array(Set(items.map { $0.state ?? "待订正" })).sorted(), subject: $subject, day: $day, state: $state, prefix: "wrong")
+                    .listRowSeparator(.hidden)
+                if groups.isEmpty {
+                    Text("没有符合筛选的错题；换一个科目、日期或状态。").font(Palette.small).foregroundStyle(Palette.ink2).listRowSeparator(.hidden).probe("wrong-filter-empty")
+                }
+            }
+            ForEach(groups, id: \.subject) { group in
                 Section {
                     ForEach(group.items) { r in
                         WrongRow(record: r, selected: store.record == r.id).tag(r.id).probe("wrong-row-\(r.id)", text: r.title + " " + (r.state ?? ""))
@@ -2025,7 +2066,9 @@ struct LearningList: View {
     /// 适用状态只读服务端同一 learning_view 推导的 state；普通进展只按科目分组、按记录日排列。
     @State var filter = "all"
     @State var dayFilter = ""
+    @State var subjectFilter = ""
     func keep(_ e: LearningEntry) -> Bool {
+        if !subjectFilter.isEmpty && e.subject != subjectFilter { return false }
         if !dayFilter.isEmpty && e.day != dayFilter { return false }
         switch filter {
         case "todo": return e.state == "待订正"
@@ -2053,7 +2096,11 @@ struct LearningList: View {
                     Text("数学知识包未安装或版本不符：原错题、订正和清单照常可用，暂不能做知识点诊断。").font(Palette.small).foregroundStyle(Palette.ink2)
                         .fixedSize(horizontal: false, vertical: true).listRowSeparator(.hidden).probe("learning-pack", text: "知识包未安装")
                 }
-                ForEach(l.subjects, id: \.subject) { s in
+                Picker("科目", selection: $subjectFilter) {
+                    Text("全部科目").tag("")
+                    ForEach(l.subjects.map(\.subject), id: \.self) { Text($0).tag($0) }
+                }.labelsHidden().pickerStyle(.menu).controlSize(.small).listRowSeparator(.hidden).probe("learning-filter-subject", text: subjectFilter)
+                ForEach(l.subjects.filter { subjectFilter.isEmpty || $0.subject == subjectFilter }, id: \.subject) { s in
                     Section {
                         ForEach(s.evidence.filter(keep)) { e in LearningCard(store: store, entry: e).tag(e.record_id).listRowSeparator(.hidden) }
                         if filter == "all" || filter == "progress" {
