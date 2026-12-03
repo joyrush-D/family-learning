@@ -1878,7 +1878,9 @@ document.addEventListener('click',e=>{
  if(b.dataset.todayCapture){const c=data.children.find(c=>c.id===b.dataset.todayCapture);if(!c)return;$('#add').click();if(!$('#recordDialog').open)return;const f=$('#recordForm');f.elements.child.value=c.name;transcriptChildExplicit=true;f.elements.category.value='学习进展';$('#recordDialog h2').textContent='记学习 · '+c.name;f.elements.note.placeholder='今天学了什么？哪里顺利或卡住了？是自己完成，还是有人帮忙？也可以记录孩子的原话。';recordDraftBaseline=recordDraftState();}
 });
 
-function agentTime(value){return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'尚未记录或时间待核对'}
+// A saved time shows only what it records: a plain YYYY-MM-DD stays that calendar date (never moved through UTC/local, never given a clock);
+// a value without its own HH:MM, empty or unparseable stays unknown; a full timestamp keeps its local month/day hour:minute as before.
+function agentTime(value){const day=typeof value==='string'&&/^(\d{4})-(\d{2})-(\d{2})$/.exec(value);if(day){const at=new Date(Date.UTC(+day[1],day[2]-1,+day[3]));return at.getUTCFullYear()===+day[1]&&at.getUTCMonth()===day[2]-1&&at.getUTCDate()===+day[3]?at.toLocaleString('zh-CN',{month:'numeric',day:'numeric',timeZone:'UTC'}):'尚未记录或时间待核对'}return value&&/\d:\d\d/.test(value)&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'尚未记录或时间待核对'}
 function agentPending(childID){return (data.agent?.items||[]).filter(x=>(x.state==='pending'&&!x.historical||x.legacy_review)&&(!childID||x.child_id===childID)&&(!x.plan?.exam_result_pending||data.tasks.some(t=>t.id===x.task_id&&!taskClosed(t))))}
 // School evidence uses the existing record form and source key; it never completes a task.
 function resetSchoolRecord(){

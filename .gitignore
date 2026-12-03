@@ -437,3 +437,4 @@
 
 !/family_cleanup_pending.py
 !/test_cleanup_pending.py
+!/test_agent_time_ui.cjs
