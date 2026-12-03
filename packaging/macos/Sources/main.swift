@@ -11,6 +11,20 @@ let smoke = CommandLine.arguments.contains("--smoke-test")
 /// 事件直接交给本测试窗口，每一步前后核对前台应用 PID 与启动时相同。正常 App 和其他测试模式行为不变。
 let quietNativeTest = smoke && environment["FAMILY_DESKTOP_TEST_SURFACE"] == "native" && environment["FAMILY_DESKTOP_TEST_NO_ACTIVATE"] == "1"
 let launchFrontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+/// 安静测试：直接记本 App 自己是否被激活（didBecomeActive 次数与时间），在 NSApplication.run 之前安装。
+/// 家长在测试期间切换其他应用不算本 App 抢焦点，只记录 external_front_changed。
+var ownActivationCount = 0
+var ownActivationTimes: [Double] = []
+func installOwnActivationProbe() {
+    guard quietNativeTest else { return }
+    NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        ownActivationCount += 1; ownActivationTimes.append(Date().timeIntervalSince1970)
+    }
+}
+func ownFocusState() -> [String: Any] {
+    ["own_activation_count": ownActivationCount, "own_active_now": NSApp.isActive, "own_active_ever": ownActivationCount > 0,
+     "own_activation_times": ownActivationTimes, "own_pid": ProcessInfo.processInfo.processIdentifier]
+}
 /// 安静模式把合成事件直接交给本测试窗口（不经应用事件队列的激活路径）；其他模式仍按原来投递到应用队列。
 /// 显示窗口的唯一入口。正常与其他测试模式：原样 makeKeyAndOrderFront。安静原生测试：不前置、不激活、不在任何屏幕上出现——
 /// 窗口全透明、不接收家长的真实鼠标、移到所有屏幕之外，只 orderBack 进窗口列表，使 SwiftUI 照常布局、命中与 cacheDisplay 快照；
@@ -2073,6 +2087,7 @@ extension AppDelegate {
                 if let width = step["width"] as? Double { window.setContentSize(NSSize(width: width, height: step["height"] as? Double ?? 860)); await sleep(0.8) }
                 quietSweep()
                 let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+                let activationsBefore = ownActivationCount
                 let windowsBefore = quietNativeTest ? quietWindowStates() : []
                 var result = await nativeStep(step)
                 quietSweep()
@@ -2085,8 +2100,14 @@ extension AppDelegate {
                     if !quietWindowsHidden(windowsBefore) || !quietWindowsHidden(windowsAfter) {
                         result["ok"] = false; result["error"] = "a test window was on screen, opaque or accepted real mouse events during a quiet native step"
                     }
-                    if frontBefore != launchFrontPID || frontAfter != launchFrontPID || frontAfter == ProcessInfo.processInfo.processIdentifier {
-                        result["ok"] = false; result["error"] = "foreground application changed during a quiet native step"
+                    // 本 App 抢焦点才失败：这一步里本 App 被激活过、现在是 active，或步前/步后前台就是本 App。
+                    // 其他应用之间的切换（家长正常用电脑）只记录，不算失败。
+                    let own = ProcessInfo.processInfo.processIdentifier
+                    for (k, v) in ownFocusState() { result[k] = v }
+                    result["own_activations_during_step"] = ownActivationCount - activationsBefore
+                    result["external_front_changed"] = frontBefore != frontAfter && frontBefore != own && frontAfter != own
+                    if ownActivationCount != activationsBefore || NSApp.isActive || frontBefore == own || frontAfter == own {
+                        result["ok"] = false; result["error"] = "this test app became active or frontmost during a quiet native step"
                     }
                 }
                 results.append(["name": name, "result": result])
@@ -2096,6 +2117,7 @@ extension AppDelegate {
                 }
             }
         }
+        if quietNativeTest { emit(["state": "quiet_native_final", "own_focus": ownFocusState(), "windows": quietWindowStates()]) }
         emit(["state": "native_loaded", "steps": results, "events": testEvents, "main_frame_loads": mainLoads,
               "isolation": ["support_is_default": supportDirectory().path == defaultSupportDirectory().path, "frame_autosave": window.frameAutosaveName]])
         finishSmoke()
@@ -2111,6 +2133,7 @@ MainActor.assumeIsolated {
     let delegate = AppDelegate()
     application.delegate = delegate
     application.setActivationPolicy(.regular)
+    installOwnActivationProbe()
     application.run()
     _ = delegate
 }
