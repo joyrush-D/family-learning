@@ -1043,5 +1043,28 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual(status, 400, bad)
 
 
+    def test_progress_originals_and_full_note_reopen_from_the_learning_card(self):
+        """人工进展附照片与原音：同一原记录在学习进展条目里带回原件（真实类型）与完整原话；原件字节一致；不串孩子、不当错题。"""
+        import hashlib
+        audio = self.upload('虚构口述.wav', WAV)
+        photo = self.upload('虚构进展.png', PNG)
+        long = '今天分数应用题在提示后能解释单位1。' + '孩子自己又讲了一遍。' * 80
+        status, saved = self.request('/api/record', dict(child='示例甲', day='2026-12-02', category='学习进展', subject='数学',
+                                     title='分数应用题观察', note=long, attachments=[photo, audio], request_key=uuid.uuid4().hex))
+        self.assertEqual(status, 200, saved)
+        entry = next(e for s in self.learning('示例甲') for e in (s.get('progress') or []) if e['record_id'] == saved['record_id'])
+        self.assertEqual((entry['attachments'], entry['day'], entry['full_note']), ([photo, audio], '2026-12-02', long))
+        self.assertEqual([(o['id'], o['mime']) for o in entry['originals']], [(photo, 'image/png'), (audio, 'audio/wav')])
+        c = HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+        try:
+            c.request('GET', '/upload/' + audio, headers={'X-Family-Token': app.TOKEN})
+            body = c.getresponse().read()
+        finally:
+            c.close()
+        self.assertEqual(hashlib.sha256(body).hexdigest(), hashlib.sha256(WAV).hexdigest())
+        self.assertFalse(any(e['record_id'] == saved['record_id'] for s in self.learning('示例乙') for e in (s.get('progress') or [])))
+        self.assertEqual(self.manual(), [])
+
+
 if __name__ == '__main__':
     unittest.main()

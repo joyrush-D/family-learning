@@ -2104,7 +2104,7 @@ struct LearningList: View {
                     Section {
                         ForEach(s.evidence.filter(keep)) { e in LearningCard(store: store, entry: e).tag(e.record_id).listRowSeparator(.hidden) }
                         if filter == "all" || filter == "progress" {
-                            ForEach((s.progress ?? []).filter { dayFilter.isEmpty || $0.day == dayFilter }) { p in ProgressCard(entry: p).listRowSeparator(.hidden) }
+                            ForEach((s.progress ?? []).filter { dayFilter.isEmpty || $0.day == dayFilter }) { p in ProgressCard(store: store, entry: p).listRowSeparator(.hidden) }
                         }
                         if !s.course.isEmpty && filter == "all" { CourseCard(entries: s.course).listRowSeparator(.hidden) }
                     } header: {
@@ -2178,7 +2178,9 @@ struct LearningCard: View {
 
 /// 普通学习进展：家长人工记的观察，按记录日显示；不是错题，不算答错或掌握。
 struct ProgressCard: View {
+    @ObservedObject var store: WorkspaceStore
     let entry: LearningEntry
+    var text: String { (entry.full_note?.isEmpty == false ? entry.full_note : nil) ?? entry.note }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -2186,8 +2188,18 @@ struct ProgressCard: View {
                 Spacer(minLength: 6)
                 Badge(text: "进展 · " + entry.day, tone: Palette.paper2, ink: Palette.ink2)
             }
-            if entry.note != entry.title {
-                Text(entry.note).font(Palette.small).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+            if text != entry.title {
+                Text(text).font(Palette.small).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            // 同一原记录的原件：按上传时的真实类型称呼，经原“打开原件”同一窗口读取/播放；未知类型只称原件。
+            if let originals = entry.originals, !originals.isEmpty {
+                FlowRow(spacing: 8, lineSpacing: 6) {
+                    ForEach(Array(originals.enumerated()), id: \.offset) { n, o in
+                        Button((o.mime.hasPrefix("image/") ? "看原图 " : o.mime.hasPrefix("audio/") ? "听原音 " : o.mime.hasPrefix("video/") ? "看原视频 " : "打开原件 ") + o.name) {
+                            store.openDocument(store.client.url("/upload/" + o.id), entry.title + " · " + o.name)
+                        }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("progress-original-\(entry.record_id)-\(n)", text: o.mime)
+                    }
+                }
             }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)

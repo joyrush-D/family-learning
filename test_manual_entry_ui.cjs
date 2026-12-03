@@ -119,9 +119,25 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await panel.locator('[data-manual-fill="observation"]').click();
         assert.match(await panel.locator('[data-manual-field="observation"]').inputValue(), /单位1/);
         await panel.locator('[data-manual-field="subject"]').fill('数学');
+        // 进展同时附一张虚构照片（与上面已选的原音一起作为同一原记录的原件）
+        const progressPhoto = pngOf(120, 90);
+        await panel.locator('[data-manual-photo]').setInputFiles({name: '虚构进展.png', mimeType: 'image/png', buffer: progressPhoto});
+        await panel.locator('[data-manual-photo-preview] img').waitFor();
         await panel.locator('[data-manual-save]').click();
         await p.locator('[data-progress-record]', {hasText: '解释单位1'}).waitFor();
         assert.equal(await p.locator('[data-progress-record]', {hasText: '解释单位1'}).count(), 1, 'one progress card');
+        // 刷新后在同一主卡重开两份原件，并与上传原文件逐字节比对
+        await p.reload();
+        await p.locator('[data-grove-tab="learning"]').first().click();
+        const progressCard = p.locator('[data-progress-record]', {hasText: '解释单位1'});
+        await progressCard.locator('[data-progress-originals] .upload-item').nth(1).waitFor();
+        const hrefs = await progressCard.locator('[data-progress-originals] .upload-name a').evaluateAll(as => as.map(a => a.href));
+        assert.equal(hrefs.length, 2);
+        const digest = b => require('node:crypto').createHash('sha256').update(b).digest('hex');
+        const got = [];
+        for (const href of hrefs) got.push(digest(await (await p.request.get(href)).body()));
+        assert.deepEqual(got.sort(), [digest(progressPhoto), digest(wav)].sort());
+        assert.equal(await progressCard.locator('[data-progress-originals] audio').count(), 1, 'the original audio plays in place');
         await proof(p, `manual-${width}-learning`);
         // 主模式“错题本”：默认记错题；普通进展不进错题本
         await p.locator('[data-grove-tab="wrong"]').first().click();

@@ -140,8 +140,11 @@ struct LearningEntry: Decodable, Hashable, Identifiable {
     let kind: String; let record_id: Int; let subject: String; let day: String; let title: String; let note: String
     let source: String?; let state: String?; let task_id: String?; let task_title: String?
     let topics: [LearningTopic]?; let lines: [[String]]?; let next: String?; let created: String?
+    /// 进展的同一原记录原件（较早后台没有）与超过600字时的完整原话。
+    let attachments: [String]?; let originals: [LearningOriginal]?; let full_note: String?
     var id: String { kind + "-\(record_id)" }
 }
+struct LearningOriginal: Decodable, Hashable { let id: String; let name: String; let mime: String }
 struct LearningSubject: Decodable, Hashable { let subject: String; let course: [LearningEntry]; let evidence: [LearningEntry]; let progress: [LearningEntry]? }
 struct LearningPack: Decodable, Hashable { let installed: Bool; let message: String }
 struct Learning: Decodable, Hashable { let subjects: [LearningSubject]; let pack: LearningPack }

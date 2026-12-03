@@ -908,8 +908,12 @@ def learning_view(c,child,ts):
         if (r['category']=='学习进展' and r['source']=='家长网页记录' and not r['followup_kind'] and r['related_record_id'] is None
                 and not r['linked_task_id']):
             note=str(r['note'] or '')
+            # 同一原记录的原件（原 uploads 表的名称/类型/大小，不复制）与超过600字时的完整原话，供主卡就地重开。
+            atts=json.loads(r['attachments'] or '[]')
+            originals=[dict(id=u['id'],name=u['name'],mime=u['mime'],size=u['size']) for u in (c.execute('SELECT id,name,mime,size FROM uploads WHERE id=?',(i,)).fetchone() for i in atts) if u]
             entries.append(dict(kind='progress',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',
-                                note=note[:600],note_truncated=len(note)>600,created=r['created'] or ''))
+                                note=note[:600],note_truncated=len(note)>600,created=r['created'] or '',attachments=atts,originals=originals,
+                                full_note=note if len(note)>600 else ''))
             continue
         if r['source']!=family_wrong_review.SOURCE: continue
         later=sorted(followups.get(r['id'],[]),key=lambda f:(f['created'] or '',f['id']))
