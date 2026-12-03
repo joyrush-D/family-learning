@@ -66,13 +66,14 @@ extension Color {
 enum ListMode: String, CaseIterable, Identifiable { case calendar = "日历", wrong = "错题本", learning = "学习进展"; var id: String { rawValue } }
 
 enum SheetKind: Identifiable {
-    case feedback(DayItem), oral, wrong(DayItem, SavedRecord), correction(SavedRecord), addWrong, taskWrong(DayItem), source(DayItem, Publication, String)
+    case feedback(DayItem), oral, wrong(DayItem, SavedRecord), correction(SavedRecord), recognize(SavedRecord), addWrong, taskWrong(DayItem), source(DayItem, Publication, String)
     var id: String {
         switch self {
         case .feedback(let i): return "feedback-" + i.id
         case .oral: return "oral"
         case .wrong(let i, let r): return "wrong-\(i.id)-\(r.id)"
         case .correction(let r): return "correction-\(r.id)"
+        case .recognize(let r): return "recognize-\(r.id)"
         case .addWrong: return "wrong-add"
         case .taskWrong(let i): return "wrong-task-" + i.id
         case .source(let i, let p, _): return "source-\(i.id)-" + p.ref
@@ -1820,7 +1821,10 @@ struct RecordDetail: View {
                             if let line = f.evidenceLine { Text(line).font(Palette.small).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).probe("followup-evidence-\(f.id)", text: line) }
                         }
                     }
-                    Button("记订正") { store.sheet = .correction(r); store.sheetDirty = false }.buttonStyle(GroveButtonStyle()).probe("wrong-correct-\(r.id)")
+                    FlowRow(spacing: 8, lineSpacing: 6) {
+                        Button("记订正") { store.sheet = .correction(r); store.sheetDirty = false }.buttonStyle(GroveButtonStyle()).probe("wrong-correct-\(r.id)")
+                        Button("改识别（题面/原答）") { store.sheet = .recognize(r); store.sheetDirty = false }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-recognize-\(r.id)")
+                    }
                 }
             }
             .padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 40)
@@ -4587,6 +4591,7 @@ struct SheetHost: View {
         case .oral: OralSheet(store: store)
         case .wrong(let item, let record): WrongSheet(store: store, item: item, record: record)
         case .correction(let record): CorrectionSheet(store: store, record: record)
+        case .recognize(let record): RecognitionSheet(store: store, record: record)
         case .addWrong: WrongAddSheet(store: store)
         case .taskWrong(let item): WrongAddSheet(store: store, item: item)
         case .source(let item, let p, let child): SourceSheet(store: store, item: item, publication: p, child: child)
@@ -4974,6 +4979,65 @@ struct FeedbackSheet: View {
             let body: [String: Any] = ["task_id": item.task_id, "child": store.childName, "note": note, "attachments": ids,
                                        "complete": false, "request_key": save.key, "day": store.view?.today ?? store.day]
             await store.finish(await store.client.post("/api/task/feedback", body), save, done: "反馈已保存在这一项下。")
+        }
+    }
+}
+
+/// 修正识别错处（不是孩子订正）：同一条原错题分别改题面或孩子原答，另一栏不动；原图、旧文字与修改历史保留，旧知识点判断变历史。
+/// 原文不能无损拆分时只给整段编辑；原文在这里被截断时不允许整段保存，避免丢字。
+struct RecognitionSheet: View {
+    @ObservedObject var store: WorkspaceStore
+    let record: SavedRecord
+    @StateObject var save = SaveState()
+    @State var question = ""
+    @State var answer = ""
+    @State var whole = ""
+    @State var wholeMode = false
+    @State var loaded = false
+
+    static func line(_ note: String, _ prefix: String) -> String? {
+        let hits = note.components(separatedBy: "\n").filter { $0.hasPrefix(prefix) }
+        return hits.count == 1 ? String(hits[0].dropFirst(prefix.count)) : nil
+    }
+    var origQ: String? { Self.line(record.note, "题面：") }
+    var origA: String? { Self.line(record.note, "学生原答：") }
+    var changed: Bool { wholeMode ? whole != record.note : (question != (origQ ?? "") || answer != (origA ?? "")) }
+
+    var body: some View {
+        SheetFrame(store: store, save: save, title: "改识别错处", context: "\(store.childName) · \(record.title)（不是订正；原图和修改历史保留）",
+                   dirty: changed, canSave: changed && !(wholeMode && record.note_truncated), saveTitle: "保存更正", onSave: submit) {
+            Section {
+                if wholeMode {
+                    TextField("整段正文", text: $whole, axis: .vertical).lineLimit(4...10).probe("recognize-whole")
+                    Text("原文无法无损拆成题面和原答，只能整段编辑；不会猜字段。").font(.caption).foregroundStyle(Palette.ink2)
+                    if record.note_truncated { Text("原文较长、这里没有全部显示，不能在此整段保存。").font(.caption).foregroundStyle(Palette.coralInk) }
+                } else {
+                    TextField("题面", text: $question, axis: .vertical).lineLimit(1...4).probe("recognize-question")
+                    TextField("孩子原答", text: $answer, axis: .vertical).lineLimit(1...3).probe("recognize-answer")
+                    Text("只改识别错的那一栏，另一栏保持原样。").font(.caption).foregroundStyle(Palette.ink2)
+                }
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            question = origQ ?? ""; answer = origA ?? ""; whole = record.note
+            wholeMode = origQ == nil && origA == nil
+        }
+    }
+
+    func submit() {
+        save.busy = true; save.message = ""; save.conflict = false; save.login = false
+        var body: [String: Any] = ["record_id": record.id, "child": store.childName, "expected_created": record.created]
+        if wholeMode { body["whole_note"] = whole }
+        else {
+            if question != (origQ ?? "") { body["question"] = question }
+            if answer != (origA ?? "") { body["answer"] = answer }
+        }
+        Task {
+            let out = await store.client.post("/api/wrong/correct", body)
+            if case .refused(_, _, let code) = out, code == "whole_note_required" { wholeMode = true; whole = record.note }
+            await store.finish(out, save, done: "识别更正已保存在同一条错题上。")
         }
     }
 }
