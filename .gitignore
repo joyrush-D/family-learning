@@ -255,6 +255,7 @@
 !/wrong-review.js
 !/wrong-review.css
 !/test_wrong_review_ui.cjs
+!/test_manual_entry_ui.cjs
 !/family_photo_batch.py
 !/test_photo_batch.py
 !/test_photo_batch_ui.cjs
