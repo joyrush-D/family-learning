@@ -871,8 +871,8 @@ function openFixInline(host, id, stateWord) {
   if (!rec) { host.innerHTML = '<p class="error">这条原记录还没读到，请刷新后再试。</p>'; return; }
   const full = rec.note || '', q = noteLine(full, '题面：'), a = noteLine(full, '学生原答：');
   // 两行都还没有（如零文字框题）：仍给题面/原答两栏，保存时把家长填写的行加在完整原文前面整段提交，原文一字不删、不猜字段。
-  const compose = q === null && a === null;
-  const fx = {question: q ?? '', answer: a ?? '', whole: null, msg: '', busy: false};
+  const compose = !String(full).split('\n').some(l => l.startsWith('题面：') || l.startsWith('学生原答：'));
+  const fx = {question: q ?? '', answer: a ?? '', whole: !compose && q === null && a === null ? full : null, msg: '', busy: false};
   const region = rec.wrong_region && rec.wrong_region.current ? rec.wrong_region : null;
   const photo = region ? region.upload_id : (rec.attachments || [])[0];
   const paint = () => {
