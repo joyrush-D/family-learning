@@ -590,6 +590,9 @@ class Store:
                 "AND followup_kind IN ('订正','复测','独立复测')")}
         picked = []
         for row in rows:
+            # 与错题汇总同一当前依据：待核/家长核定不算错不计；识别更正过的旧知识点提示只作历史，不进当前样题/建议/变式。
+            if family_taxonomy.pending_reason(row['note']) or family_taxonomy.topics_stale(row['note']):
+                continue
             saved_id, saved_name = side.get(row['id'], ('', ''))
             hit = (topic_id and saved_id == topic_id) or (not topic_id and saved_name == display)
             if not hit and line.search(row['note'] or ''):

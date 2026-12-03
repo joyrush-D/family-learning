@@ -1091,5 +1091,30 @@ class ManualEntryTest(unittest.TestCase):
         self.assertNotIn('wrong_region', rows[plain['saved'][0]['id']])
 
 
+    def test_topic_items_keep_only_current_basis_records(self):
+        """同知识点下：识别更正过的旧题（待核、再核定仍错也一样）不进当前知识点样题/建议/变式；独立的当前同知识点题照常计入。"""
+        def save(label):
+            status, out = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex,
+                                       items=[{'label': label, 'text': '5＋2=', 'answer': '3', 'topic_hint': '加法'}]))
+            self.assertEqual(status, 200, out)
+            return out['saved'][0]['id']
+        corrected, current = save('第1题'), save('第2题')
+        before = json.dumps(self.request('/api/wrong/topic?name=' + quote('加法'))[1], ensure_ascii=False)
+        self.assertIn('第1题', before)
+        self.assertIn('第2题', before)
+        rec = next(r for r in self.manual() if r['id'] == corrected)
+        status, fixed = self.request('/api/wrong/correct', dict(record_id=corrected, child='示例甲', expected_created=rec['created'], question='5−2='))
+        self.assertEqual(status, 200, fixed)
+        after = json.dumps(self.request('/api/wrong/topic?name=' + quote('加法'))[1], ensure_ascii=False)
+        self.assertNotIn('第1题', after)
+        self.assertIn('第2题', after)
+        status, still = self.request('/api/wrong/correct', dict(record_id=corrected, child='示例甲', expected_created=fixed['created'], verdict='wrong'))
+        self.assertEqual(status, 200, still)
+        again = json.dumps(self.request('/api/wrong/topic?name=' + quote('加法'))[1], ensure_ascii=False)
+        self.assertNotIn('第1题', again)
+        self.assertIn('第2题', again)
+        self.assertIn('5＋2', next(r for r in self.request('/api/state')[1]['records'] if r['id'] == corrected)['note'].replace('题面：5−2=', '') or '5＋2')
+
+
 if __name__ == '__main__':
     unittest.main()
