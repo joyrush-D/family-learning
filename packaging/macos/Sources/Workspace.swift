@@ -5201,6 +5201,10 @@ struct WrongAddSheet: View {
     /// 订正和“看不清原因”按需展开，日常只看题面与孩子原答。
     @State var more = false
     @State var photos: [URL] = []
+    /// 所选原图与家长拖出的一道题范围（相对坐标，与网页/原作业框题同一规则：至少16像素）；不调用模型。
+    @State var photoImage: NSImage?
+    @State var pixels = CGSize.zero
+    @State var region: CGRect?
     @State var uploaded: [String: String] = [:]
     @State var uploadKeys: [String: String] = [:]
     @State var picking = false
@@ -5257,6 +5261,29 @@ struct WrongAddSheet: View {
                     Button(photos.isEmpty ? "照片…" : "换照片…") { pick() }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-photo")
                 }
                 ForEach(photos, id: \.self) { url in Text("照片（原图原样保留）：" + url.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle).probe("wrong-add-photo-name", text: url.lastPathComponent) }
+                if let img = photoImage, !progress {
+                    GeometryReader { g in
+                        let size = fitted(img.size, in: g.size)
+                        ZStack(alignment: .topLeading) {
+                            Image(nsImage: img).resizable().frame(width: size.width, height: size.height)
+                            if let r = region {
+                                Rectangle().strokeBorder(Palette.coral400, lineWidth: 3)
+                                    .frame(width: r.width * size.width, height: r.height * size.height)
+                                    .offset(x: r.minX * size.width, y: r.minY * size.height)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 2)
+                            .onChanged { v in region = normalized(v.startLocation, v.location, size) }
+                            .onEnded { v in
+                                let r = normalized(v.startLocation, v.location, size)
+                                region = r.width * pixels.width < 16 || r.height * pixels.height < 16 ? nil : r
+                            })
+                        .probe("wrong-add-photo-stage")
+                    }.frame(height: 220)
+                    Text(region == nil ? "可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。" : "已框出这道题；保存时记原图和范围，原图不变。")
+                        .font(.caption).foregroundStyle(Palette.ink2).probe("wrong-add-region-status", text: region == nil ? "none" : "framed")
+                }
                 if let a = audio {
                     Text((audioRecorded ? "本次录音：" : "所选音频（未经本机录音）：") + a.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle)
                         .probe("wrong-add-audio-name", text: a.lastPathComponent)
@@ -5302,7 +5329,25 @@ struct WrongAddSheet: View {
         picking = true
     }
 
-    func picked(_ result: Result<[URL], Error>) { if case .success(let urls) = result, let first = urls.first { photos = [first] } }
+    func picked(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let first = urls.first else { return }
+        photos = [first]; region = nil; photoImage = nil; pixels = .zero
+        if let data = WorkspaceStore.readPicked(first), let rep = NSBitmapImageRep(data: data) {
+            photoImage = NSImage(data: data); pixels = CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+        }
+    }
+    func fitted(_ image: CGSize, in box: CGSize) -> CGSize {
+        guard image.width > 0, image.height > 0, box.width > 0, box.height > 0 else { return .zero }
+        let scale = min(box.width / image.width, box.height / image.height)
+        return CGSize(width: image.width * scale, height: image.height * scale)
+    }
+    func normalized(_ a: CGPoint, _ b: CGPoint, _ size: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let clamp = { (v: CGFloat) in min(1, max(0, v)) }
+        let x1 = clamp(min(a.x, b.x) / size.width), x2 = clamp(max(a.x, b.x) / size.width)
+        let y1 = clamp(min(a.y, b.y) / size.height), y2 = clamp(max(a.y, b.y) / size.height)
+        return CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+    }
     func audioPicked(_ result: Result<[URL], Error>) {
         if case .success(let urls) = result, let first = urls.first { audio = first; audioRecorded = false; voiceNote = "已选音频；点“转写”得到可改草稿。" }
     }
@@ -5368,6 +5413,10 @@ struct WrongAddSheet: View {
             }
             var row: [String: Any] = ["attachment": photoID, "label": label, "text": text, "answer": answer, "correction": correction]
             if filled(unknown) { row["unknown_reason"] = unknown }
+            if let r = region, !photoID.isEmpty, pixels.width > 0 {
+                row["region"] = ["x": Double(r.minX), "y": Double(r.minY), "width": Double(r.width), "height": Double(r.height),
+                                 "natural_width": Int(pixels.width), "natural_height": Int(pixels.height)]
+            }
             if !audioID.isEmpty { row["audio"] = audioID }
             var body: [String: Any] = ["child": store.childName, "day": day, "subject": cleanSubject, "request_key": save.key, "items": [row]]
             if let item = item {
