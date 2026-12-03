@@ -261,4 +261,43 @@ with tempfile.TemporaryDirectory(prefix='synthetic-study-') as temporary:
         app.save_task(dict(id=pending['task_id'],status='已完成',note='虚构核对完成，仅测试客观学校时段'))
         assert store.snapshot('child-1','2026-09-08')['summary']['available_minutes']==105
 
+        # A parent capture with no saved category: words that only bring/prepare are a 事务 (todo); any learning, including
+        # keyword-free oral homework and learning beside a bring step, stays homework. Same ID, parent actor, words, subject
+        # and parent day; unknown teacher days stay unknown; an explicit later category or plan day still wins.
+        with patch.dict(os.environ, {'FAMILY_DATA':str(data)}):
+            import family_agenda
+            import family_task_focus
+        def capture(text):
+            create=request(title=text,subject='美术',report=dict(text=text,explanation='',excerpt='',goal='',attachments=[],complete_on='',handback_on=''))
+            ident=store.save_item(create)['saved_item_id']
+            assert store.save_item(create)['saved_item_id']==ident  # the same submit replays; never a second item
+            return ident
+        def agenda(ident):
+            found=[x for x in family_agenda.snapshot(app,'2026-09-08','2026-09-20')['inbox'] if x['id']==ident]
+            assert len(found)==1, found
+            return found[0]['agenda']
+        def saved_reports():
+            with app.connect() as c:
+                return {r[0]:(json.loads(r[1] or '{}'),r[2],r[3]) for r in c.execute('SELECT id,report,subject,task_id FROM study_items')}
+        cases={'美术老师说，明天带一盒彩笔':'todo','完成练习册第3页，画出树叶':'homework','观察家里的一盆绿植，说说叶子的形状':'homework',
+               '预习第5课，明天带一盒彩笔':'homework','复习第三单元，请家长签字':'homework','明天带一盒彩笔，今晚不用背诵':'todo'}
+        made={text:capture(text) for text in cases}
+        with app.connect() as c: tasks={t['id']:t for t in app.tasks(c)}
+        reports=saved_reports()
+        for text,category in cases.items():
+            ident=made[text];m=agenda(ident)
+            assert (m['category'],m['scheduled_on'],m['due_on'],m['complete_on'])==(category,'2026-09-08','',''), (text,m)
+            assert sum(t['title']==text for t in tasks.values())==1 and tasks[ident]['source']==family_study.FAMILY_CAPTURE
+            report,subject,task_id=reports[ident]
+            assert (report['text'],report['actor'],subject,task_id)==(text,'parent','美术',ident), report
+        assert family_agenda.work_kind('美术老师说，明天带一盒彩笔',[])['kind']=='errand'
+        assert family_agenda.work_kind('完成练习册第3页，画出树叶',[])['kind']=='craft'
+        # An explicit saved category and plan day win over the words, both ways; saved words and teacher days stay as they were.
+        for n,(text,category) in enumerate((('美术老师说，明天带一盒彩笔','homework'),('完成练习册第3页，画出树叶','todo'))):
+            family_task_focus.save(app,dict(id=made[text],version=0,request_key='synthetic-capture-category-'+str(n),mode='next',
+                next_action='',waiting_for='',review_on='',category=category,scheduled_on='2026-09-10'))
+            m=agenda(made[text])
+            assert (m['category'],m['scheduled_on'],m['due_on'],m['complete_on'])==(category,'2026-09-10','',''), m
+        assert saved_reports()==reports
+
 print('PASS: isolated homework plan, calendar budgets, durable timers, dismiss/pause/restore, stale actions, shared events and preserved result records')

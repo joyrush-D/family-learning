@@ -711,6 +711,10 @@ def is_exam(text):
     return bool(_EXAM_RE.search(text))
 
 
+# The words that name learning work itself (作业/预习/背诵…); a school subject alone never does.
+_LEARNING_WORDS=r'作业|习作|作文|听写|默写|背诵|练习|订正|摘抄|抄写|朗读|阅读单|阅读任务|预习|复习'
+
+
 def task_category(title,purpose=None):
     """Classify the requested work, not a school subject mentioned by an admin task."""
     if purpose in family_agent.PURPOSES:
@@ -718,7 +722,7 @@ def task_category(title,purpose=None):
     title=re.sub(r'^待核对[：:]?\s*','',title)
     if re.search(r'打印|报名|缴费|回执|签字|署名|登记|确认书|请假|接送|招新|选拔|提交渠道|(?:作业|学习)入口|^核(?:对|查)|(?:听写|考试|测验)(?:情况|结果|成绩)|等级',title):
         return 'todo'
-    if re.search(r'作业|习作|作文|听写|默写|背诵|练习|订正|摘抄|抄写|朗读|阅读单|阅读任务|预习|复习|^(?:语文|英语|数学|科学|历史|地理|生物|物理|化学)[：:]',title):
+    if re.search(_LEARNING_WORDS+r'|^(?:语文|英语|数学|科学|历史|地理|生物|物理|化学)[：:]',title):
         return 'homework'
     # ponytail: uncertain school material stays a to-do to review, never an invented assignment.
     return 'todo'
@@ -1132,6 +1136,15 @@ def work_kind(title, lines, subject=''):
         elif (any(word in whole for word in _ERRAND_PHOTO_OBJECT)
               and not _WORK_OBJECT_FORM.search(whole)): evidence, need_photo = 'photo', True
     return dict(kind=kind, label=label, evidence=evidence, need_photo=need_photo)
+
+
+def capture_category(title, action=''):
+    """A captured item's category while none is saved. Only words that read as an errand alone (work_kind over all of
+    them: 明天带一盒彩笔) make it a 事务; learning named anywhere (练习册, 画出树叶, 预习) keeps it homework, as do
+    keyword-free oral homework words. A negated step (不用背诵) is not learning. The saved words are never rewritten."""
+    text = '\n'.join(str(x) for x in (title, action) if x)
+    if work_kind(text, [])['kind'] != 'errand' or re.search(_LEARNING_WORDS, _WORK_NEGATED.sub('', text)): return 'homework'
+    return 'todo'
 
 
 # Helpers that only fill a gap in wording, never carry a fact of their own (C2 fold equivalence).
@@ -1562,9 +1575,10 @@ def enrich(app,c,tasks):
         due=task['due'];teacher={}
         captured=reported.get(task['id'])
         if captured and captured[0]==owners.get(task['child']) and task['source'] in family_study.CAPTURE_SOURCES:
-            # The capture day is a plan date, not a teacher deadline; preserve explicit later edits.
+            # The capture day is a plan date, not a teacher deadline; preserve explicit later edits. Without a saved
+            # category the captured words decide homework or 事务 (capture_category); a saved one always wins.
             focus=dict(focus)
-            if not focus.get('category'):focus['category']='homework'
+            if not focus.get('category'):focus['category']=capture_category(task.get('original_title',task['title']),task.get('action',''))
             if not focus.get('scheduled_on') and not focus.get('version'):focus['scheduled_on']=captured[1]
             due=task['due']=''
             # Only days the parent or child explicitly entered as the teacher's own are teacher days; a plan never writes them.
