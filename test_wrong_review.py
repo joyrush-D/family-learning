@@ -1118,5 +1118,47 @@ class ManualEntryTest(unittest.TestCase):
         self.assertGreaterEqual(self.revisions(corrected), 1)
 
 
+    def test_generic_record_edit_cannot_overwrite_a_newer_wrong_correction(self):
+        """旧通用表单在专用更正之后保存：409 全库零写；新读版本的元信息修改照常保存；新读版本改正文仍按识别更正回到待核；不能换孩子或来源。"""
+        status, out = self.request('/api/wrong/save', dict(child='示例甲', day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex,
+                                   items=[{'label': '第1题', 'text': '5＋2=', 'answer': '3', 'topic_hint': '加法'}]))
+        ident = out['saved'][0]['id']
+        old = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
+        status, fixed = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=old['created'], question='5−2='))
+        self.assertEqual(status, 200, fixed)
+        form = {k: old[k] for k in ('id', 'child', 'day', 'category', 'subject', 'title', 'note', 'source')}
+        before = self.snapshot()
+        for body in (form, dict(form, expected_created=old['created'])):
+            status, err = self.request('/api/record', body)
+            self.assertEqual((status, err.get('code')), (409, 'record_changed'), err)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.states('示例甲', ident), ('待核', '待核'))
+        cur = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
+        fresh = dict({k: cur[k] for k in ('id', 'child', 'day', 'category', 'subject', 'title', 'note', 'source')}, expected_created=cur['created'])
+        for loophole in (dict(fresh, child='示例乙'), dict(fresh, source='家长网页记录')):
+            status, err = self.request('/api/record', loophole)
+            self.assertEqual(status, 409, err)
+        self.assertEqual(self.snapshot(), before)
+        status, meta = self.request('/api/record', dict(fresh, day='2026-12-02', title='数学错题：第1题（家长改题号）'))
+        self.assertEqual(status, 200, meta)
+        cur = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
+        self.assertEqual((cur['day'], cur['title'], cur['note']), ('2026-12-02', '数学错题：第1题（家长改题号）', fresh['note']))
+        status, text = self.request('/api/record', dict({k: cur[k] for k in ('id', 'child', 'day', 'category', 'subject', 'title', 'source')},
+                                    note=cur['note'].replace('学生原答：3', '学生原答：4').split('\n待核')[0].split('\n识别已更正')[0],
+                                    expected_created=cur['created']))
+        self.assertEqual(status, 200, text)
+        cur = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
+        self.assertIn('学生原答：4', cur['note'])
+        self.assertIn('识别已更正（家长）', cur['note'])
+        self.assertEqual(self.states('示例甲', ident)[0], '待核')
+        self.assertNotIn('第1题', json.dumps(self.request('/api/wrong/topic?name=' + quote('加法'))[1], ensure_ascii=False))
+        status, plain = self.request('/api/record', dict(child='示例甲', day='2026-12-03', category='学习进展', subject='数学', title='普通进展',
+                                     note='普通记录', request_key=uuid.uuid4().hex))
+        p = next(r for r in self.request('/api/state')[1]['records'] if r['id'] == plain['record_id'])
+        status, edited = self.request('/api/record', dict(id=p['id'], child='示例甲', day=p['day'], category=p['category'], subject=p['subject'],
+                                      title='普通进展（改）', note=p['note'], source=p['source']))
+        self.assertEqual(status, 200, edited)
+
+
 if __name__ == '__main__':
     unittest.main()
