@@ -516,7 +516,7 @@ function manualHTML() {
   return `<div class="wrong-manual-layout"><section class="card wrong-manual" data-manual>
 <div class="wrong-manual-head"><h2>记一笔</h2><select data-wrong-child required aria-label="孩子">${(ctx.children || []).map(c => `<option value="${esc(c.name)}" ${state.child === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><div class="wrong-manual-kinds" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}">错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}">学习进展</button></div></div>
 <div class="wrong-manual-row"><input data-manual-field="subject" value="${esc(m.subject)}" maxlength="80" placeholder="科目（可不填）" aria-label="科目"><input type="date" data-manual-field="day" value="${esc(m.day || m.today)}" aria-label="发生日"></div>
-${wrong ? area('text', '这道题（写一句也行）') + area('answer', '孩子原答（可不填）', 1) : area('observation', '看到的进展或观察', 3)}
+${m.photoURL ? `<figure class="wrong-manual-compare" data-manual-photo-preview><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图"><figcaption class="small muted">对照原图写题面和孩子原答；原图原样保存。</figcaption></figure>` : ''}${wrong ? area('text', '这道题（写一句也行）') + area('answer', '孩子原答（可不填）', 1) : area('observation', '看到的进展或观察', 3)}
 ${wrong && more ? area('correction', '订正 / 正确做法（可不填）', 1) + area('unknown', '看不清或拿不准时写原因：先存为待核，不算答错', 1) : ''}
 ${m.draft || m.late ? `<div class="wrong-manual-draft">${area('draft', '转写草稿（可改）', 3)}${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}
 ${m.photo ? `<p class="small muted" data-manual-photo-name>照片（原图原样保留）：${esc(m.photo.name)} <button type="button" data-manual-photo-clear>不用这张</button></p>` : ''}${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
@@ -662,7 +662,7 @@ function manualClick(t) {
   if (t.dataset.manualVerdict) return manualVerdict(t);
   if (t.dataset.manualKind) { m.kind = t.dataset.manualKind; m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-more')) { m.more = true; return manualPaint(); }
-  if (t.hasAttribute('data-manual-photo-clear')) { Object.assign(m, {photo: null, photoKey: '', photoID: ''}); m.key = ''; return manualPaint(); }
+  if (t.hasAttribute('data-manual-photo-clear')) { if (m.photoURL) URL.revokeObjectURL(m.photoURL); Object.assign(m, {photo: null, photoKey: '', photoID: '', photoURL: ''}); m.key = ''; return manualPaint(); }
   if (t.hasAttribute('data-manual-record')) return manualRecord();
   if (t.hasAttribute('data-manual-transcribe')) return manualTranscribe();
   if (t.hasAttribute('data-manual-late')) { m.draft = m.late; m.late = ''; return manualPaint(); }
@@ -687,7 +687,7 @@ function manualInput(e) {
   }
   else if (e.target.dataset.manualFixfield && m.fix) m.fix[e.target.dataset.manualFixfield] = e.target.value;
   else if (e.target.dataset.manualFilter) { m[e.target.dataset.manualFilter] = e.target.value; const box = root.querySelector('[data-manual-list]'); if (box) box.outerHTML = manualListHTML(); }
-  else if (e.target.matches('[data-manual-photo]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { Object.assign(m, {photo: file, photoKey: uid(), photoID: ''}); m.key = ''; manualPaint(); } }
+  else if (e.target.matches('[data-manual-photo]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { if (m.photoURL) URL.revokeObjectURL(m.photoURL); Object.assign(m, {photo: file, photoKey: uid(), photoID: '', photoURL: URL.createObjectURL(file)}); m.key = ''; manualPaint(); } }
   else if (e.target.matches('[data-manual-audio]')) { const file = e.target.files?.[0]; e.target.value = ''; if (file) { Object.assign(m, {audio: file, audioKey: uid(), audioID: '', audioRecorded: false, voice: '已选音频；点“转写”得到可改草稿。'}); manualPaint(); } }
 }
 function paint() {
