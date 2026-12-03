@@ -468,6 +468,7 @@ async function save() {
 
 function lock() {
   root.querySelectorAll('input,select,textarea,button').forEach(el => {
+    if (el.closest('[data-manual-root]')) return;  // 人工录入面板自管禁用状态
     el.disabled = busy || !!state.saveKey && el.matches('[data-wrong-child],[data-wrong-pick],[data-wrong-camera],[data-wrong-annotate],[data-wrong-discard]') || el.hasAttribute('data-wrong-save') && !state.review.length;
   });
 }
