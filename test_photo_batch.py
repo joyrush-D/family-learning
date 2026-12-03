@@ -172,6 +172,23 @@ class PhotoBatchTest(unittest.TestCase):
                 result = family_agent.run_once(app)  # the product backend round; school Agent is off here
                 self.assertEqual(result['state'], 'disabled')
 
+    def test_batch_card_reads_back_the_parent_correction_of_the_same_record(self):
+        """AC13：批次题卡读回同一条原错题的家长识别更正（当前），AI原识别字段保持为历史；不另建记录。"""
+        uploads, (code, created) = self.batch()
+        self.assertEqual(code, 200, created)
+        self.rounds(Model(self.ids))
+        code, done = self.request('/api/photo-batch?id=' + created['id'])
+        q = next(x for p in done['papers'] for x in p['questions'] if x['record_id'] and x['student_answer'])
+        self.assertEqual((q['current']['corrected'], q['current']['signed']), (False, 'AI判断'))
+        status, fixed = self.request('/api/wrong/correct', dict(record_id=q['record_id'], child='示例甲',
+                                     expected_created=q['current']['record_created'], answer='虚构家长核对原答'))
+        self.assertEqual(status, 200, fixed)
+        code, again = self.request('/api/photo-batch?id=' + created['id'])
+        q2 = next(x for p in again['papers'] for x in p['questions'] if x['key'] == q['key'])
+        self.assertEqual((q2['record_id'], q2['current']['corrected'], q2['current']['signed'], q2['current']['student_answer']),
+                         (q['record_id'], True, '家长更正', '虚构家长核对原答'))
+        self.assertEqual((q2['student_answer'], q2['question']), (q['student_answer'], q['question']))
+
     def test_mixed_batch_groups_checks_frames_and_records_ai_wrongs_once(self):
         uploads, (code, created) = self.batch()
         self.assertEqual(code, 200, created)
