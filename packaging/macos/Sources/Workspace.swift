@@ -1662,6 +1662,36 @@ final class PhotoFrameView: NSView {
     }
 }
 
+/// 筛选用标准 AppKit 弹出菜单（真实键盘、无障碍与 target-action），错题本与学习进展共用；选项与显示文字不变，
+/// 选择经控件自身动作回写同一个筛选状态。
+struct FilterPopUp: NSViewRepresentable {
+    let options: [(String, String)]
+    @Binding var selection: String
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let b = NSPopUpButton(frame: .zero, pullsDown: false)
+        b.controlSize = .small
+        b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        b.target = context.coordinator
+        b.action = #selector(Coordinator.changed(_:))
+        return b
+    }
+    func updateNSView(_ b: NSPopUpButton, context: Context) {
+        context.coordinator.parent = self
+        let titles = options.map(\.1)
+        if b.itemTitles != titles { b.removeAllItems(); b.addItems(withTitles: titles) }
+        b.selectItem(at: options.firstIndex { $0.0 == selection } ?? 0)
+    }
+    final class Coordinator: NSObject {
+        var parent: FilterPopUp
+        init(_ parent: FilterPopUp) { self.parent = parent }
+        @objc func changed(_ sender: NSPopUpButton) {
+            let i = sender.indexOfSelectedItem
+            if i >= 0 && i < parent.options.count { parent.selection = parent.options[i].0 }
+        }
+    }
+}
+
 struct RecordFilterBar: View {
     let subjects: [String]
     let days: [String]
@@ -1672,13 +1702,10 @@ struct RecordFilterBar: View {
     let prefix: String
     var body: some View {
         HStack(spacing: 6) {
-            Picker("科目", selection: $subject) { Text("全部科目").tag(""); ForEach(subjects, id: \.self) { Text($0).tag($0) } }
-                .labelsHidden().pickerStyle(.menu).probe(prefix + "-filter-subject", text: subject)
-            Picker("记录日", selection: $day) { Text("全部日期").tag(""); ForEach(days, id: \.self) { Text($0).tag($0) } }
-                .labelsHidden().pickerStyle(.menu).probe(prefix + "-filter-day", text: day)
+            FilterPopUp(options: [("", "全部科目")] + subjects.map { ($0, $0) }, selection: $subject).fixedSize().probe(prefix + "-filter-subject", text: subject)
+            FilterPopUp(options: [("", "全部日期")] + days.map { ($0, $0) }, selection: $day).fixedSize().probe(prefix + "-filter-day", text: day)
             if !states.isEmpty {
-                Picker("状态", selection: $state) { Text("全部状态").tag(""); ForEach(states, id: \.self) { Text($0).tag($0) } }
-                    .labelsHidden().pickerStyle(.menu).probe(prefix + "-filter-state", text: state)
+                FilterPopUp(options: [("", "全部状态")] + states.map { ($0, $0) }, selection: $state).fixedSize().probe(prefix + "-filter-state", text: state)
             }
         }
         .controlSize(.small)
@@ -2154,19 +2181,18 @@ struct LearningList: View {
                 Text("全部").tag("all"); Text("待订正").tag("todo"); Text("待核").tag("pending"); Text("不算错").tag("notwrong"); Text("已订正/复测").tag("done"); Text("进展").tag("progress")
             }.pickerStyle(.segmented).labelsHidden().listRowSeparator(.hidden).probe("learning-filter", text: filter)
             // 发生日（记录日 day，不是更正时间）：只列已有记录里出现过的日子。
-            Picker("记录日", selection: $dayFilter) {
-                Text("全部日期").tag("")
-                ForEach(Array(Set((store.current?.learning?.subjects ?? []).flatMap { $0.evidence + ($0.progress ?? []) }.map(\.day))).sorted(by: >), id: \.self) { d in Text(d).tag(d) }
+            HStack(spacing: 6) {
+                Text("记录日").font(Palette.small).foregroundStyle(Palette.ink2)
+                FilterPopUp(options: [("", "全部日期")] + Array(Set((store.current?.learning?.subjects ?? []).flatMap { $0.evidence + ($0.progress ?? []) }.map(\.day))).sorted(by: >).map { ($0, $0) },
+                            selection: $dayFilter).fixedSize()
             }.listRowSeparator(.hidden).probe("learning-day-filter", text: dayFilter)
             if let l = store.current?.learning {
                 if !l.pack.installed {
                     Text("数学知识包未安装或版本不符：原错题、订正和清单照常可用，暂不能做知识点诊断。").font(Palette.small).foregroundStyle(Palette.ink2)
                         .fixedSize(horizontal: false, vertical: true).listRowSeparator(.hidden).probe("learning-pack", text: "知识包未安装")
                 }
-                Picker("科目", selection: $subjectFilter) {
-                    Text("全部科目").tag("")
-                    ForEach(l.subjects.map(\.subject), id: \.self) { Text($0).tag($0) }
-                }.labelsHidden().pickerStyle(.menu).controlSize(.small).listRowSeparator(.hidden).probe("learning-filter-subject", text: subjectFilter)
+                FilterPopUp(options: [("", "全部科目")] + l.subjects.map { ($0.subject, $0.subject) }, selection: $subjectFilter)
+                    .fixedSize().listRowSeparator(.hidden).probe("learning-filter-subject", text: subjectFilter)
                 ForEach(l.subjects.filter { subjectFilter.isEmpty || $0.subject == subjectFilter }, id: \.subject) { s in
                     Section {
                         ForEach(s.evidence.filter(keep)) { e in LearningCard(store: store, entry: e).tag(e.record_id).listRowSeparator(.hidden) }
