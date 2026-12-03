@@ -9,6 +9,8 @@ family_guided 里重做这道错题、按需取一小步提示，是否独立由
 """
 import re
 
+import family_taxonomy
+
 # 与 Hermes 的错题入库来源标记一致（family_wrong_review.SOURCE）。
 WRONG_SOURCE = '错题照片核对'
 _QUESTION_PREFIX = '题面：'
@@ -58,7 +60,6 @@ def from_wrong_question(app, obj):
             raise RemediationError('错题记录不存在或不属于该孩子', 404, 'not_found')
         if WRONG_SOURCE not in (row['source'] or ''):
             raise RemediationError('只能对错题记录发起引导')
-        import family_taxonomy
         if family_taxonomy.pending_reason(row['note']):
             raise RemediationError('这道题还待核（未判定），先核对再引导', 409, 'pending_review')
         # One unshared draft per 错题: a second tap (or a reload) reopens it instead of piling up copies.
