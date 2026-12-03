@@ -1710,13 +1710,13 @@ def snapshot(app,start,end,connection=None):
                 m['category']=category
                 m.update(subject_fields(row['title'],_stored_date_quote(plan),saved=str((plan.get('school_learning') or {}).get('subject') or '')))
                 relation=(dict(change=brief['change'],target_id=brief['target_id'],refs=refs,title=str(brief.get('title') or row['title']),
-                               lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()][:12],
+                               lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()],
                                # Another item's own clauses of this notice, as the same brief proved them (_school_same_own).
                                siblings=[q for q in brief.get('sibling_quotes') or [] if isinstance(q,str)])
                           if (brief.get('change') in ('update','append') or brief.get('change')=='same' and str(brief.get('target_id') or '').startswith('AGENT-')) and brief.get('target_id') else None)
                 link=plan.get('school_pending_of') if isinstance(plan.get('school_pending_of'),dict) else None
                 link=dict(target=str(link.get('item_id') or ''),change=str(link.get('change') or ''),refs=refs,title=str(brief.get('title') or row['title']),
-                          lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()][:12],
+                          lines=[l.strip() for l in str(brief.get('goal') or row['body'] or '').splitlines() if l.strip()],
                           siblings=[q for q in link.get('sibling_quotes') or [] if isinstance(q,str)]) if link else None
                 if unread:relation=link=None
                 (unread_holds if unread else items).append(dict(id=row['id'],task_id='',kind='school',child_ids=[row['child_id']],title=row['title'],
@@ -2254,7 +2254,7 @@ def _one_pending_affair(c,items,store=None):
         for n in group:pubs+=[p for p in n['agenda'].get('publications') or [] if p not in pubs]
         root['agenda']=dict(a,publications=pubs)
         root['version']=dict(state='review',pending_id=group[0]['id'],
-            previous=dict(title=root['title'],lines=[l.strip() for l in str(root.get('body') or '').splitlines() if l.strip()][:12],
+            previous=dict(title=root['title'],lines=[l.strip() for l in str(root.get('body') or '').splitlines() if l.strip()],
                           due_on=a.get('due_on',''),due_kind=a.get('due_kind',''),complete_on=a.get('complete_on','')),
             notices=[dict(id=n['id'],change=links[n['id']]['change'],title=links[n['id']]['title'],lines=links[n['id']]['lines'],
                           publications=publications(n['agenda']),published_at=str(n['agenda'].get('published_at') or '')) for n in group],
@@ -2686,7 +2686,7 @@ def _one_affair_versions(c,items,store,proved=None):
             fixed=_put_counts(old_lines,stated)
             if fixed is None:why.append('新要求仍写着通知已改掉的数量，与更正原文对不上')
             else:lines,composed=fixed,True
-        previous=dict(title=task['title'],lines=[l.strip() for l in str(task.get('body') or '').splitlines() if l.strip() and l.strip() not in (task.get('folded_out') or ())][:12],
+        previous=dict(title=task['title'],lines=[l.strip() for l in str(task.get('body') or '').splitlines() if l.strip() and l.strip() not in (task.get('folded_out') or ())],
                       due_on=a.get('due_on',''),due_kind=a.get('due_kind',''),complete_on=a.get('complete_on',''))
         listed=[dict(id=n['id'],change=n['relation']['change'],title=n['relation']['title'],lines=n['relation']['lines'],
                      publications=publications(n['agenda']),published_at=str(n['agenda'].get('published_at') or '')) for n in group]
