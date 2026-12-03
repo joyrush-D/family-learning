@@ -3427,6 +3427,9 @@ class Handler(BaseHTTPRequestHandler):
                 except family_llm.LLMDraftError as e: return self.reply(503,dict(error=str(e)))
                 except family_wrong_review.WrongReviewError as e: return self.reply(e.status,dict(error=str(e),code=e.code))
                 except ValueError as e: return self.reply(400,dict(error=str(e)))
+            if self.path=='/api/wrong/correct':
+                try: return self.reply(200,wrong_review_store().correct(obj))
+                except family_wrong_review.WrongReviewError as e: return self.reply(e.status,dict(error=str(e),code=e.code))
             if self.path=='/api/wrong/save':
                 try: return self.reply(200,wrong_review_store().save(obj))
                 except family_wrong_review.WrongReviewError as e: return self.reply(e.status,dict(error=str(e),code=e.code))

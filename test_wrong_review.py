@@ -714,5 +714,71 @@ class ManualEntryTest(WrongReviewHTTPTest):
         self.assertEqual(self.manual(), [])
 
 
+    def revisions(self, ident):
+        import sqlite3
+        with sqlite3.connect(app.DB) as c:
+            return c.execute('SELECT COUNT(*) FROM revisions WHERE record_id=?', (ident,)).fetchone()[0]
+
+    def test_correct_question_or_answer_separately_on_the_same_record(self):
+        photo = self.upload('虚构卷.png', PNG)
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '5＋2', 'answer': '3', 'note': '家长先记', 'attachment': photo}]))
+        self.assertEqual(status, 200, out)
+        ident = out['saved'][0]['id']
+        rec = next(r for r in self.manual() if r['id'] == ident)
+        # 例1：识别把减号读成加号，只改题面，孩子原答3不动
+        body = dict(record_id=ident, child='示例甲', expected_created=rec['created'], question='5－2')
+        status, fixed = self.request('/api/wrong/correct', body)
+        self.assertEqual(status, 200, fixed)
+        now = next(r for r in self.manual() if r['id'] == ident)
+        self.assertIn('题面：5－2', now['note'])
+        self.assertIn('学生原答：3', now['note'])
+        self.assertIn('家长备注：家长先记', now['note'])
+        self.assertEqual(now['attachments'], [photo])
+        self.assertEqual(self.revisions(ident), 1)
+        # 丢回执后明确重试同一请求：读回同记录同版本，不重复修订
+        status, again = self.request('/api/wrong/correct', body)
+        self.assertEqual(status, 200, again)
+        self.assertTrue(again['replayed'])
+        self.assertEqual(again['created'], fixed['created'])
+        self.assertEqual(self.revisions(ident), 1)
+        # 旧版本另一改动：409 零写
+        status, stale = self.request('/api/wrong/correct', dict(body, question='5×2'))
+        self.assertEqual((status, stale.get('code')), (409, 'record_changed'), stale)
+        self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], now['note'])
+        # 例2：只改孩子原答，题面不动
+        status, ans = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
+                                   expected_created=fixed['created'], answer='7'))
+        self.assertEqual(status, 200, ans)
+        self.assertIn('题面：5－2', ans['note'])
+        self.assertIn('学生原答：7', ans['note'])
+        self.assertNotIn('学生原答：3', ans['note'])
+        self.assertEqual(self.revisions(ident), 2)
+        # 跨孩拒写
+        status, other = self.request('/api/wrong/correct', dict(record_id=ident, child='示例乙',
+                                     expected_created=ans['created'], answer='9'))
+        self.assertEqual(status, 404, other)
+        self.assertEqual(self.revisions(ident), 2)
+
+    def test_note_without_a_unique_segment_requires_whole_edit(self):
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='', request_key=uuid.uuid4().hex,
+            items=[{'note': '今天分数应用题在提示后能解释单位1'}]))
+        self.assertEqual(status, 200, out)
+        ident = out['saved'][0]['id']
+        rec = next(r for r in self.manual() if r['id'] == ident)
+        status, err = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
+                                   expected_created=rec['created'], question='5－2'))
+        self.assertEqual((status, err.get('code')), (409, 'whole_note_required'), err)
+        self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], rec['note'])
+        whole = rec['note'].replace('单位1', '单位“1”')
+        status, done = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
+                                    expected_created=rec['created'], whole_note=whole))
+        self.assertEqual(status, 200, done)
+        self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], whole)
+        self.assertEqual(self.revisions(ident), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
