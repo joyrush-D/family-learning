@@ -120,7 +120,7 @@ assert.doesNotMatch(run(`groveUpcomingCardHTML({id:'AGENT-F2',day:'unknown',titl
  vm.runInContext(`var kid='child-2';const groveDays=new Map();var data=${before};function currentChild(){return {id:kid}}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}function schoolOriginalButtons(refs){return '<span data-originals="'+refs.join(' ')+'"></span>'}
 function agendaDateHTML(m){return '<p class="agenda-dates">'+[m.complete_on,m.due_on].join(' ')+'</p>'}function schoolReviewGap(item){return item.plan.school_task.reason}
-`+['groveRows','taskInboxItems','agendaSharedLines','agendaItemHTML','groveDetailHTML'].map(n=>real(cal,n)).concat(['requirementHTML','schoolKnownBrief','agentItemHTML'].map(n=>real(app,n))).join('\n'),box);
+`+['groveRows','taskInboxItems','agendaSharedLines','agendaItemHTML','groveDetailHTML'].map(n=>real(cal,n)).concat(['requirementHTML','schoolKnownBrief','agentItemHTML','schoolPendingOriginalsHTML','schoolMessageIdentity'].map(n=>real(app,n))).join('\n'),box);
  const reqs=html=>{const m=html.match(/<ul class="school-requirements">([\s\S]*?)<\/ul>/);assert(m,'requirements list');return [...m[1].matchAll(/<li>([\s\S]*?)<\/li>/g)].map(x=>x[1])};
  const detail=box.groveDetailHTML(row),listed=reqs(detail),said=listed.join('');
  assert.deepEqual(listed,shared,'the detail reads the same four shared lines the list shows');
