@@ -269,11 +269,19 @@ function groveScheduleHTML(v){
    return `<div class="grove-plan" data-plan="${esc(p.id)}"><span class="grove-clock${p.start_time?'':' is-unknown'}">${esc(groveClock(p))}</span><div><strong>${esc(p.title)}</strong>${meta?`<span class="grove-meta">${esc(meta)}</span>`:''}${p.unmerged?`<span class="grove-unclear">${esc(p.unmerged)}</span>`:''}</div></div>`}).join('')
   +(s.cancelled?`<p class="small muted">另有 ${s.cancelled} 项安排已取消，未列出。</p>`:'')+'</section>';
 }
+let groveWrongFilter={subject:'',day:'',state:''};
+document.addEventListener('change',e=>{const f=e.target.closest('[data-grove-wrong-filter]');if(f){groveWrongFilter[f.dataset.groveWrongFilter]=f.value;render()}});
 function groveWrongHTML(v){
- const groups=v.wrong||[];if(!groups.length)return '<p class="grove-empty-list" data-wrong-empty>还没有记下的错题。</p>';
- return groups.map(g=>`<section class="grove-subject" data-wrong-subject="${esc(g.subject)}"><h2 class="grove-tag">${esc(g.subject)}<span>${g.items.length} 道</span></h2><div class="grove-rows">${g.items.map(w=>
-  `<article class="grove-row grove-wrong" data-wrong-record="${esc(w.id)}"><div class="grove-wrong-body"><p class="grove-title">${esc(w.state==='待核'?w.title:String(w.title||'').replace(/^【待核】/,''))}</p>${w.note?`<p class="grove-lines">${esc(w.note)}${w.note_truncated?'…':''}</p>`:''}<p class="grove-meta">${esc([w.day,w.task_title?'原作业：'+w.task_title:'未关联原作业'].filter(Boolean).join(' · '))}</p></div>`
-  +`<div class="grove-wrong-side"><span class="grove-chip${w.state==='待订正'?' is-coral':' is-leaf'}">${esc(w.state||'待订正')}</span><button type="button" data-grove-recognize="${esc(w.id)}">改识别 / 核对</button>${w.task_id?`<button type="button" data-task="${esc(w.task_id)}" data-grove-wrong-task="${esc(w.id)}">回原作业</button>`:`<button type="button" data-record="${esc(w.id)}" data-grove-wrong-record-open="${esc(w.id)}">查看 / 更正原记录</button><button type="button" data-followup="${esc(w.id)}" data-followup-kind="订正" data-grove-wrong-correct="${esc(w.id)}">记订正 / 复测</button>`}</div></article>`).join('')}</div></section>`).join('');
+ const all=v.wrong||[];if(!all.length)return '<p class="grove-empty-list" data-wrong-empty>还没有记下的错题。</p>';
+ // 同一列表按科目、记录日（day）与服务端同一规则得出的状态筛选；每条原记录只显示一次。
+ const f=groveWrongFilter,items=all.flatMap(g=>g.items),days=[...new Set(items.map(w=>w.day).filter(Boolean))].sort().reverse(),states=[...new Set(items.map(w=>w.state||'待订正'))];
+ const opt=(k,list,label)=>`<select data-grove-wrong-filter="${k}" aria-label="${label}"><option value="">${'全部'+label}</option>${list.map(x=>`<option ${x===f[k]?'selected':''}>${esc(x)}</option>`).join('')}</select>`;
+ const bar=`<div class="grove-filter-row" data-grove-wrong-filters>${opt('subject',all.map(g=>g.subject),'科目')}${opt('day',days,'日期')}${opt('state',states,'状态')}</div>`;
+ const groups=all.filter(g=>!f.subject||g.subject===f.subject).map(g=>({...g,items:g.items.filter(w=>(!f.day||w.day===f.day)&&(!f.state||(w.state||'待订正')===f.state))})).filter(g=>g.items.length);
+ if(!groups.length)return bar+'<p class="grove-empty-list" data-wrong-filter-empty>没有符合筛选的错题。</p>';
+ return bar+groups.map(g=>`<section class="grove-subject" data-wrong-subject="${esc(g.subject)}"><h2 class="grove-tag">${esc(g.subject)}<span>${g.items.length} 道</span></h2><div class="grove-rows">${g.items.map(w=>
+  `<article class="grove-row grove-wrong" data-wrong-record="${esc(w.id)}" data-wrong-state="${esc(w.state||'')}"><div class="grove-wrong-body"><p class="grove-title">${esc(w.state==='待核'?w.title:String(w.title||'').replace(/^【待核】/,''))}</p>${w.note?`<p class="grove-lines">${esc(w.note)}${w.note_truncated?'…':''}</p>`:''}<p class="grove-meta">${esc([w.day,w.task_title?'原作业：'+w.task_title:'未关联原作业'].filter(Boolean).join(' · '))}</p></div>`
+  +`<div class="grove-wrong-side"><span class="grove-chip${w.state==='待订正'?' is-coral':' is-leaf'}">${esc(w.state||'待订正')}</span><button type="button" data-grove-recognize="${esc(w.id)}">改识别 / 核对</button><div data-grove-fix-host></div>${w.task_id?`<button type="button" data-task="${esc(w.task_id)}" data-grove-wrong-task="${esc(w.id)}">回原作业</button>`:`<button type="button" data-record="${esc(w.id)}" data-grove-wrong-record-open="${esc(w.id)}">查看 / 更正原记录</button><button type="button" data-followup="${esc(w.id)}" data-followup-kind="订正" data-grove-wrong-correct="${esc(w.id)}">记订正 / 复测</button>`}</div></article>`).join('')}</div></section>`).join('');
 }
 function groveLearningHTML(v){
  const l=v.learning;
@@ -290,6 +298,7 @@ function groveLearningHTML(v){
    +`<dl class="grove-evidence">${(e.lines||[]).map(([k,x])=>`<div><dt>${esc(k)}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>`
    +(e.task_title?`<p class="small muted">原作业：${esc(e.task_title)}</p>`:'')+(e.next?`<p class="grove-next">下一步：${esc(e.next)}</p>`:'')
    +`<div class="grove-actions">${e.task_id?`<button type="button" data-task="${esc(e.task_id)}" data-learning-task="${esc(e.record_id)}">回原作业</button>`:''}<button type="button" data-grove-tab="wrong">看原错题</button></div></article>`).join('')
+  +(s.progress||[]).map(p=>`<article class="grove-card grove-learning" data-progress-record="${esc(p.record_id)}"><div class="grove-learning-head"><strong>${esc(p.title)}</strong><span class="grove-chip is-soft">进展 · ${esc(p.day)}</span></div>${p.note&&p.note!==p.title?`<p>${esc(p.note)}</p>`:''}</article>`).join('')
   +(s.course.length?`<div class="grove-card grove-course"><p class="grove-course-title">课程记录（安排与进度，不是孩子表现）</p>${s.course.map(c=>`<div data-course-record="${esc(c.record_id)}"><strong>${esc(c.title)}</strong>${c.note?`<p>${esc(c.note)}</p>`:''}<p class="small muted">${esc(c.day)} · 出处：${esc(c.source||'未写明')}</p></div>`).join('')}</div>`:'')+'</section>').join('');
 }
 function groveRows(view){return [...(view?.groups||[]),...(view?.undated||[]),...(view?.closed||[])].flatMap(g=>g.items||[])}
@@ -969,7 +978,7 @@ document.addEventListener('click',e=>{
  if(goto){const sec=e.target.closest('[data-detail-progress]'),taskId=sec?.dataset.progressTask||'',taskTitle=sec?.dataset.progressTaskTitle||'';groveLearningFocus=goto.dataset.progressGoto==='learning'&&taskId?{task_id:taskId,task_title:taskTitle}:null;groveTab=goto.dataset.progressGoto;groveDetailOpen=false;render();return}
  if(e.target.closest('[data-learning-focus-clear]')){groveLearningFocus=null;render();return}
  const tab=e.target.closest('[data-grove-tab]');if(tab){groveLearningFocus=null;groveTab=tab.dataset.groveTab;groveDetailOpen=false;render();return}
- const recog=e.target.closest('[data-grove-recognize]');if(recog){window.FamilyWrongReview?.openFix?.(Number(recog.dataset.groveRecognize));return}
+ const recog=e.target.closest('[data-grove-recognize]');if(recog){const card=recog.closest('[data-wrong-record]'),host=card?.querySelector('[data-grove-fix-host]');if(host)window.FamilyWrongReview?.openFixInline?.(host,Number(recog.dataset.groveRecognize),card.dataset.wrongState||'');return}
  const pick=e.target.closest('[data-grove-day],[data-grove-week]');
  if(pick){const day=pick.dataset.groveDay||calendarAdd(groveDay||data.today,+pick.dataset.groveWeek);groveDay=day===data.today?'':day;groveSelected='';groveScope='open';groveDetailOpen=false;groveLearningFocus=null;render();if(groveDay)groveLoadDay(groveDay);return}
  const again=e.target.closest('[data-grove-day-retry]');if(again){groveLoadDay(groveDay,true);return}
