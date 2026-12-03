@@ -65,7 +65,7 @@ class FoldedPublicationTests(unittest.TestCase):
 
     def views(self, app):
         snap = family_agenda.snapshot(app, '2026-11-01', '2026-11-30')
-        day = app.day_view('child-1', '2026-11-11')
+        day = app.day_view('child-1', '2026-11-12')
         s = [x for x in walk(snap) if x.get('id') == self.card and isinstance(x.get('agenda'), dict)]
         d = [x for x in walk(day) if x.get('id') == self.card and 'publications' in x and 'follow_ups' in x]
         self.assertTrue(s and d, 'the pending card is on the snapshot and the day view')
@@ -106,7 +106,7 @@ class FoldedPublicationTests(unittest.TestCase):
         result = self.store.act(dict(action='accept', id=self.card))
         task = result.get('task_id'); self.assertTrue(task, result)
         for app in (self.app, family_review.load_app(self.fixture.root, self.fixture.data)):
-            day = app.day_view('child-1', '2026-11-11')
+            day = app.day_view('child-1', '2026-11-12')
             row = [x for x in walk(day) if x.get('task_id') == task and 'publications' in x]
             self.assertTrue(row, 'the accepted task is on the day')
             pubs = {p['ref']: p for p in row[0]['publications']}
