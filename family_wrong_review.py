@@ -220,7 +220,14 @@ def read_regions(app, c, records, names):
             same_file = not path.is_symlink() and _file_sha256(str(path), stat.st_mtime_ns, stat.st_size) == row['upload_sha256']
         except OSError:
             same_file = False
-        current = bool(
+        if row['feedback_record_id'] == 0 and not row['task_id']:
+            # 没有原作业的人工照片题：同孩子、原件字节未变且仍附在这条原记录上，范围才是当前。
+            current = bool(same_file and record['source'] == SOURCE and not record['linked_task_id']
+                           and record['related_record_id'] is None
+                           and profile_ids.get(names.get(record['child'], record['child'])) == row['child_id']
+                           and row['upload_id'] in record['attachments'])
+        else:
+          current = bool(
             feedback is not None and same_file
             and profile_ids.get(names.get(record['child'], record['child'])) == row['child_id']
             and profile_ids.get(names.get(feedback['child'], feedback['child'])) == row['child_id']
@@ -755,8 +762,9 @@ class Store:
                 audio = item.get('audio')
                 audio = '' if audio in (None, '') else self._audio_row(c, audio)['id']
                 if region is not None:
-                    if not task_id or direct or not attachment:
-                        raise WrongReviewError('原图框题只能从原作业已保存的照片记录')
+                    # 原作答反馈的已存照片（原规则），或没有原作业的人工照片题只框本条所附原图（AC13）；从原作业直接手记仍不收框。
+                    if direct or not attachment:
+                        raise WrongReviewError('原图框题只能框本条所附照片或原作业已保存的照片记录')
                     region = _region(region, index)
                 label = _text(item, 'label', fwq.LIMITS['label'], name='题号')
                 text = _text(item, 'text', fwq.LIMITS['text'], name='题面', multiline=True)
@@ -842,7 +850,7 @@ class Store:
                     raise WrongReviewError('原作业反馈、孩子或照片已变化，请从原作业重新核对', 409, 'wrong_feedback_changed')
             framed = [item for item in parsed if item['region'] is not None]
             if framed:
-                if (feedback['subject'] or '') != subject:
+                if task_id and (feedback['subject'] or '') != subject:
                     raise WrongReviewError('错题科目与原作答不一致，请从原作业重新核对', 409, 'wrong_feedback_changed')
                 child_id = next(p['id'] for p in self.app.profiles(c) if p['name'] == child)
                 for item in framed:
@@ -852,8 +860,8 @@ class Store:
                     # 浏览器按方向显示的自然尺寸只能等于原文件尺寸或其90°旋转；其他一律不核准。
                     if size is None or (region['natural_width'], region['natural_height']) not in (size, size[::-1]):
                         raise WrongReviewError('这张照片的尺寸或格式无法与原件核对，框选未保存；请点“清除框”后直接保存这条错题', 409, 'wrong_region_unverified')
-                    item['meta'] = dict(child_id=child_id, task_id=task_id, feedback_record_id=feedback_id,
-                                        feedback_created=feedback_created, upload_id=item['attachment'],
+                    item['meta'] = dict(child_id=child_id, task_id=task_id or '', feedback_record_id=feedback_id or 0,
+                                        feedback_created=feedback_created or '', upload_id=item['attachment'],
                                         upload_sha256=hashlib.sha256(data).hexdigest(),
                                         natural_w=region['natural_width'], natural_h=region['natural_height'],
                                         x=region['x'], y=region['y'], width=region['width'], height=region['height'])
