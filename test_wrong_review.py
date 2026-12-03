@@ -820,7 +820,8 @@ class ManualEntryTest(unittest.TestCase):
         v1 = next(r for r in self.manual() if r['id'] == ident)
         status, other = self.request('/api/record', dict(
             id=ident, child='示例甲', day='2026-12-02', category=v1['category'], subject=v1['subject'], title=v1['title'],
-            note=v1['note'].replace('题面：5＋2', '题面：5−2'), source=v1['source'], attachments=v1['attachments']))
+            note=v1['note'].replace('题面：5＋2', '题面：5−2'), source=v1['source'], attachments=v1['attachments'],
+            expected_created=v1['created']))  # 另一会话的合法编辑带它读到的版本（错题通用编辑现须带版本）
         self.assertEqual(status, 200, other)
         v2 = next(r for r in self.manual() if r['id'] == ident)
         self.assertEqual((v2['day'], v2['note'].split('\n')[0]), ('2026-12-02', '题面：5−2'))
