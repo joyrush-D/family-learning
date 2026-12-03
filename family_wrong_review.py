@@ -72,6 +72,8 @@ IMAGE_MIMES = {'image/jpeg', 'image/png', 'image/webp'}
 ANNOTATE_TIMEOUT = 150
 MAX_SAVE_ITEMS = 30
 SOURCE = '错题照片核对'
+AUDIO_MIMES = frozenset(('audio/wav', 'audio/mpeg', 'audio/mp4', 'audio/webm', 'audio/ogg'))
+UNKNOWN_PREFIX = '待核（未判定，不计答错或掌握）：'
 FEEDBACK_KEYS = ('feedback_record_id', 'feedback_created', 'feedback_linked_at')
 # 原图框题（wrong-notebook image-crop.ts 的 0–1 范围）只是原错题记录的窄元数据：原图、原作答版本与范围冻结在这里，
 # records 的来源、附件与诊断依据不变；裁片只在浏览器临时生成，不进 uploads/attachments。
@@ -192,6 +194,18 @@ class Store:
         if path.is_symlink() or not path.is_file():
             raise WrongReviewError('照片原件文件不可读取：%s' % row['name'])
         return row, path
+
+    def _audio_row(self, c, ident):
+        """口述原音：只认已上传的纯音频原件，随记录保留，不在此转写。"""
+        if not isinstance(ident, str) or not HEX32.fullmatch(ident):
+            raise WrongReviewError('录音原件编号无法核对')
+        row = c.execute('SELECT id,name,size,mime FROM uploads WHERE id=?', (ident,)).fetchone()
+        if row is None or row['mime'] not in AUDIO_MIMES:
+            raise WrongReviewError('录音原件不存在或不是音频，请重新上传')
+        path = self.app.DATA / 'uploads' / ident
+        if path.is_symlink() or not path.is_file():
+            raise WrongReviewError('录音原件文件不可读取：%s' % row['name'])
+        return row
 
     def annotate(self, obj):
         """请求级标注：读取已上传照片字节，调用模型并把照片信息挂回每页结果。"""
@@ -599,6 +613,9 @@ class Store:
             raise WrongReviewError('请从同一份作业反馈进入错题核对')
         if task_id and not direct and not feedback_created:
             raise WrongReviewError('原作答版本无法核对，请重新打开作业反馈')
+        # 独立人工录入不得夹带半截原作答上下文：残留反馈字段说明来自原作业，须回原作业核对，不静默降级。
+        if not task_id and any(key in obj for key in FEEDBACK_KEYS):
+            raise WrongReviewError('请从同一份作业反馈进入错题核对')
 
         parsed = []
         with self.app.connect() as c:
@@ -611,13 +628,16 @@ class Store:
                     raise WrongReviewError('第%d条错题格式不正确' % index)
                 attachment = item.get('attachment')
                 region = item.get('region')
-                if attachment in (None, '') and task_id:
+                # 人工录入（AC13）：无原作业、无照片也可保存文字/口述错题或观察，不造占位任务/反馈。
+                if attachment in (None, ''):
                     attachment = ''
                     mime = ''
                 else:
                     row, _ = self._image_row(c, attachment)
                     attachment = row['id']
                     mime = row['mime']
+                audio = item.get('audio')
+                audio = '' if audio in (None, '') else self._audio_row(c, audio)['id']
                 if region is not None:
                     if not task_id or direct or not attachment:
                         raise WrongReviewError('原图框题只能从原作业已保存的照片记录')
@@ -629,11 +649,13 @@ class Store:
                 note_extra = _text(item, 'note', 1000, name='备注', multiline=True)
                 topic_hint = _text(item, 'topic_hint', fwq.LIMITS['topic_hint'], name='知识点候选')
                 error_hint = _text(item, 'error_hint', fwq.LIMITS['error_hint'], name='错误类型候选')
-                if not (label or text or answer or correction):
+                unknown = _text(item, 'unknown_reason', 200, name='未判定原因', multiline=True)
+                if not (label or text or answer or correction or note_extra or unknown):
                     raise WrongReviewError('第%d条错题没有可保存的内容' % index)
                 parsed.append(dict(attachment=attachment, label=label, text=text,
                                    answer=answer, correction=correction, note=note_extra,
-                                   topic_hint=topic_hint, error_hint=error_hint, region=region, mime=mime))
+                                   topic_hint=topic_hint, error_hint=error_hint, region=region, mime=mime,
+                                   audio=audio, unknown=unknown))
 
         records = []
         for index, item in enumerate(parsed, 1):
@@ -653,12 +675,18 @@ class Store:
                 lines.append('知识点（家长核对）：' + item['topic_hint'])
             if item['error_hint']:
                 lines.append('错误类型（家长核对）：' + item['error_hint'])
+            if item['unknown']:
+                # 模糊/未判定：原因随正文保存重开可见；不登记知识点、不当作答错或掌握依据。
+                heading = '【待核】' + heading
+                lines.append(UNKNOWN_PREFIX + item['unknown'])
             lines.append(('家长从原作业直接记录，未对照已保存的作答反馈；' if direct else
-                          '家长对照原作答记录；' if task_id else '由照片标注生成，家长已核对；') + '这不是掌握程度结论。')
+                          '家长对照原作答记录；' if task_id else
+                          '由照片标注生成，家长已核对；' if item['attachment'] else
+                          '家长人工记录（无原作业/照片），未经模型；') + '这不是掌握程度结论。')
             record = dict(
                 child=child, day=day, category='学习进展', subject=subject,
                 title=heading[:200], note='\n'.join(lines), source=SOURCE,
-                attachments=[item['attachment']] if item['attachment'] else [], followup_kind='',
+                attachments=[a for a in (item['attachment'], item['audio']) if a], followup_kind='',
                 request_key=('%s-%02d' % (batch, index))[:128],
             )
             if feedback_id is not None:
@@ -716,7 +744,7 @@ class Store:
             _ensure_topics(c)
             for record, item in zip(records, parsed):
                 result = self.app.save_record(record, connection=c)
-                hint = item.get('topic_hint') or ''
+                hint = '' if item.get('unknown') else (item.get('topic_hint') or '')
                 if hint and not result.get('replayed'):
                     topic_id, canonical = resolve_topic(hint)
                     c.execute('INSERT OR REPLACE INTO wrong_topics (record_id,topic_id,name,source,created_at) VALUES (?,?,?,?,?)',
