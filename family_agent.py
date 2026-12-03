@@ -3877,6 +3877,28 @@ def _school_literal_excuses_dropped(text, facts):
     return re.sub(r'([^，,。；;！!？?\n]*)([，,。；;！!？?\n]|$)',kept,text)
 
 
+def _school_same_action(task, evidence, brief=None):
+    """The task's action with each excuse a proven same reminder's own stored original adds: a whole clause that only excuses
+    a step the affair never writes (_school_independent_excuse, the clause _school_literal_excuses_dropped sets aside: 不用背诵
+    beside a reading) and names a step the shared readers know (family_agenda._NEGATABLE, _SCHOOL_SAME_STEPS). The same proof
+    keeps every original requirement; such a clause is the teacher's current way of doing it, so the short action shows it
+    once after its own unchanged lines, not only in provenance. A clause sharing any character with the action (a restated
+    不用录音) adds nothing; a waived step the task requires never reaches here (no same proof); a notice also holding another
+    item's clauses (sibling_quotes) adds nothing. The action itself, byte for byte, when no clause is added."""
+    import family_agenda
+    action=str(task['action'] or '')
+    if (brief or {}).get('sibling_quotes'):return action
+    plain=re.sub(r'[“”「」『』"]','',str(task['title'] or '')+'\n'+action);found=[]
+    for entry in evidence:
+        for clause in re.findall(r'[^，,。；;！!？?\n]+',str(entry.get('text') or '')):
+            words=re.sub(r'\s+','',clause)
+            if (words and words not in found and words not in action and _school_independent_excuse(clause,plain)
+                    and (re.search(family_agenda._NEGATABLE,words) or any(re.search(group,words) for group in _SCHOOL_SAME_STEPS))):
+                found.append(words)
+    if not found:return action
+    return action+('\n' if action and not action.endswith('\n') else '')+'\n'.join(found)
+
+
 def _school_restated_reason(said, facts, summary):
     """Why a reminder's own requirement words do not restate the affair, '' when they do: a change, new round or extra
     requirement it says itself, a requirement or standard the affair does not state, a swapped doer, or a unit, title, number
@@ -4128,7 +4150,8 @@ def _reconcile_school_same(app, store, now, budget):
 
 
 def apply_school_same(app, store, ident, expected):
-    """Link a verified reminder of the same affair to its saved task: provenance only, nothing of the task is rewritten."""
+    """Link a verified reminder of the same affair to its saved task: provenance, and in the action only its own proven
+    excuse clause (_school_same_action); nothing else of the task is rewritten."""
     with store._db() as c:
         c.execute('BEGIN IMMEDIATE')
         row=c.execute("SELECT * FROM agent_items WHERE id=? AND kind='school'",(ident,)).fetchone()
@@ -4166,6 +4189,8 @@ def apply_school_same(app, store, ident, expected):
             notes=[n for n in (_school_fold_note((e['ref'],e['text'],'earlier',str(e.get('time') or ''))) for e in added) if n not in task['source']]
             if notes: c.execute('UPDATE manual_tasks SET source=? WHERE id=?',(task['source']+'\n\n'+'\n'.join(notes),task['id']))
         elif added: c.execute('UPDATE manual_tasks SET source=? WHERE id=?',(task['source']+'\n\n'+'\n\n'.join(e['ref']+'\n'+e['text'] for e in added),task['id']))
+        if verdict=='same' and (action:=_school_same_action(task,original,brief))!=str(task['action'] or ''):
+            c.execute('UPDATE manual_tasks SET action=? WHERE id=?',(action,task['id']))  # its own proven excuse clause only
         # The reminder row keeps its own channel, publisher, time and original; the canonical item and its scope are untouched.
         plan.update(school_duplicate_of=brief['target_basis']['canonical_id'],
                     school_same_receipt=dict(task_id=task['id'],target_basis=brief['target_basis'],input_basis=brief['input_basis'],proof=verdict))
@@ -10669,7 +10694,9 @@ def _fold_school_follows(app, store, now):
             elif change in ('update','append') and stored_change!='earlier':
                 # An earlier reminder never moves the day: it is older than the wording the task already carries.
                 due=_school_late_due(evidence) or task['due']
-            if same:c.execute('UPDATE manual_tasks SET source=? WHERE id=?',(source,task['id']))
+            # Its own proven excuse clause (不用背诵 beside a reading) is the current way: shown once in the action (_school_same_action).
+            if same:c.execute('UPDATE manual_tasks SET action=?,source=? WHERE id=?',
+                              (task['action'] if stored_change=='earlier' else _school_same_action(task,evidence,brief),source,task['id']))
             else:c.execute('UPDATE manual_tasks SET action=?,source=?,due=? WHERE id=?',
                            ('\n'.join(lines),source,due,task['id']))
             if change=='cancel': c.execute("UPDATE agent_items SET due='' WHERE id=?",(target['id'],))
