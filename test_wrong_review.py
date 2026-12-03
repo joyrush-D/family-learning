@@ -1113,7 +1113,9 @@ class ManualEntryTest(unittest.TestCase):
         again = json.dumps(self.request('/api/wrong/topic?name=' + quote('加法'))[1], ensure_ascii=False)
         self.assertNotIn('第1题', again)
         self.assertIn('第2题', again)
-        self.assertIn('5＋2', next(r for r in self.request('/api/state')[1]['records'] if r['id'] == corrected)['note'].replace('题面：5−2=', '') or '5＋2')
+        # 旧知识点文字仍留在原记录（只作历史，不删），旧 OCR 题面在修订历史里
+        self.assertIn('知识点（家长核对）：加法', next(r for r in self.manual() if r['id'] == corrected)['note'])
+        self.assertGreaterEqual(self.revisions(corrected), 1)
 
 
 if __name__ == '__main__':
