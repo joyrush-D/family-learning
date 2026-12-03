@@ -792,7 +792,9 @@ class ManualEntryTest(unittest.TestCase):
         status, err = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
                                    expected_created=done['created'], answer='4'))
         self.assertEqual((status, err.get('code')), (409, 'whole_note_required'), err)
-        self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], whole)
+        # 整段编辑也是识别更正：原文一字不少地保留在前，只追加“识别已更正/待核”标注；随后的 409 不再改动。
+        self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], done['note'])
+        self.assertTrue(done['note'].startswith(whole + '\n识别已更正（家长）：'), done['note'])
 
 
     def test_web_panel_reads_learning_without_a_day_parameter(self):
@@ -889,7 +891,7 @@ class ManualEntryTest(unittest.TestCase):
 
     def states(self, name, ident):
         out = self.day(name)
-        wrong = next(r for r in out['wrong'] if r['id'] == ident)
+        wrong = next(r for g in out['wrong'] for r in g['items'] if r['id'] == ident)
         learn = next(e for s in out['learning']['subjects'] for e in s['evidence'] if e['record_id'] == ident)
         return wrong['state'], learn['state']
 
