@@ -73,7 +73,7 @@ ANNOTATE_TIMEOUT = 150
 MAX_SAVE_ITEMS = 30
 SOURCE = '错题照片核对'
 AUDIO_MIMES = frozenset(('audio/wav', 'audio/mpeg', 'audio/mp4', 'audio/webm', 'audio/ogg'))
-UNKNOWN_PREFIX = '待核（未判定，不计答错或掌握）：'
+UNKNOWN_PREFIX = family_taxonomy.PENDING_PREFIX
 
 
 SEGMENTS = ('题面：', '学生原答：', '可见订正/正确答案：', '家长备注：', '知识点（家长核对）：', '错误类型（家长核对）：',
@@ -92,10 +92,15 @@ def merge_note(note, question=None, answer=None, whole_note=None):
         if len(hits) != 1:
             raise WrongReviewError('原正文无法无歧义拆出“%s”，请改用整段编辑，原文不会被改动' % prefix[:-1], 409, 'whole_note_required')
         start = hits[0]
-        end = start + 1
-        while end < len(lines) and not lines[end].startswith(SEGMENTS):
-            end += 1
-        lines[start:end] = (prefix + value.strip()).split('\n')
+        # 无损：只有标注行后紧接已知标注段或正文结束，才能确定这一段就是该字段；其后若有无标签原话，
+        # 无法证明属于哪一栏，一律要求整段编辑，不吞掉、不猜。
+        if start + 1 < len(lines) and not lines[start + 1].startswith(SEGMENTS):
+            raise WrongReviewError('“%s”后面还有未标注的原话，无法无损单独修改；请改用整段编辑，原文不会被改动' % prefix[:-1],
+                                   409, 'whole_note_required')
+        new = value.strip()
+        if '\n' in new:
+            raise WrongReviewError('%s请写成一行；多行内容请用整段编辑' % prefix[:-1], 400, 'whole_note_required')
+        lines[start] = prefix + new
     return '\n'.join(lines)
 FEEDBACK_KEYS = ('feedback_record_id', 'feedback_created', 'feedback_linked_at')
 # 原图框题（wrong-notebook image-crop.ts 的 0–1 范围）只是原错题记录的窄元数据：原图、原作答版本与范围冻结在这里，
@@ -325,6 +330,8 @@ class Store:
                     review[row['related_record_id']] = 'corrected'
             side = self._side_map(c)
         for row in rows:
+            if family_taxonomy.pending_reason(row['note']):
+                continue  # 待核（未判定）不计答错、知识点或复习
             topic_id, name = side.get(row['id'], ('', ''))
             if not name:
                 match = line.search(row['note'] or '')
@@ -641,9 +648,14 @@ class Store:
                 raise WrongReviewError('更正后正文超过4000字，未保存')
             if note == row['note']:
                 return dict(ok=True, record_id=ident, created=row['created'], note=note, replayed=True)
-            now = self.app.dt.datetime.now().isoformat()
-            if now <= row['created']:
-                now = row['created'] + '1'
+            stamp = self.app.dt.datetime.now()
+            try:
+                earlier = self.app.dt.datetime.fromisoformat(row['created'])
+            except (TypeError, ValueError):
+                earlier = None
+            if earlier is not None and stamp <= earlier:
+                stamp = earlier + self.app.dt.timedelta(microseconds=1)
+            now = stamp.isoformat()
             c.execute('INSERT INTO revisions (record_id,previous,changed) VALUES (?,?,?)',
                       (ident, json.dumps(dict(row), ensure_ascii=False), now))
             c.execute('UPDATE records SET note=?,created=? WHERE id=?', (note, now, ident))
@@ -713,8 +725,9 @@ class Store:
                 topic_hint = _text(item, 'topic_hint', fwq.LIMITS['topic_hint'], name='知识点候选')
                 error_hint = _text(item, 'error_hint', fwq.LIMITS['error_hint'], name='错误类型候选')
                 unknown = _text(item, 'unknown_reason', 200, name='未判定原因', multiline=True)
-                if not (label or text or answer or correction or note_extra or unknown):
-                    raise WrongReviewError('第%d条错题没有可保存的内容' % index)
+                if not (label or text or answer or correction or unknown):
+                    # 只有观察/备注是普通学习进展，走原学习记录保存，不伪装成错题。
+                    raise WrongReviewError('第%d条没有题面、原答、订正或未判定原因；只写观察请保存为学习进展' % index)
                 parsed.append(dict(attachment=attachment, label=label, text=text,
                                    answer=answer, correction=correction, note=note_extra,
                                    topic_hint=topic_hint, error_hint=error_hint, region=region, mime=mime,

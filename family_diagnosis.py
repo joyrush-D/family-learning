@@ -36,6 +36,11 @@ _LIMITS = dict(name=60, error_type=40, misconception=300, suggestion=400, summar
 
 # 错题来自 Hermes 的网页核对流程（来源标记）；成绩为考试证据；其余为同科目学习进展。
 WRONG_SOURCE = '错题照片核对'
+
+
+def _pending(row):
+    import family_taxonomy
+    return bool(family_taxonomy.pending_reason(row['note'] if 'note' in row.keys() else ''))
 # ② 家长核对后保留的候选标签：note 中这两个精确前缀的行（接口见 交接-错题VL-第二开发.md，2026-09-19 定稿）。
 # 只表示家长保存了该候选，是诊断的核对起点；不是证据，也不是错因或掌握结论。旧记录没有这两行，照原路径诊断。
 _HINT_PREFIX = dict(topic_hint='知识点（家长核对）：', error_hint='错误类型（家长核对）：')
@@ -392,7 +397,7 @@ def overview(app, child_id, now=None):
                     cited.append(dict(ref=ref, id=_ref_id(ref), available=r is not None,
                                       kind=_kind(r) if r else '', day=(r['day'] or '') if r else '',
                                       title=(r['title'] or '') if r else '',
-                                      remediable=bool(r and WRONG_SOURCE in (r['source'] or '')),
+                                      remediable=bool(r and WRONG_SOURCE in (r['source'] or '') and not _pending(r)),
                                       # The candidate as the record says it now, so the parent sees what was checked.
                                       **(reviewed_hints(r) if r else {})))
                 usable = [e for e in cited if e['available']]

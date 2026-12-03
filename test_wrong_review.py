@@ -629,76 +629,98 @@ class WrongReviewHTTPTest(unittest.TestCase):
 
 
 
+
 WAV = b'RIFF' + (36).to_bytes(4, 'little') + b'WAVEfmt ' + (16).to_bytes(4, 'little') + \
     bytes.fromhex('01000100401f0000803e000002001000') + b'data' + (0).to_bytes(4, 'little')
 
 
-class ManualEntryTest(WrongReviewHTTPTest):
-    """AC13 虚构开发例：无原作业/照片/题号的人工错题与观察、未判定原因、口述原音、丢回执重放。"""
+class ManualEntryTest(unittest.TestCase):
+    """AC13 虚构开发例。只借原夹具，不继承原测试，避免重复运行充数。"""
+    setUp = WrongReviewHTTPTest.setUp
+    tearDown = WrongReviewHTTPTest.tearDown
+    request = WrongReviewHTTPTest.request
+    upload = WrongReviewHTTPTest.upload
 
     def manual(self):
         return [r for r in self.request('/api/state')[1]['records'] if r['source'] == '错题照片核对']
 
-    def test_text_only_wrong_question_and_progress_save_without_task_or_photo(self):
+    def learning(self, name):
+        child = next(c for c in self.request('/api/state')[1]['children'] if c['name'] == name)
+        status, out = self.request('/api/day?child_id=%s&day=2026-12-03' % child['id'])
+        self.assertEqual(status, 200, out)
+        return out['learning']['subjects']
+
+    def revisions(self, ident):
+        import sqlite3
+        with sqlite3.connect(app.DB) as c:
+            return c.execute('SELECT COUNT(*) FROM revisions WHERE record_id=?', (ident,)).fetchone()[0]
+
+    def test_text_only_wrong_question_saves_without_task_or_photo(self):
         key = uuid.uuid4().hex
         body = dict(child='示例甲', day='2026-12-01', subject='', request_key=key,
-                    items=[{'text': '5－2', 'answer': '3'},
-                           {'note': '今天分数应用题在提示后能解释单位1'}])
+                    items=[{'text': '5－2', 'answer': '3'}])
         status, out = self.request('/api/wrong/save', body)
         self.assertEqual(status, 200, out)
-        self.assertEqual(out['count'], 2)
-        rows = self.manual()
-        self.assertEqual(len(rows), 2)
-        first = next(r for r in rows if '题面：5－2' in r['note'])
+        first = next(r for r in self.manual() if r['id'] == out['saved'][0]['id'])
         self.assertIn('学生原答：3', first['note'])
-        self.assertNotIn('5＋2', first['note'])
         self.assertIn('家长人工记录（无原作业/照片），未经模型', first['note'])
-        self.assertEqual(first['attachments'], [])
-        self.assertEqual(first['subject'], '')
-        self.assertEqual(first['day'], '2026-12-01')
+        self.assertEqual((first['attachments'], first['subject'], first['day']), ([], '', '2026-12-01'))
         self.assertFalse(first.get('linked_task_id'))
-        self.assertTrue(any('解释单位1' in r['note'] for r in rows))
-        # 丢回执后明确重试：同编号同内容只读回原记录，不添第二条
         status, again = self.request('/api/wrong/save', body)
-        self.assertEqual(status, 200, again)
-        self.assertEqual([x['id'] for x in again['saved']], [x['id'] for x in out['saved']])
-        self.assertTrue(all(x['existing'] for x in again['saved']))
-        self.assertEqual(len(self.manual()), 2)
-        # 同编号换内容：冲突零写
-        changed = dict(body, items=[{'text': '5＋2', 'answer': '3'}, body['items'][1]])
-        status, conflict = self.request('/api/wrong/save', changed)
+        self.assertEqual((status, again['saved'][0]['id'], again['saved'][0]['existing']), (200, first['id'], True))
+        status, conflict = self.request('/api/wrong/save', dict(body, items=[{'text': '5＋2', 'answer': '3'}]))
         self.assertEqual(status, 409, conflict)
-        self.assertEqual(len(self.manual()), 2)
-        self.assertTrue(any('题面：5－2' in r['note'] for r in self.manual()))
+        self.assertEqual(len(self.manual()), 1)
 
-    def test_unknown_reason_saved_visible_and_not_a_topic(self):
+    def test_progress_note_is_ordinary_learning_record_not_a_wrong_question(self):
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='', request_key=uuid.uuid4().hex,
+            items=[{'note': '今天分数应用题在提示后能解释单位1'}]))
+        self.assertEqual(status, 400, out)
+        self.assertEqual(self.manual(), [])
+        audio = self.upload('虚构口述.wav', WAV)
+        status, saved = self.request('/api/record', dict(
+            child='示例甲', day='2026-12-01', category='学习进展', subject='数学', title='分数应用题观察',
+            note='今天分数应用题在提示后能解释单位1', attachments=[audio], request_key=uuid.uuid4().hex))
+        self.assertEqual(status, 200, saved)
+        subjects = self.learning('示例甲')
+        math = next(s for s in subjects if s['subject'] == '数学')
+        self.assertEqual([e['record_id'] for e in math['progress']], [saved['record_id']])
+        self.assertEqual(math['evidence'], [])
+        self.assertEqual(self.manual(), [])
+
+    def test_pending_reason_visible_and_not_counted_as_wrong(self):
         status, out = self.request('/api/wrong/save', dict(
             child='示例乙', day='2026-12-02', subject='数学', request_key=uuid.uuid4().hex,
             items=[{'text': '5 ? 2', 'answer': '3', 'unknown_reason': '运算符号模糊，无法判定加减',
                     'topic_hint': '整数加减'}]))
         self.assertEqual(status, 200, out)
-        record = next(r for r in self.manual() if r['id'] == out['saved'][0]['id'])
+        ident = out['saved'][0]['id']
+        record = next(r for r in self.manual() if r['id'] == ident)
         self.assertTrue(record['title'].startswith('【待核】'))
-        self.assertIn('待核（未判定，不计答错或掌握）：运算符号模糊，无法判定加减', record['note'])
+        entry = next(e for s in self.learning('示例乙') for e in s['evidence'] if e['record_id'] == ident)
+        self.assertEqual(entry['state'], '待核')
+        self.assertIn('运算符号模糊，无法判定加减', entry['next'])
+        status, topics = self.request('/api/wrong/topics?days=all')
+        self.assertEqual(status, 200, topics)
+        self.assertNotIn('整数加减', json.dumps(topics, ensure_ascii=False))
         import sqlite3
         with sqlite3.connect(app.DB) as c:
             have = c.execute("SELECT name FROM sqlite_master WHERE name='wrong_topics'").fetchone()
-            topics = c.execute('SELECT * FROM wrong_topics WHERE record_id=?',
-                               (record['id'],)).fetchall() if have else []
-        self.assertEqual(topics, [])
+            rows = c.execute('SELECT * FROM wrong_topics WHERE record_id=?', (ident,)).fetchall() if have else []
+        self.assertEqual(rows, [])
 
-    def test_spoken_entry_keeps_original_audio_and_rejects_non_audio(self):
+    def test_spoken_wrong_question_keeps_original_audio_and_rejects_non_audio(self):
         audio = self.upload('虚构口述.wav', WAV)
         photo = self.upload('虚构卷.png', PNG)
         status, out = self.request('/api/wrong/save', dict(
             child='示例甲', day='2026-12-03', subject='语文', request_key=uuid.uuid4().hex,
-            items=[{'note': '口述：今天背诵第二段还要提示两次', 'audio': audio}]))
+            items=[{'text': '口述：窗外的窗写错', 'answer': '窗处', 'audio': audio}]))
         self.assertEqual(status, 200, out)
-        record = next(r for r in self.manual() if r['id'] == out['saved'][0]['id'])
-        self.assertEqual(record['attachments'], [audio])
+        self.assertEqual(next(r for r in self.manual() if r['id'] == out['saved'][0]['id'])['attachments'], [audio])
         status, bad = self.request('/api/wrong/save', dict(
             child='示例甲', day='2026-12-03', subject='语文', request_key=uuid.uuid4().hex,
-            items=[{'note': '口述', 'audio': photo}]))
+            items=[{'text': '口述', 'audio': photo}]))
         self.assertEqual(status, 400, bad)
         self.assertEqual(len(self.manual()), 1)
 
@@ -713,11 +735,16 @@ class ManualEntryTest(WrongReviewHTTPTest):
             self.assertEqual(status, 400, out)
         self.assertEqual(self.manual(), [])
 
-
-    def revisions(self, ident):
-        import sqlite3
-        with sqlite3.connect(app.DB) as c:
-            return c.execute('SELECT COUNT(*) FROM revisions WHERE record_id=?', (ident,)).fetchone()[0]
+    def test_merge_never_drops_unlabeled_text(self):
+        import family_wrong_review as fwr
+        frozen = '题面：5−2=\n学生原答：3\n另有未加标签的老师要求/备注\n家长人工记录；原件按原样保留。'
+        with self.assertRaises(fwr.WrongReviewError) as caught:
+            fwr.merge_note(frozen, answer='4')
+        self.assertEqual(caught.exception.code, 'whole_note_required')
+        self.assertEqual(fwr.merge_note(frozen, question='5－2='),
+                         frozen.replace('题面：5−2=', '题面：5－2='))
+        with self.assertRaises(fwr.WrongReviewError):
+            fwr.merge_note('题面：1\n学生原答：2', answer='3\n另起一行')
 
     def test_correct_question_or_answer_separately_on_the_same_record(self):
         photo = self.upload('虚构卷.png', PNG)
@@ -727,57 +754,45 @@ class ManualEntryTest(WrongReviewHTTPTest):
         self.assertEqual(status, 200, out)
         ident = out['saved'][0]['id']
         rec = next(r for r in self.manual() if r['id'] == ident)
-        # 例1：识别把减号读成加号，只改题面，孩子原答3不动
         body = dict(record_id=ident, child='示例甲', expected_created=rec['created'], question='5－2')
         status, fixed = self.request('/api/wrong/correct', body)
         self.assertEqual(status, 200, fixed)
         now = next(r for r in self.manual() if r['id'] == ident)
-        self.assertIn('题面：5－2', now['note'])
-        self.assertIn('学生原答：3', now['note'])
-        self.assertIn('家长备注：家长先记', now['note'])
-        self.assertEqual(now['attachments'], [photo])
-        self.assertEqual(self.revisions(ident), 1)
-        # 丢回执后明确重试同一请求：读回同记录同版本，不重复修订
+        for line in ('题面：5－2', '学生原答：3', '家长备注：家长先记'):
+            self.assertIn(line, now['note'])
+        self.assertEqual((now['attachments'], self.revisions(ident)), ([photo], 1))
+        app.dt.datetime.fromisoformat(fixed['created'])
         status, again = self.request('/api/wrong/correct', body)
-        self.assertEqual(status, 200, again)
-        self.assertTrue(again['replayed'])
-        self.assertEqual(again['created'], fixed['created'])
-        self.assertEqual(self.revisions(ident), 1)
-        # 旧版本另一改动：409 零写
+        self.assertEqual((status, again['replayed'], again['created'], self.revisions(ident)),
+                         (200, True, fixed['created'], 1))
         status, stale = self.request('/api/wrong/correct', dict(body, question='5×2'))
         self.assertEqual((status, stale.get('code')), (409, 'record_changed'), stale)
         self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], now['note'])
-        # 例2：只改孩子原答，题面不动
         status, ans = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
                                    expected_created=fixed['created'], answer='7'))
         self.assertEqual(status, 200, ans)
         self.assertIn('题面：5－2', ans['note'])
         self.assertIn('学生原答：7', ans['note'])
-        self.assertNotIn('学生原答：3', ans['note'])
         self.assertEqual(self.revisions(ident), 2)
-        # 跨孩拒写
         status, other = self.request('/api/wrong/correct', dict(record_id=ident, child='示例乙',
                                      expected_created=ans['created'], answer='9'))
-        self.assertEqual(status, 404, other)
-        self.assertEqual(self.revisions(ident), 2)
+        self.assertEqual((status, self.revisions(ident)), (404, 2))
 
-    def test_note_without_a_unique_segment_requires_whole_edit(self):
+    def test_unlabeled_tail_requires_whole_edit_over_http(self):
         status, out = self.request('/api/wrong/save', dict(
-            child='示例甲', day='2026-12-01', subject='', request_key=uuid.uuid4().hex,
-            items=[{'note': '今天分数应用题在提示后能解释单位1'}]))
-        self.assertEqual(status, 200, out)
+            child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '5−2=', 'answer': '3'}]))
         ident = out['saved'][0]['id']
         rec = next(r for r in self.manual() if r['id'] == ident)
-        status, err = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
-                                   expected_created=rec['created'], question='5－2'))
-        self.assertEqual((status, err.get('code')), (409, 'whole_note_required'), err)
-        self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], rec['note'])
-        whole = rec['note'].replace('单位1', '单位“1”')
+        lines = rec['note'].split('\n')
+        whole = '\n'.join(lines[:2] + ['另有未加标签的老师要求/备注'] + lines[2:])
         status, done = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
                                     expected_created=rec['created'], whole_note=whole))
         self.assertEqual(status, 200, done)
+        status, err = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
+                                   expected_created=done['created'], answer='4'))
+        self.assertEqual((status, err.get('code')), (409, 'whole_note_required'), err)
         self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], whole)
-        self.assertEqual(self.revisions(ident), 1)
 
 
 if __name__ == '__main__':

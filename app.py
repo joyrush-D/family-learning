@@ -905,6 +905,12 @@ def learning_view(c,child,ts):
             entries.append(dict(kind='course',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:300],
                                 note_truncated=len(note)>300,source=r['source'] or '出处未写明'))
             continue
+        if (r['category']=='学习进展' and r['source']=='家长网页记录' and not r['followup_kind'] and r['related_record_id'] is None
+                and not r['linked_task_id']):
+            note=str(r['note'] or '')
+            entries.append(dict(kind='progress',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',
+                                note=note[:600],note_truncated=len(note)>600,created=r['created'] or ''))
+            continue
         if r['source']!=family_wrong_review.SOURCE: continue
         later=sorted(followups.get(r['id'],[]),key=lambda f:(f['created'] or '',f['id']))
         state={'订正':'已订正','复测':'已复测','独立复测':'已复测'}[later[-1]['followup_kind']] if later else '待订正'
@@ -937,12 +943,14 @@ def learning_view(c,child,ts):
              '原错题已更正；需要时按更正后的错题重新诊断。' if topics else
              '还没有知识点诊断；可从原作业的错题卡开始。' if subject_of(r)=='数学' and task else '知识点尚未评估。')
         if state=='待订正': nxt='先订正。'+nxt
+        pending=family_taxonomy.pending_reason(r['note'])
+        if pending and not later: state,nxt='待核','待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。'
         note=str(r['note'] or '')
-        entries.append(dict(kind='wrong',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:600],
+        entries.append(dict(kind='wrong',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:600],created=r['created'] or '',
                             note_truncated=len(note)>600,state=state,task_id=task['id'] if task else '',task_title=task.get('title','') if task else '',
                             topics=topics,lines=lines,next=nxt))
     status=family_taxonomy.pack_status()
-    subjects=[dict(subject=key,course=[e for e in items if e['kind']=='course'],evidence=[e for e in items if e['kind']=='wrong'])
+    subjects=[dict(subject=key,course=[e for e in items if e['kind']=='course'],evidence=[e for e in items if e['kind']=='wrong'],progress=[e for e in items if e['kind']=='progress'])
               for key,items in family_agenda.subject_filed(entries,lambda e:e['subject'])]
     return dict(subjects=subjects,pack=dict(installed=bool(status.get('installed')),message=str(status.get('message') or '')))
 

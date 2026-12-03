@@ -31,6 +31,15 @@ ENGINE_SHA256 = MANIFEST['diagnose/engine.js'][0]
 REVIEW_STATUS = 'AI初稿，未经教师审核'
 LINK_STATES = ('confirmed', 'candidate', 'unclear', 'no_match')
 WRONG_SOURCE = '错题照片核对'
+# AC13 共用派生规则：错题正文含此标注行即“待核（未判定）”，不计答错、知识点、补救或掌握；不新增列/状态表。
+PENDING_PREFIX = '待核（未判定，不计答错或掌握）：'
+
+
+def pending_reason(note):
+    for line in str(note or '').split('\n'):
+        if line.startswith(PENDING_PREFIX):
+            return line[len(PENDING_PREFIX):].strip() or '原因未写明'
+    return ''
 RETRY_SOURCE = '知识点诊断·新题再试'
 DIAG_LIMIT = 8  # createSession的limit；confirm用上游DEFAULT_CONFIRM=3（连续答对3题）
 ANSWER_MAX = 500  # 原答字数上限：超长整笔400拒收，不截断后再保存、比对或交判定
@@ -294,6 +303,7 @@ def wrong_record(app, conn, child_id, record_id):
     if row is None: raise TaxonomyError('错题记录不存在', 'not_found', 404)
     if row['child'] != prof['name']: raise TaxonomyError('这条错题不属于当前孩子', 'cross_child', 403)
     if WRONG_SOURCE not in (row['source'] or ''): raise TaxonomyError('只能从原错题进入知识点诊断', 'not_wrong_record')
+    if pending_reason(row['note']): raise TaxonomyError('这道题还待核（未判定），先核对题面与原答再诊断', 'pending_review', 409)
     return dict(dict(row), child_id=child_id)
 
 
