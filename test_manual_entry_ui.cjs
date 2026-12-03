@@ -305,6 +305,23 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         assert.equal(sha(await (await p.request.get(new URL(raceSrc, host.url).href)).body()), sha(racePhoto), 'the original photo bytes are kept');
         await raceCard.locator('[data-manual-fix-cancel]').click();
         await proof(p, `manual-${width}-list`);
+        // 面板级重绘反例（旧代码会吞文件）：在“更多→试卷错题集”的同一短录入里，挡住挂载后的读回 /api/day；
+        // 家长打开照片选择框后放行，读回只重绘录入面板、把选择框持有的输入从面板上拆下；之后选定照片仍进入同一草稿。
+        let releaseDay, dayHeld = false;
+        const dayGate = new Promise(r => releaseDay = r);
+        await p.route('**/api/day?*', async route => { if (!dayHeld) { dayHeld = true; await dayGate; } return route.continue(); });
+        await p.locator('nav [data-page="more"]').click();
+        await p.locator('.more-links [data-page="wrong"]').click();
+        const morePanel = p.locator('#wrongRoot [data-manual]');
+        await morePanel.locator('[data-manual-save]').waitFor();
+        await eventually(async () => dayHeld, 'the more-page read-back is held');
+        const [moreChooser] = await Promise.all([p.waitForEvent('filechooser'), morePanel.locator('label.button', {hasText: '照片'}).click()]);
+        releaseDay();
+        await eventually(async () => !(await moreChooser.element().evaluate(el => el.isConnected)), 'the panel repaint detached the chooser input');
+        await p.unroute('**/api/day?*');
+        await moreChooser.setFiles({name: '虚构面板重绘.png', mimeType: 'image/png', buffer: pngOf(160, 100)});
+        await morePanel.locator('[data-manual-photo-name]', {hasText: '虚构面板重绘.png'}).waitFor();
+        await morePanel.locator('[data-manual-photo-clear]').click();
         await fit(p);
         assert.deepEqual(errors, []);
         console.log(`PASS manual entry ${width}`);
