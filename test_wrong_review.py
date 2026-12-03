@@ -843,5 +843,43 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual((self.snapshot(), self.revisions(mine)), (before, 1))
 
 
+    def test_batch_style_note_answer_edit_and_learning_entry_has_originals(self):
+        import family_wrong_review as fwr
+        note = '题面：5＋2\n学生原答：3\n参考答案：3\n判断依据：减法\n原图：本卷第1页；照片批次第1版\n判断来源：AI判断'
+        self.assertEqual(fwr.merge_note(note, answer='7'), note.replace('学生原答：3', '学生原答：7'))
+        photo = self.upload('虚构卷.png', PNG)
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '5＋2', 'answer': '3', 'attachment': photo, 'note': '长备注' * 400}]))
+        self.assertEqual(status, 200, out)
+        entry = next(e for s in self.learning('示例甲') for e in s['evidence'] if e['record_id'] == out['saved'][0]['id'])
+        self.assertEqual(entry['attachments'], [photo])
+        self.assertTrue(entry['note_truncated'])
+        self.assertIn('长备注' * 400, entry['full_note'])
+
+    def test_topic_link_becomes_history_after_recognition_correction(self):
+        import sqlite3
+        import family_taxonomy
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '5＋2', 'answer': '3'}]))
+        ident = out['saved'][0]['id']
+        child = next(c for c in self.request('/api/state')[1]['children'] if c['name'] == '示例甲')
+        with sqlite3.connect(app.DB) as c:
+            c.row_factory = sqlite3.Row
+            family_taxonomy.ensure_schema(c)
+            record = family_taxonomy.wrong_record(app, c, child['id'], ident)
+            family_taxonomy._link_write(c, child['id'], record, 'cnm_010', 'confirmed', 'synthetic-link-1')
+        entry = next(e for s in self.learning('示例甲') for e in s['evidence'] if e['record_id'] == ident)
+        self.assertEqual([t['basis'] for t in entry['topics']], ['current'])
+        rec = next(r for r in self.manual() if r['id'] == ident)
+        status, fixed = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
+                                     expected_created=rec['created'], question='5－2'))
+        self.assertEqual(status, 200, fixed)
+        entry = next(e for s in self.learning('示例甲') for e in s['evidence'] if e['record_id'] == ident)
+        self.assertEqual([t['basis'] for t in entry['topics']], ['history'])
+        self.assertTrue(any('只作历史' in ' '.join(line) for line in entry['lines']))
+
+
 if __name__ == '__main__':
     unittest.main()

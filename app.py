@@ -947,6 +947,7 @@ def learning_view(c,child,ts):
         if pending and not later: state,nxt='待核','待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。'
         note=str(r['note'] or '')
         entries.append(dict(kind='wrong',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:600],created=r['created'] or '',
+                            attachments=json.loads(r['attachments'] or '[]'),full_note=note if len(note)>600 else '',
                             note_truncated=len(note)>600,state=state,task_id=task['id'] if task else '',task_title=task.get('title','') if task else '',
                             topics=topics,lines=lines,next=nxt))
     status=family_taxonomy.pack_status()
