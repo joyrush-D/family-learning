@@ -12,6 +12,17 @@ let smoke = CommandLine.arguments.contains("--smoke-test")
 let quietNativeTest = smoke && environment["FAMILY_DESKTOP_TEST_SURFACE"] == "native" && environment["FAMILY_DESKTOP_TEST_NO_ACTIVATE"] == "1"
 let launchFrontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
 /// 安静模式把合成事件直接交给本测试窗口（不经应用事件队列的激活路径）；其他模式仍按原来投递到应用队列。
+/// 显示窗口的唯一入口。正常与其他测试模式：原样 makeKeyAndOrderFront。安静原生测试：不前置、不激活、不在任何屏幕上出现——
+/// 窗口全透明、不接收家长的真实鼠标、移到所有屏幕之外，只 orderBack 进窗口列表，使 SwiftUI 照常布局、命中与 cacheDisplay 快照；
+/// 测试事件按窗口号直接交给它（deliverTestEvent）。这样的窗口服务器合成图（-window.png）不代表可见画面。
+func presentTestWindow(_ w: NSWindow) {
+    guard quietNativeTest else { w.makeKeyAndOrderFront(nil); return }
+    w.alphaValue = 0
+    w.ignoresMouseEvents = true
+    let all = NSScreen.screens.map(\.frame).reduce(NSRect.zero) { $0.union($1) }
+    w.setFrameOrigin(NSPoint(x: all.maxX + 4000, y: all.maxY + 4000))
+    w.orderBack(nil)
+}
 func deliverTestEvent(_ e: NSEvent) {
     if quietNativeTest, let target = NSApp.window(withWindowNumber: e.windowNumber) { target.sendEvent(e) } else { NSApp.postEvent(e, atStart: false) }
 }
@@ -336,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func showWindow() {
-        if let window { window.makeKeyAndOrderFront(nil); return }
+        if let window { presentTestWindow(window); return }
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.title = "一起成长"
@@ -407,7 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         self.container = container
         if smoke || w.frame.origin == .zero { w.center() }
         window = w; webView = web
-        w.makeKeyAndOrderFront(nil)
+        presentTestWindow(w)
         attempts = 0
         connect()
     }
@@ -763,7 +774,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             w.contentView = popup
             w.delegate = self
             w.center()
-            w.makeKeyAndOrderFront(nil)
+            presentTestWindow(w)
             popups.append(w)
             return popup
         case .external:
@@ -1153,7 +1164,7 @@ extension AppDelegate {
     func openLogin() {
         loginTrace("open_login_entry", ["policy": config.policy != nil, "window_open": loginWindow != nil])
         guard let policy = config.policy else { return }
-        if let open = loginWindow { open.makeKeyAndOrderFront(nil); return }  // 已有（含正在准备的）登录窗口：只把它带到前面
+        if let open = loginWindow { presentTestWindow(open); return }  // 已有（含正在准备的）登录窗口：只把它带到前面
         // 第一次 await 之前就同步登记这一次登录：唯一的登录窗口和 loginWeb 立即存在，连点只会聚焦它，不会再开一个。
         loginGeneration += 1
         let generation = loginGeneration
@@ -1174,7 +1185,7 @@ extension AppDelegate {
         w.contentView = holder
         w.delegate = self
         w.center()
-        w.makeKeyAndOrderFront(nil)
+        presentTestWindow(w)
         loginTrace("login_window_shown", ["visible": w.isVisible, "key": w.isKeyWindow, "generation": generation])
         popups.append(w)
         loginWindow = w; loginWeb = login
@@ -1208,7 +1219,7 @@ extension AppDelegate {
             loginPending = false
             emit(["state": "login_returned"])
             loginWindow?.close()
-            window?.makeKeyAndOrderFront(nil)  // 登录窗口关掉后回到工作台（和它打开着的填写框），下一次点击直接生效
+            if let window { presentTestWindow(window) }  // 登录窗口关掉后回到工作台（和它打开着的填写框），下一次点击直接生效
             // 工作台一直开着：只重读清单，不换掉工作台视图（换掉会丢掉打开着的填写框）。
             if surface == "native", let store = workspace { await store.load() } else { showWorkspace(policy) }
             return
@@ -1229,7 +1240,7 @@ extension AppDelegate {
         w.contentView = popup
         w.delegate = self
         w.center()
-        w.makeKeyAndOrderFront(nil)
+        presentTestWindow(w)
         popups.append(w)
         popup.load(URLRequest(url: url))
         emit(["state": "document_opened"])
