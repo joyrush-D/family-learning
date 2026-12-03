@@ -60,3 +60,16 @@
 .pb-box{position:absolute;border:3px solid #dc2626;border-radius:4px;pointer-events:none}
 .pb-wait ul{margin:6px 0;padding-left:18px}
 .pb-thumb{width:40px;height:40px;object-fit:cover;vertical-align:middle;margin-right:6px;border-radius:6px}
+
+/* 人工录入：短录入区，保存就近；宽屏与列表并排 */
+.wrong-manual-layout { display: grid; gap: 16px; }
+@media (min-width: 900px) { .wrong-manual-layout { grid-template-columns: minmax(320px, 420px) 1fr; align-items: start; } }
+.wrong-manual-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.wrong-manual-head h2 { margin: 0; }
+.wrong-manual-kinds { display: flex; gap: 6px; }
+.wrong-manual-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 8px; }
+.wrong-manual textarea { width: 100%; margin-bottom: 8px; }
+.wrong-manual-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.wrong-manual-actions [data-manual-save] { margin-left: auto; }
+.wrong-manual-draft { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.wrong-manual-original { max-width: 100%; max-height: 320px; display: block; margin-bottom: 8px; border-radius: 12px; }

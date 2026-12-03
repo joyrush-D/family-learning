@@ -514,16 +514,18 @@ const manualDrafts = new Map();
 let recorder = null;
 function mstate() { if (!manualDrafts.has(childID)) manualDrafts.set(childID, MANUAL_EMPTY()); return manualDrafts.get(childID); }
 function manualHTML() {
-  const m = mstate(), wrong = m.kind === 'wrong', f = (k, label, area) => `<label>${label}${area ? `<textarea data-manual-field="${k}" rows="2" maxlength="1000">${esc(m[k])}</textarea>` : `<input data-manual-field="${k}" value="${esc(m[k])}" maxlength="200">`}</label>`;
-  return `<section class="card wrong-manual" data-manual><h2>不拍照也能先记</h2><p class="small muted">${esc(state.child)} · 没有原作业、照片或题号也能保存，不会新建作业或反馈。</p>
-<div class="toolbar" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}">错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}">学习进展</button></div>
-${f('subject', '科目（不确定可不填）')}<label>记录日（发生的那天，不是老师截止）<input type="date" data-manual-field="day" value="${esc(m.day || m.today)}"></label>
-${wrong ? f('text', '题面', 1) + f('answer', '孩子原答', 1) + f('correction', '订正 / 正确做法（可不填）') + f('unknown', '看不清或拿不准时写原因（先存为待核，不算答错）') : f('observation', '看到的进展或观察', 1)}
-<div class="wrong-manual-voice"><strong>口述（可不用）</strong><div class="toolbar"><button type="button" data-manual-record ${m.transcribing ? 'disabled' : ''}>${recorder ? '停止录音' : '录音'}</button><label class="button">选已有音频<input type="file" accept="audio/*" data-manual-audio hidden></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}</div>
+  const m = mstate(), wrong = m.kind === 'wrong', more = m.more || [m.correction, m.unknown].some(v => String(v || '').trim());
+  const area = (k, label, rows = 2) => `<textarea data-manual-field="${k}" rows="${rows}" maxlength="1000" aria-label="${label}" placeholder="${label}">${esc(m[k])}</textarea>`;
+  return `<div class="wrong-manual-layout"><section class="card wrong-manual" data-manual>
+<div class="wrong-manual-head"><h2>记一笔 · ${esc(state.child)}</h2><div class="wrong-manual-kinds" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}">错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}">学习进展</button></div></div>
+<div class="wrong-manual-row"><input data-manual-field="subject" value="${esc(m.subject)}" maxlength="80" placeholder="科目（可不填）" aria-label="科目"><input type="date" data-manual-field="day" value="${esc(m.day || m.today)}" aria-label="发生日"></div>
+${wrong ? area('text', '这道题（写一句也行）') + area('answer', '孩子原答（可不填）', 1) : area('observation', '看到的进展或观察', 3)}
+${wrong && more ? area('correction', '订正 / 正确做法（可不填）', 1) + area('unknown', '看不清或拿不准时写原因：先存为待核，不算答错', 1) : ''}
+${m.draft || m.late ? `<div class="wrong-manual-draft">${area('draft', '转写草稿（可改）', 3)}${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}
 ${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
-${m.draft || m.late ? `<label>转写草稿（可改）<textarea data-manual-field="draft" rows="3">${esc(m.draft)}</textarea></label>${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}<div class="toolbar">${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}</div>
-<p class="error" role="alert" data-manual-msg>${esc(m.msg)}</p><div class="toolbar"><button type="button" class="primary" data-manual-save ${m.busy || m.transcribing ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : wrong ? '保存错题' : '保存进展'}</button></div></section>
-${manualListHTML()}`;
+<div class="wrong-manual-actions"><button type="button" data-manual-record ${m.transcribing ? 'disabled' : ''}>${recorder ? '停止录音' : '口述'}</button><label class="button">选音频<input type="file" accept="audio/*" data-manual-audio hidden></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}${wrong && !more ? '<button type="button" data-manual-more>订正/看不清…</button>' : ''}<button type="button" class="primary" data-manual-save ${m.busy || m.transcribing ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : '保存'}</button></div>
+<p class="error" role="alert" data-manual-msg>${esc(m.msg)}</p></section>
+${manualListHTML()}</div>`;
 }
 function noteLine(note, prefix) { const lines = String(note || '').split('\n').filter(l => l.startsWith(prefix)); return lines.length === 1 ? lines[0].slice(prefix.length) : null; }
 function manualListHTML() {
@@ -534,7 +536,15 @@ function manualListHTML() {
     (!m.fState || (m.fState === '进展' ? e.kind === 'progress' : m.fState === '已订正/复测' ? ['已订正', '已复测'].includes(e.state) : e.state === m.fState));
   const rows = m.list.flatMap(x => [...x.evidence, ...(x.progress || [])]).filter(keep).sort((a, b) => b.day.localeCompare(a.day) || b.record_id - a.record_id);
   return `<section class="card" data-manual-list><h2>错题与进展</h2><div class="toolbar wrong-manual-filters"><select data-manual-filter="fSubject" aria-label="科目"><option value="">全部科目</option>${subjects.map(v => `<option ${v === m.fSubject ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select><input type="date" data-manual-filter="fDay" value="${esc(m.fDay)}" aria-label="记录日"><select data-manual-filter="fState" aria-label="状态"><option value="">全部状态</option>${['待订正', '待核', '已订正/复测', '进展'].map(v => `<option ${v === m.fState ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-${rows.map(e => `<article class="task" data-manual-entry="${e.record_id}"><span class="chip">${esc(e.subject)} · ${esc(e.day)}</span>${e.kind === 'progress' ? '<span class="chip">进展</span>' : `<span class="chip ${e.state === '待订正' ? 'amber' : ''}">${esc(e.state)}</span>`}<h3>${esc(e.title)}</h3><p class="source">${esc(e.note)}</p>${e.next ? `<p class="small">下一步：${esc(e.next)}</p>` : ''}${e.kind === 'wrong' ? fixHTML(e) : ''}</article>`).join('') || '<p class="small muted">没有符合筛选的记录。</p>'}</section>`;
+${rows.map(e => `<article class="task wrong-manual-card" data-manual-entry="${e.record_id}"><span class="chip">${esc(e.subject)} · ${esc(e.day)}</span>${e.kind === 'progress' ? '<span class="chip">进展</span>' : `<span class="chip ${e.state === '待订正' ? 'amber' : ''}">${esc(e.state)}</span>`}${cardBody(e)}${e.kind === 'wrong' ? fixHTML(e) : ''}</article>`).join('') || '<p class="small muted">没有符合筛选的记录。</p>'}</section>`;
+}
+// 卡片主内容只给家长看的内容：题面/原答/订正/备注与待核原因；来源与系统说明（家长人工记录、判断来源、原图位置等）不放在主内容。
+const SYSTEM_LINES = ['家长人工记录', '家长从原作业直接记录', '家长对照原作答记录', '由照片标注生成', '判断来源：', '原图：', '待核（未判定'];
+function cardBody(e) {
+  const lines = String(e.full_note || e.note || '').split('\n').filter(l => l.trim() && !SYSTEM_LINES.some(x => l.startsWith(x)));
+  if (e.kind === 'progress') return `<p>${esc(lines.join('\n') || e.title)}</p>`;
+  const pending = e.state === '待核' ? String(e.next || '').replace(/^待核：/, '').split('。')[0] : '';
+  return `${lines.map(l => `<p class="small">${esc(l)}</p>`).join('') || `<p>${esc(e.title.replace(/^【待核】/, ''))}</p>`}${pending ? `<p class="small" data-manual-pending>待核：${esc(pending)}（核对前不算答错）</p>` : e.state === '待订正' ? '<p class="small muted">家长记为错题，待订正。</p>' : ''}`;
 }
 function fixHTML(e) {
   const m = mstate(), fx = m.fix && m.fix.id === e.record_id ? m.fix : null;
@@ -641,6 +651,7 @@ async function manualFixSave() {
 function manualClick(t) {
   const m = mstate();
   if (t.dataset.manualKind) { m.kind = t.dataset.manualKind; m.key = ''; return manualPaint(); }
+  if (t.hasAttribute('data-manual-more')) { m.more = true; return manualPaint(); }
   if (t.hasAttribute('data-manual-record')) return manualRecord();
   if (t.hasAttribute('data-manual-transcribe')) return manualTranscribe();
   if (t.hasAttribute('data-manual-late')) { m.draft = m.late; m.late = ''; return manualPaint(); }

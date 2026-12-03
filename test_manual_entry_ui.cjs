@@ -123,6 +123,7 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         assert.match(await fixed.innerText(), /学生原答：3/);
         // 3 模糊未知：保存原因，列表为待核
         await panel.locator('[data-manual-field="text"]').fill('5 ? 2');
+        await panel.locator('[data-manual-more]').click();
         await panel.locator('[data-manual-field="unknown"]').fill('运算符号模糊');
         await panel.locator('[data-manual-save]').click();
         const pending = p.locator('[data-manual-entry]', {hasText: '运算符号模糊'});
