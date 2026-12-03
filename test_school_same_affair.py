@@ -984,6 +984,21 @@ class SameReminderIndependentExemptionTests(unittest.TestCase):
         cards = [i for g in view['groups'] for i in g['items'] if i.get('task_id') == task_id]
         self.assertEqual(len(cards), 1)
         self.assertIn('不用背诵', json.dumps({k: v for k, v in cards[0].items() if k not in ('source', 'sources', 'publications', 'provenance', 'originals')}, ensure_ascii=False))
+        # The shared snapshot body every other consumer shows (the day's agenda and inbox, the week, the day reopened) reads the
+        # same current requirement as the card: every saved line once, the proven excuse once; the canonical row stays.
+        import family_agenda
+        saved = [line for line in before['action'].splitlines() if line.strip()]
+        for start, end in (('2026-11-04', '2026-11-04'), ('2026-11-02', '2026-11-08'), ('2026-11-04', '2026-11-04')):
+            with patch.object(agent, '_now', return_value=self.now): shared = self.app.calendar_snapshot(start, end)
+            agenda = [x for x in shared['agenda'] if x.get('kind') == 'task' and x.get('task_id') == task_id]
+            inbox = [x for x in shared['inbox'] if x.get('kind') == 'task' and x.get('task_id') == task_id]
+            self.assertTrue(agenda and len(inbox) == 1, (start, end))
+            for x in agenda + inbox:
+                self.assertEqual([line for line in x['body'].splitlines() if line.strip()], saved + ['不用背诵'], (start, end))
+                self.assertEqual(family_agenda.action_lines(task['title'], x['body'], task['agenda'].get('complete_words'),
+                                                            task['agenda'].get('complete_on', '')), task['action_lines'])
+        with self.app.connect() as c:
+            self.assertEqual(c.execute('SELECT action FROM manual_tasks WHERE id=?', (task_id,)).fetchone()[0], before['action'])
         self.assertEqual(dump(), stored)  # every table and row, the parent's plan and feedback, byte for byte
 
     def test_a_later_waiver_of_a_memorization_the_original_requires_stays_for_the_parent(self):

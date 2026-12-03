@@ -1594,6 +1594,9 @@ def enrich(app,c,tasks):
         for evidence,brief in held:shown=family_agent._school_same_action(dict(task,action=shown),evidence,brief)
         lines=action_lines(task['title'],shown,task['agenda'].get('complete_words'),task['agenda'].get('complete_on',''))
         if lines!=[x.strip() for x in str(task.get('action') or '').splitlines() if x.strip()]:task['action_lines']=lines
+        # The same current requirement for every reader of the task's body (snapshot: day, inbox, week, a reopened day), carried
+        # only when it differs, so a plain task keeps its exact shape; action stays the saved (or the parent's) words.
+        if shown!=task.get('action',''):task['current_action']=shown
     return tasks
 
 
@@ -1650,9 +1653,10 @@ def snapshot(app,start,end,connection=None):
         profiles=app.profiles(c);owners={p['name']:p['id'] for p in profiles};ids=set(owners.values())
         tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         updates={r['id']:dict(r) for r in c.execute('SELECT * FROM task_updates')};unread_holds=[];proved={}
-        items=[]
+        items=[];current={}
         for task in app.tasks(c):
             if task['child'] not in owners:continue
+            if 'current_action' in task:current[task['id']]=task['current_action']
             u=updates.get(task['id'],{});status=app.task_status(task,u.get('status'))
             items.append(dict(id=task['id'],task_id=task['id'],kind='task',child_ids=[owners[task['child']]],
                 title=task['title'],agenda=task['agenda'],status=status,closed=status in app.TASK_CLOSED,
@@ -1708,6 +1712,10 @@ def snapshot(app,start,end,connection=None):
             items=_one_pending_affair(c,items,store)
             items=_one_affair_versions(c,items,store,proved)
             items=[x for x in items if not x.get('legacy_fold')]  # a legacy fold is only ever read onto its own task's card
+        # Every proof above read each adopted task's own saved words, the basis it checked (_affair_facts); the body every consumer
+        # shows (the day's agenda and inbox, the week, a reopened day) is the current requirement its card reads (enrich). New
+        # dicts: nothing a proof kept is changed, and no row is written.
+        items=[dict(x,body=current[x['id']]) if x.get('kind')=='task' and x['id'] in current else x for x in items]
         study=[]
         if 'study_items' in tables:
             for row in c.execute('SELECT * FROM study_items ORDER BY day,rowid'):
