@@ -1619,7 +1619,18 @@ extension AppDelegate {
     }
 
     /// clickCount（仅smoke测试步骤 click_count）：1 = 原来的单击；2 = 同一已核对位置的真实双击（第二对按下/抬起带 clickCount 2）。
+    /// 仅测试：安静模式下窗口透明、可能不在屏幕上，列表的虚拟化行未必已真正布局/绘制。取位置与投递事件前，先对本测试窗口
+    /// 强制布局与绘制（与家长可见窗口自然会做的一样），再按真实可达位置操作。只做渲染准备，不改业务或输入绑定。
+    func prepareTestRender() {
+        for w in testWindows() {
+            guard let v = w.contentView else { continue }
+            v.layoutSubtreeIfNeeded(); w.displayIfNeeded()
+            if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep) }
+        }
+    }
+
     func click(_ id: String, contains: String = "", fraction: [Double]? = nil, clickCount: Int = 1) async -> [String: Any] {
+        prepareTestRender()
         guard clickCount == 1 || clickCount == 2 else { return ["ok": false, "error": "invalid click_count", "id": id, "click_count": clickCount] }
         let unbuilt = TestTargets.live(id) == nil, scrolled = await reveal(id)
         guard let node = find(id, contains: contains) else { return ["ok": false, "error": "control not found", "id": id, "unbuilt_row": unbuilt] }
@@ -1690,6 +1701,13 @@ extension AppDelegate {
                     "row_rect": rowTable.map { NSStringFromRect($0.rect(ofRow: row)) } ?? "", "click_screen": NSStringFromPoint(center), "click_window": NSStringFromPoint(local),
                     "app_active": NSApp.isActive, "key": w.isKeyWindow, "app_key_window": NSApp.keyWindow?.windowNumber ?? -1, "window_number": w.windowNumber,
                     "window_can_key": w.canBecomeKey, "window_visible": w.isVisible, "window_sheet": w.attachedSheet?.windowNumber ?? -1]
+        }
+        // 行内控件的锚点必须真的被命中：点落在列表本身（不在任何行上）说明行未就位或锚点已失效，不能当作点击成功。
+        if !id.hasPrefix("row-"), let (anchor, _) = TestTargets.live(id), let (table, anchorRow) = TestTargets.row(of: anchor), hit is NSTableView {
+            return ["ok": false, "error": "in-row control not hit: the point lands on the list itself", "id": id, "anchor_row": anchorRow,
+                    "point_row": table.row(at: table.convert(local, from: nil)), "hit": hit.map { String(describing: type(of: $0)) } ?? "none",
+                    "anchor_reachable": TestTargets.reachable(anchor), "click_screen": NSStringFromPoint(center),
+                    "row_rect": NSStringFromRect(table.rect(ofRow: anchorRow)), "table_visible": NSStringFromRect(table.visibleRect)]
         }
         workspaceTestSelectCalls = []; workspaceTestTableChanges = []
         let watch = NotificationCenter.default.addObserver(forName: NSTableView.selectionDidChangeNotification, object: rowTable, queue: nil) { note in
@@ -1823,6 +1841,7 @@ extension AppDelegate {
                 return ["ok": false, "error": "drag needs from and to as two numbers in [0,1]", "id": id]
             }
             _ = await reveal(id)
+            prepareTestRender()
             guard let node = find(id) else { return ["ok": false, "error": "control not found", "id": id] }
             let at = { (f: [Double]) in NSPoint(x: node.frame.minX + node.frame.width * CGFloat(f[0]), y: node.frame.maxY - node.frame.height * CGFloat(f[1])) }
             let a = at(from), b = at(to)
