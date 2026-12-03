@@ -870,7 +870,9 @@ function openFixInline(host, id, stateWord) {
   const rec = (ctx.records || []).find(r => r.id === id);
   if (!rec) { host.innerHTML = '<p class="error">这条原记录还没读到，请刷新后再试。</p>'; return; }
   const full = rec.note || '', q = noteLine(full, '题面：'), a = noteLine(full, '学生原答：');
-  const fx = {question: q ?? '', answer: a ?? '', whole: q === null && a === null ? full : null, msg: '', busy: false};
+  // 两行都还没有（如零文字框题）：仍给题面/原答两栏，保存时把家长填写的行加在完整原文前面整段提交，原文一字不删、不猜字段。
+  const compose = q === null && a === null;
+  const fx = {question: q ?? '', answer: a ?? '', whole: null, msg: '', busy: false};
   const region = rec.wrong_region && rec.wrong_region.current ? rec.wrong_region : null;
   const photo = region ? region.upload_id : (rec.attachments || [])[0];
   const paint = () => {
@@ -898,6 +900,11 @@ ${fx.whole !== null ? `<label>整段编辑（原文无法无损拆分）<textare
     if (t.dataset.inlineVerdict) return send({verdict: t.dataset.inlineVerdict});
     if (t.hasAttribute('data-manual-fix-save')) {
       if (fx.whole !== null) return send({whole_note: fx.whole});
+      if (compose) {
+        const added = [fx.question.trim() && '题面：' + fx.question.trim(), fx.answer.trim() && '学生原答：' + fx.answer.trim()].filter(Boolean);
+        if (!added.length) { fx.msg = '没有改动。'; return paint(); }
+        return send({whole_note: added.concat(full.split('\n')).join('\n')});
+      }
       const body = {};
       if (fx.question !== (q ?? '')) body.question = fx.question;
       if (fx.answer !== (a ?? '')) body.answer = fx.answer;

@@ -227,6 +227,12 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await reopened.waitFor();
         await reopened.locator('[data-grove-recognize]').click();
         await reopened.locator('[data-inline-region]').waitFor();
+        // 重开补核：同一原框旁直接填题面和原答（不要求先整段改）
+        await reopened.locator('[data-inline-fix] [data-manual-fixfield="question"]').fill('8−3');
+        await reopened.locator('[data-inline-fix] [data-manual-fixfield="answer"]').fill('4');
+        await reopened.locator('[data-inline-fix] [data-manual-fix-save]').click();
+        await p.locator(`[data-wrong-record="${framedID}"]`, {hasText: '学生原答：4'}).waitFor();
+        assert.match(await p.locator(`[data-wrong-record="${framedID}"]`).innerText(), /题面：8−3/);
         await proof(p, `manual-${width}-list`);
         await fit(p);
         assert.deepEqual(errors, []);
