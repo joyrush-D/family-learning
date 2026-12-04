@@ -542,6 +542,52 @@ ${m.photo ? `<p class="small muted" data-manual-photo-name>照片（原图原样
 ${entryOnly ? '' : manualListHTML()}</div>`;
 }
 function noteLine(note, prefix) { const lines = String(note || '').split('\n').filter(l => l.startsWith(prefix)); return lines.length === 1 ? lines[0].slice(prefix.length) : null; }
+// ---- 识别更正草稿：错题列表与主卡就地两处共用一套规则（Mac RecognitionDraft 同规则）。服务端 merge_note 只替换唯一的
+// “题面：/学生原答：”标注行；拆不开（标注后紧跟未标注的原话、重复标注）或新值多行时 409/400 whole_note_required 零写。
+// 这时题面/原答草稿原样留在表上、只读可见，原正文一字不改给出对照，整段编辑从原正文起，由家长亲手把草稿改进去：
+// 不猜拆分、不替家长改未标注的原话。与原文相同的整段/两栏不发（不当成功）；有未保存的更正时不核定；取消先确认。
+const FIX_FIELDS = [['question', '题面', '题面：'], ['answer', '孩子原答', '学生原答：']];
+// created 是打开时读到的版本：保存只按它核对（之后列表重读也不换成新版本），别处已改过就 409 零写、不覆盖。
+function fixDraft(id, full, created) {
+  full = String(full || '');
+  const q = noteLine(full, '题面：'), a = noteLine(full, '学生原答：');
+  // 两行都还没有（如零文字框题）：仍给两栏，保存时把填写的行加在完整原文前面整段提交。
+  const compose = !full.split('\n').some(l => l.startsWith('题面：') || l.startsWith('学生原答：'));
+  return {id, full, created, compose, orig: {question: q ?? '', answer: a ?? ''}, question: q ?? '', answer: a ?? '',
+    whole: !compose && q === null && a === null ? full : null, msg: '', busy: false};
+}
+// 与原文不同的栏（与服务端同样去首尾空白再比）；整段编辑时它们就是只读列出、尚未写入的草稿。
+const fixFields = fx => FIX_FIELDS.filter(([k]) => String(fx[k]).trim() !== fx.orig[k].trim());
+// 整段与原文比较时按服务端整段保存同一规则去掉首尾空行。
+const fixWholeChanged = fx => fx.whole !== null && String(fx.whole).replace(/^\n+|\n+$/g, '') !== fx.full;
+const fixDirty = fx => !!fx && (fixFields(fx).length > 0 || fixWholeChanged(fx));
+// 这次真正要发的更正；与原文相同时为 null（不发、不当成功）。整段编辑时只发整段，两栏草稿不再单独发。
+function fixEdits(fx) {
+  if (fx.whole !== null) return fixWholeChanged(fx) ? {whole_note: fx.whole} : null;
+  const changed = fixFields(fx);
+  if (!changed.length) return null;
+  if (fx.compose) return {whole_note: changed.map(([k, , prefix]) => prefix + String(fx[k]).trim()).concat(fx.full.split('\n')).join('\n')};
+  return Object.fromEntries(changed.map(([k]) => [k, fx[k]]));
+}
+const fixNothing = fx => fx.whole === null ? '没有改动。' : fixFields(fx).length
+  ? '整段正文还和原文一样，没有保存：请把上面的草稿亲手改进整段正文，再点“保存更正”。' : '整段正文和原文一样，没有改动。';
+// 409/400 whole_note_required：零写。草稿不动；整段编辑从原正文起（已在整段编辑时保留家长写好的整段）。
+function fixRefused(fx, got) {
+  if (fx.whole === null) fx.whole = fx.full;
+  fx.msg = (got.out.error || '原文无法无损只改一栏') + '。你的草稿还在、没有写入；请把它亲手改进整段正文再保存。';
+}
+function fixFieldsHTML(fx, off) {
+  if (fx.whole === null) return FIX_FIELDS.map(([k, label]) => `<label>${label}<input data-manual-fixfield="${k}" value="${esc(fx[k])}"${off}></label>`).join('');
+  const drafts = fixFields(fx);
+  return `${drafts.length ? `<div class="wrong-fix-draft" data-fix-draft><p class="small"><b>你的更正草稿（还没保存）</b></p>${drafts.map(([k, label]) => `<p class="small" data-fix-draft-field="${k}">${label}：${esc(fx[k])}</p>`).join('')}</div>` : ''}<div class="wrong-fix-original" data-fix-original><p class="small muted">原正文（未改动，供对照）</p><pre tabindex="0" aria-label="原正文（未改动，供对照）">${esc(fx.full)}</pre></div><label>整段编辑（原文无法无损拆分${drafts.length ? '：把草稿亲手改进正文' : ''}）<textarea data-manual-fixfield="whole" rows="5"${off}>${esc(fx.whole)}</textarea></label>`;
+}
+// 换开另一条的更正表前：正在保存的不换；有未保存的更正先确认（默认留下）。同一条再开沿用原草稿。
+function fixReplace(m, id) {
+  if (!m.fix || m.fix.id === id) return true;
+  if (m.fix.busy || fixDirty(m.fix) && !confirm('另一条识别更正还没保存。确定放弃它吗？')) return false;
+  m.fix = null;
+  return true;
+}
 function manualListHTML() {
   const m = mstate();
   if (m.listError) return `<section class="card" data-manual-list><p class="error">${esc(m.listError)}</p><button type="button" data-manual-reload>重新读取</button></section>`;
@@ -565,7 +611,8 @@ function fixHTML(e) {
   const verdict = e.state === '待核' ? `<button type="button" data-manual-verdict="wrong" data-manual-record="${e.record_id}">核对：仍是错题</button><button type="button" data-manual-verdict="not_wrong" data-manual-record="${e.record_id}">识别误差，不算错</button>` : '';
   if (!fx) return `<div class="toolbar">${verdict}<button type="button" data-manual-fix="${e.record_id}">改识别（题面/原答）</button></div>${m.verdictMsg && m.verdictMsg.id === e.record_id ? `<p class="error" role="alert">${esc(m.verdictMsg.text)}</p>` : ''}`;
   const originals = (e.attachments || []).map(id => `<img class="wrong-manual-original" src="${ctx.endpoint('/upload/')}${encodeURIComponent(id)}" alt="原图" onerror="this.remove()">`).join('');
-  return `<div class="wrong-manual-fix" data-manual-fix-form>${originals || '<p class="small muted">这条没有原图。</p>'}<p class="small muted">修正识别错处，不是孩子订正；原图、旧文字和修改历史都保留，旧知识点判断改为历史。</p>${fx.whole !== null ? `<label>整段编辑（原文无法无损拆分）<textarea data-manual-fixfield="whole" rows="5">${esc(fx.whole)}</textarea></label>` : `<label>题面<input data-manual-fixfield="question" value="${esc(fx.question ?? '')}"></label><label>孩子原答<input data-manual-fixfield="answer" value="${esc(fx.answer ?? '')}"></label>`}<p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel>取消</button><button type="button" class="primary" data-manual-fix-save ${fx.busy ? 'disabled' : ''}>保存更正</button></div></div>`;
+  const off = fx.busy ? ' disabled' : '';  // 保存进行中整张表冻结：回执回来前不再发、不取消、不收输入
+  return `<div class="wrong-manual-fix" data-manual-fix-form>${originals || '<p class="small muted">这条没有原图。</p>'}<p class="small muted">修正识别错处，不是孩子订正；原图、旧文字和修改历史都保留，旧知识点判断改为历史。</p>${fixFieldsHTML(fx, off)}<p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel${off}>取消</button><button type="button" class="primary" data-manual-fix-save${off}>保存更正</button></div></div>`;
 }
 let cropMod = null;
 const cropModule = () => cropMod ||= import(ctx.endpoint('/vendor/wrong-notebook/image-crop.js'));
@@ -744,22 +791,22 @@ async function manualSave() {
   finally { if (m.busy) { m.busy = false; manualPaint(); } }
 }
 async function manualFixSave() {
-  const m = mstate(), fx = m.fix, entry = m.list.flatMap(x => x.evidence).find(e => e.record_id === fx.id);
-  const body = {record_id: fx.id, child: state.child, expected_created: entry.created};
-  if (fx.whole !== null) body.whole_note = fx.whole;
-  else { if (fx.question !== fx.origQuestion) body.question = fx.question; if (fx.answer !== fx.origAnswer) body.answer = fx.answer; }
-  if (Object.keys(body).length === 3) { fx.msg = '没有改动。'; return manualPaint(); }
-  fx.busy = true; manualPaint();
-  const got = await manualJSON('/api/wrong/correct', body);
+  const m = mstate(), fx = m.fix;
+  if (!fx || fx.busy) return;
+  const edits = fixEdits(fx);
+  if (!edits) { fx.msg = fixNothing(fx); return manualPaint(); }
+  fx.busy = true; fx.msg = ''; manualPaint();
+  const got = await manualJSON('/api/wrong/correct', Object.assign({record_id: fx.id, child: state.child, expected_created: fx.created}, edits));
   fx.busy = false;
-  if (got.ok) { m.fix = null; ctx.reload?.(); return manualLoad(); }
-  if (got.out.code === 'whole_note_required') { fx.whole = entry.full_note || entry.note; fx.msg = got.out.error; }
+  if (got.ok) { if (m.fix === fx) m.fix = null; ctx.reload?.(); return manualLoad(); }
+  if (got.out.code === 'whole_note_required') fixRefused(fx, got);
   else fx.msg = got.lost ? '没有收到结果，不确定是否已保存；改动保留，可再点“保存更正”（同一版本只会改一次）。' : (got.out.error || ('没有保存（' + got.status + '）')) + '；改动保留。';
   manualPaint();
 }
 // 家长对待核题的明确核定（同一原记录、同版本CAS）：仍是错题 → 待订正；识别误差 → 不算错。不是孩子订正。
 async function manualVerdict(t) {
   const m = mstate(), id = Number(t.dataset.manualRecord), entry = m.list.flatMap(x => x.evidence).find(e => e.record_id === id);
+  if (m.fix?.id === id) return;  // 同一条的更正表开着时不显示核定；过期/强制点击也不发，免得只存核定、丢掉更正
   t.disabled = true;
   const got = await manualJSON('/api/wrong/correct', {record_id: id, child: state.child, expected_created: entry.created, verdict: t.dataset.manualVerdict});
   m.verdictMsg = got.ok ? null : {id, text: got.lost ? '没有收到结果，不确定是否已保存；可再点一次（同一版本只会记一次）。' : (got.out.error || ('没有保存（' + got.status + '）'))};
@@ -781,9 +828,16 @@ function manualClick(t) {
   if (t.dataset.manualFill) { m[t.dataset.manualFill] = m.draft; return manualPaint(); }
   if (t.hasAttribute('data-manual-save')) return manualSave();
   if (t.hasAttribute('data-manual-reload')) { m.listError = ''; m.list = null; manualPaint(); return manualLoad(); }
-  if (t.dataset.manualFix) { const e = m.list.flatMap(x => x.evidence).find(x => x.record_id === Number(t.dataset.manualFix)), full = e.full_note || e.note, q = noteLine(full, '题面：'), a = noteLine(full, '学生原答：');
-    m.fix = {id: e.record_id, question: q ?? '', answer: a ?? '', origQuestion: q ?? '', origAnswer: a ?? '', whole: q === null && a === null ? full : null, msg: '', busy: false}; return manualPaint(); }
-  if (t.hasAttribute('data-manual-fix-cancel')) { m.fix = null; return manualPaint(); }
+  if (t.dataset.manualFix) {
+    const e = (m.list || []).flatMap(x => x.evidence).find(x => x.record_id === Number(t.dataset.manualFix));
+    if (!e || !fixReplace(m, e.record_id)) return;
+    if (!m.fix) m.fix = fixDraft(e.record_id, e.full_note || e.note, e.created);
+    return manualPaint();
+  }
+  if (t.hasAttribute('data-manual-fix-cancel')) {
+    if (!m.fix || m.fix.busy || fixDirty(m.fix) && !confirm('这条识别更正还没保存。确定放弃吗？')) return;
+    m.fix = null; return manualPaint();
+  }
   if (t.hasAttribute('data-manual-fix-save')) return manualFixSave();
 }
 function manualInput(e) {
@@ -799,7 +853,7 @@ function manualInput(e) {
       if (twin && e.target.value) { twin.value = e.target.value; state[k] = e.target.value; }
     }
   }
-  else if (e.target.dataset.manualFixfield && m.fix) m.fix[e.target.dataset.manualFixfield] = e.target.value;
+  else if (e.target.dataset.manualFixfield && m.fix) { if (!m.fix.busy) m.fix[e.target.dataset.manualFixfield] = e.target.value; }
   else if (e.target.dataset.manualFilter) { m[e.target.dataset.manualFilter] = e.target.value; const box = root.querySelector('[data-manual-list]'); if (box) box.outerHTML = manualListHTML(); }
   else if (e.target.matches('[data-manual-photo]')) {
     const file = e.target.files?.[0]; e.target.value = '';
@@ -916,7 +970,8 @@ function manualDirty() {
   return [...manualDrafts.values()].some(m => m.busy || m.transcribing || m.fix || m.audio || m.photo ||
     ['text', 'answer', 'correction', 'unknown', 'observation', 'draft'].some(k => String(m[k] || '').trim()));
 }
-window.addEventListener('beforeunload', e => { if (root?.isConnected && (manualDirty() || recorder)) { e.preventDefault(); e.returnValue = ''; } });
+// 主卡就地更正的草稿留在本页（换页、主页重绘后仍在）：离开整页前同样先问。
+window.addEventListener('beforeunload', e => { if ((root?.isConnected && (manualDirty() || recorder)) || inlineDirty()) { e.preventDefault(); e.returnValue = ''; } });
 
 // 主页“错题本/学习进展”主模式里的同一短录入与列表（同一组件、同一保存规则）；类型按入口默认：学习进展里默认记进展。
 let homeRoot = null, entryOnly = false;
@@ -951,65 +1006,87 @@ async function openFix(id) {
   const m = mstate();
   if (!m.list) await manualLoad();
   const e = (mstate().list || []).flatMap(x => x.evidence).find(x => x.record_id === id);
-  if (!e) return;
-  const full = e.full_note || e.note, q = noteLine(full, '题面：'), a = noteLine(full, '学生原答：');
-  mstate().fix = {id, question: q ?? '', answer: a ?? '', origQuestion: q ?? '', origAnswer: a ?? '', whole: q === null && a === null ? full : null, msg: '', busy: false};
+  if (!e || !fixReplace(mstate(), id)) return;  // 同一条再开沿用原草稿；别条有未保存的更正先问
+  if (!mstate().fix) mstate().fix = fixDraft(id, e.full_note || e.note, e.created);
   mstate().fState = ''; mstate().fDay = ''; mstate().fSubject = '';
   manualPaint();
   root?.querySelector(`[data-manual-entry="${id}"]`)?.scrollIntoView({block: 'center'});
 }
 
+// 主卡就地更正的草稿按孩子＋记录编号留在本页：主页重绘（筛选、别处保存后的重读、定时刷新）会把表拆掉，
+// 同一条重开读回同一份未保存的更正和进行中的提交；只有保存成功或家长确认放弃才清掉。
+const inlineDrafts = new Map();
+const inlineDirty = () => [...inlineDrafts.values()].some(fx => fx.busy || fixDirty(fx));
 // 主错题卡内就地“改识别 / 核对”：取共用原记录（完整正文、版本、原件与已存范围），原图对照分别改题面/孩子原答，
 // 待核时可明确核定；保存沿 /api/wrong/correct 同一版本CAS。按钮只由这里处理，不冒泡给通用记录按钮。
 function openFixInline(host, id, stateWord) {
+  // 这张卡的更正表已经开着（含保存/核定进行中）：再点“改识别 / 核对”不重开，草稿和这次提交都不动；关闭仍用“取消”。
+  if (host.querySelector('[data-inline-fix]')) return;
   const rec = (ctx.records || []).find(r => r.id === id);
   if (!rec) { host.innerHTML = '<p class="error">这条原记录还没读到，请刷新后再试。</p>'; return; }
-  const full = rec.note || '', q = noteLine(full, '题面：'), a = noteLine(full, '学生原答：');
-  // 两行都还没有（如零文字框题）：仍给题面/原答两栏，保存时把家长填写的行加在完整原文前面整段提交，原文一字不删、不猜字段。
-  const compose = !String(full).split('\n').some(l => l.startsWith('题面：') || l.startsWith('学生原答：'));
-  const fx = {question: q ?? '', answer: a ?? '', whole: !compose && q === null && a === null ? full : null, msg: '', busy: false};
+  const key = childID + ':' + id, full = rec.note || '';
+  let fx = inlineDrafts.get(key);
+  if (fx && !fx.busy && !fixDirty(fx)) fx = null;  // 没有未保存的内容：按现在的原记录重开
+  if (!fx) inlineDrafts.set(key, fx = fixDraft(id, full, rec.created));
+  else if (!fx.busy && (fx.created !== rec.created || fx.full !== full)) {
+    // 草稿打开后这条有了新版本：旧草稿不套到新版本上（不覆盖别处的更正），保存仍按草稿打开时的版本核对——
+    // 上次那次若已生效就确认为同一次，别处改过则 409 零写。
+    fx.msg = '这条记录在你打开草稿后有了新版本：保存仍按打开时的版本核对，不会覆盖别处的更正；被拒绝时请记下草稿，点“取消”后重开。';
+  }
   const region = rec.wrong_region && rec.wrong_region.current ? rec.wrong_region : null;
   const photo = region ? region.upload_id : (rec.attachments || [])[0];
+  // 核定只写核定（服务端与更正分开、同版本CAS）：两栏或整段与原文不同（含整段合并前留着的题面/原答草稿）即有未保存的更正，
+  // 这时核定不可用，免得只存核定、清掉更正；改回原样即恢复。保存/核定进行中整张表冻结，回执回来前不再发、不取消、不收输入。
+  const held = () => fx.busy || fixDirty(fx);
   const paint = () => {
+    const off = fx.busy ? ' disabled' : '', hold = held() ? ' disabled' : '';
     host.innerHTML = `<div class="wrong-manual-fix" data-manual-fix-form data-inline-fix="${id}">${photo ? `<div class="task-wrong-stage" data-inline-stage><img class="wrong-manual-original" src="${ctx.endpoint('/upload/')}${encodeURIComponent(photo)}" alt="原图" onerror="this.remove()">${region ? `<span class="task-wrong-box saved" data-inline-region style="left:${region.x * 100}%;top:${region.y * 100}%;width:${region.width * 100}%;height:${region.height * 100}%"></span>` : ''}</div>` : '<p class="small muted">这条没有原图。</p>'}${photo && region ? focusHTML('data-inline-crop', 'saved') : ''}
 <p class="small muted">修正识别错处，不是孩子订正；原图和修改历史保留。</p>
-${stateWord === '待核' ? `<div class="toolbar"><button type="button" data-inline-verdict="wrong">核对：仍是错题</button><button type="button" data-inline-verdict="not_wrong">识别误差，不算错</button></div>` : ''}
-${fx.whole !== null ? `<label>整段编辑（原文无法无损拆分）<textarea data-manual-fixfield="whole" rows="5">${esc(fx.whole)}</textarea></label>` : `<label>题面<input data-manual-fixfield="question" value="${esc(fx.question)}"></label><label>孩子原答<input data-manual-fixfield="answer" value="${esc(fx.answer)}"></label>`}
-<p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel>取消</button><button type="button" class="primary" data-manual-fix-save ${fx.busy ? 'disabled' : ''}>保存更正</button></div></div>`;
+${stateWord === '待核' ? `<div class="toolbar"><button type="button" data-inline-verdict="wrong"${hold}>核对：仍是错题</button><button type="button" data-inline-verdict="not_wrong"${hold}>识别误差，不算错</button></div><p class="small muted" data-inline-verdict-held${fixDirty(fx) && !fx.busy ? '' : ' hidden'}>有未保存的更正：请先点“保存更正”，再核对。</p>` : ''}
+${fixFieldsHTML(fx, off)}
+<p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel${off}>取消</button><button type="button" class="primary" data-manual-fix-save${off}>保存更正</button></div></div>`;
     // 只放大服务端判定为当前依据的原框（region 已按 current 取舍）；依据已变的旧框只作历史，不出现放大图。
     drawFocus(host.querySelector('[data-inline-crop]'), host.querySelector('[data-inline-stage] img'), region);
   };
+  // 回执回来时画在这条最近一次打开的表上（重绘后重开的新表），不画到已被拆掉的旧表。
+  fx.paint = paint; fx.host = host;
+  // 打字时只对齐核定按钮与提示，不重绘表单：焦点、光标和输入法组字都不动。
+  const sync = () => {
+    host.querySelectorAll('[data-inline-verdict]').forEach(b => { b.disabled = held(); });
+    const note = host.querySelector('[data-inline-verdict-held]');
+    if (note) note.hidden = !fixDirty(fx) || fx.busy;
+  };
   const send = async body => {
-    fx.busy = true; paint();
-    const got = await manualJSON('/api/wrong/correct', Object.assign({record_id: id, child: state.child, expected_created: rec.created}, body));
+    if (fx.busy) return;
+    fx.busy = true; fx.msg = ''; paint();
+    const got = await manualJSON('/api/wrong/correct', Object.assign({record_id: id, child: state.child, expected_created: fx.created}, body));
     fx.busy = false;
-    if (got.ok) { host.innerHTML = ''; return ctx.reload?.(); }
-    if (got.out.code === 'whole_note_required') { fx.whole = full; }
-    fx.msg = got.lost ? '没有收到结果，不确定是否已保存；改动保留，可再点一次（同一版本只会改一次）。' : (got.out.error || ('没有保存（' + got.status + '）')) + '；改动保留。';
-    paint();
+    if (got.ok) { if (inlineDrafts.get(key) === fx) inlineDrafts.delete(key); fx.host.innerHTML = ''; return ctx.reload?.(); }
+    if (got.out.code === 'whole_note_required') fixRefused(fx, got);
+    else fx.msg = got.lost ? '没有收到结果，不确定是否已保存；改动保留，可再点一次（同一版本只会改一次）。' : (got.out.error || ('没有保存（' + got.status + '）')) + '；改动保留。';
+    fx.paint();
   };
   paint();
   host.onclick = e => {
     const t = e.target.closest('button');
     if (!t) return;
     e.stopPropagation();
-    if (t.hasAttribute('data-manual-fix-cancel')) { host.innerHTML = ''; return; }
-    if (t.dataset.inlineVerdict) return send({verdict: t.dataset.inlineVerdict});
+    if (fx.busy) return;  // 进行中：取消、核定、保存都等这次回执，不重复写，回执也不会盖掉之后的输入
+    if (t.hasAttribute('data-manual-fix-cancel')) {
+      // 有未保存的更正先确认，默认留下（表和草稿都不动）。
+      if (fixDirty(fx) && !confirm('这条识别更正还没保存。确定放弃吗？')) return;
+      if (inlineDrafts.get(key) === fx) inlineDrafts.delete(key);
+      host.innerHTML = ''; return;
+    }
+    // 有未保存的更正：过期或强制触发的核定点击同样不发，只把按钮对齐当前输入（不重绘）。
+    if (t.dataset.inlineVerdict) return held() ? sync() : send({verdict: t.dataset.inlineVerdict});
     if (t.hasAttribute('data-manual-fix-save')) {
-      if (fx.whole !== null) return send({whole_note: fx.whole});
-      if (compose) {
-        const added = [fx.question.trim() && '题面：' + fx.question.trim(), fx.answer.trim() && '学生原答：' + fx.answer.trim()].filter(Boolean);
-        if (!added.length) { fx.msg = '没有改动。'; return paint(); }
-        return send({whole_note: added.concat(full.split('\n')).join('\n')});
-      }
-      const body = {};
-      if (fx.question !== (q ?? '')) body.question = fx.question;
-      if (fx.answer !== (a ?? '')) body.answer = fx.answer;
-      if (!Object.keys(body).length) { fx.msg = '没有改动。'; return paint(); }
-      return send(body);
+      const edits = fixEdits(fx);
+      if (!edits) { fx.msg = fixNothing(fx); return paint(); }  // 与原文相同：不发，不当成功
+      return send(edits);
     }
   };
-  host.oninput = e => { const k = e.target.dataset.manualFixfield; if (k) fx[k] = e.target.value; };
+  host.oninput = e => { const k = e.target.dataset.manualFixfield; if (!k || fx.busy) return; fx[k] = e.target.value; sync(); };
 }
 
 window.FamilyWrongReview = {mount, canSwitch, mountManual, openFix, openFixInline};
