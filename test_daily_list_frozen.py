@@ -548,6 +548,19 @@ class DailyListFrozenTests(unittest.TestCase):
         for text in (schools[0]['body'], brief['goal']):
             self.assertIn(pending, text); self.assertNotIn('毫米', text)
 
+    def test_u02_unit_pending_display_is_only_for_a_measurement_unit_doubt(self):
+        doubt = '表格第二栏字迹模糊，记录单位不清。'
+        # An organisation called 单位 is admin wording, not a measurement doubt; it never touches a confirmed unit.
+        self.assertEqual(agent._school_unit_doubts(dict(uncertainties=['报名单位不明。', doubt])), [doubt])
+        self.assertEqual(agent._school_unit_doubts(dict(uncertainties=['报名单位不明。', '单位名称不清。'])), [])
+        self.assertEqual(agent._school_unit_pending(self.U02_REQUIREMENT), self.U02_REQUIREMENT.replace('（毫米）', '（单位待核）'))
+        # Not bound to exactly one unit note: only the lines showing a unit are visibly unconfirmed; admin lines stay.
+        lines = ['每天记录芽长（毫米）。', '称一称绿豆（克）。', '报名表交给报名单位。']
+        self.assertEqual(agent._school_unit_pending('\n'.join(lines)).splitlines(),
+                         [lines[0] + agent._SCHOOL_UNIT_MARK, lines[1] + agent._SCHOOL_UNIT_MARK, lines[2]])
+        self.assertEqual(agent._school_unit_pending(agent._school_unit_pending('\n'.join(lines))),
+                         agent._school_unit_pending('\n'.join(lines)))
+
     def test_u02_teacher_words_alone_cannot_stand_for_the_unassigned_page_requirement(self):
         self._u02_held([self.U02_REQUIREMENT], cite='message')
 
