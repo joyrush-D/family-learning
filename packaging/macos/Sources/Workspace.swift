@@ -5459,40 +5459,145 @@ struct CorrectionSheet: View {
 
 /// 没有原作业的一道错题：孩子、科目和题目写明，照片是原件（现有错题保存在没有原作业时要求一张原图，原样保留）；
 /// 不新建作业或反馈。保存走原有错题保存与同一提交标识的防重复。
-/// 原入口录音：只在家长点“录音”时请求麦克风；测试模式不请求、不弹窗。拒绝或失败时可选已有音频或直接手填。
-@MainActor final class VoiceCapture: NSObject, ObservableObject {
-    @Published var recording = false
-    @Published var note = ""
-    var finished: ((URL) -> Void)?
-    private var recorder: AVAudioRecorder?
 
+/// 系统录音的两步：麦克风授权，和录到一个本机临时文件。真实的是 SystemVoice（AVCaptureDevice 与 AVAudioRecorder）；
+/// 无界面检查注入假的，不申请、不打开麦克风。
+protocol VoiceDevice {
+    func authorization() -> AVAuthorizationStatus
+    func requestAccess(_ reply: @escaping @Sendable (Bool) -> Void)
+    /// 开始录到 url，最长 limit 秒；没能开始就返回 nil。这一段结束（到上限、出错，或按了停止）时 ended 回一次：是否录成。
+    func record(to url: URL, limit: TimeInterval, ended: @escaping @Sendable (Bool) -> Void) -> VoiceTake?
+}
+
+/// 正在录的这一段：停止即关好文件。
+protocol VoiceTake: AnyObject { func stop() }
+
+struct SystemVoice: VoiceDevice {
+    func authorization() -> AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
+    func requestAccess(_ reply: @escaping @Sendable (Bool) -> Void) { AVCaptureDevice.requestAccess(for: .audio, completionHandler: reply) }
+    func record(to url: URL, limit: TimeInterval, ended: @escaping @Sendable (Bool) -> Void) -> VoiceTake? {
+        SystemVoiceTake(url: url, limit: limit, ended: ended)
+    }
+}
+
+/// 一段 AVAudioRecorder 录音与它的系统结束回执（delegate 是弱引用：由 VoiceCapture 持有这一段，直到交回或放弃）。
+final class SystemVoiceTake: NSObject, VoiceTake, AVAudioRecorderDelegate {
+    private let recorder: AVAudioRecorder
+    private let ended: @Sendable (Bool) -> Void
+    init?(url: URL, limit: TimeInterval, ended: @escaping @Sendable (Bool) -> Void) {
+        let settings: [String: Any] = [AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1]
+        guard let r = try? AVAudioRecorder(url: url, settings: settings) else { return nil }
+        recorder = r; self.ended = ended
+        super.init()
+        r.delegate = self
+        guard r.record(forDuration: limit) else { return nil }
+    }
+    func stop() { recorder.stop() }
+    func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) { ended(flag) }
+    func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) { ended(false) }
+}
+
+/// 原入口录音（AC13 口述，原音归这一张表单）：只在家长点“录音”时请求麦克风；测试模式不请求、不弹窗。没有授权、取消或失败时
+/// 可选已有音频或直接手填；录好也不自动转写。
+/// - 授权还没回、正在录（含到上限后系统结束回执还没交回）都算 busy：表单不能保存（不发缺原音的请求，不提前关表单），
+///   只有录音也算未保存（关闭、换孩子、退出先问）。
+/// - 每次请求授权、每次开始录都换一个轮次；取消、停止、放弃或表单关闭后，旧轮次的授权与结束回执一律作废：不开麦克风，
+///   不把录音交给已关闭的表单或下一段。
+/// - 家长点停止：停下即交回（停止会关好文件）。到 3 分钟上限：系统结束回执把这一段交回同一张表单，不必再点停止。
+/// - discard（表单离开时）：停掉还在录的，删掉本表单录的临时文件（家长选的音频不动），断开交回。
+@MainActor final class VoiceCapture: ObservableObject {
+    enum Phase { case idle, asking, recording }
+    @Published private(set) var phase = Phase.idle
+    @Published var note = ""
+    /// 录好的这一段交回本表单的草稿；表单离开时断开。
+    var finished: ((URL) -> Void)?
+    /// 这张表单还开着（表单给出）：关闭的那一刻起，迟到的授权回执不再开麦克风。
+    var live: () -> Bool = { true }
+    private let device: VoiceDevice
+    private let limit: TimeInterval
+    private let folder: URL
+    private var turn = 0
+    private var take: VoiceTake?
+    private var file: URL?
+    private var made: [URL] = []
+
+    init(device: VoiceDevice = SystemVoice(), limit: TimeInterval = 180, folder: URL = FileManager.default.temporaryDirectory) {
+        self.device = device; self.limit = limit; self.folder = folder
+    }
+
+    /// 授权还没回、正在录或结束还没交回：这次填写不能保存，关闭先问。
+    var busy: Bool { phase != .idle }
+
+    /// 家长点“录音 / 停止录音”：空闲时开始（先要授权）；等授权时点它就不录了；正在录时停下并交回。
     func toggle() {
-        if recording { return stop() }
-        if TestTargets.enabled { note = "测试模式不录音；可选已有音频或直接手填。"; return }
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: start()
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { ok in
-                Task { @MainActor in if ok { self.start() } else { self.note = "没有麦克风权限；可选已有音频或直接手填。" } }
+        switch phase {
+        case .recording: stop()
+        case .asking: turn += 1; phase = .idle; note = "没有开始录音；可选已有音频或直接手填。"
+        case .idle:
+            if TestTargets.enabled { note = "测试模式不录音；可选已有音频或直接手填。"; return }
+            switch device.authorization() {
+            case .authorized: start()
+            case .notDetermined:
+                turn += 1
+                let mine = turn
+                phase = .asking; note = "正在等麦克风权限：允许后开始录音；不录了可点“停止录音”，直接手填。"
+                device.requestAccess { [weak self] ok in Task { @MainActor in self?.permitted(ok, mine) } }
+            default: note = "没有麦克风权限（可在系统设置里开启）；可选已有音频或直接手填。"
             }
-        default: note = "没有麦克风权限（可在系统设置里开启）；可选已有音频或直接手填。"
         }
+    }
+
+    /// 授权回执：只认这张表单还在等的这一次；已取消、已放弃或表单已关就不开麦克风。
+    private func permitted(_ ok: Bool, _ mine: Int) {
+        guard mine == turn, phase == .asking else { return }
+        phase = .idle
+        guard live() else { return }
+        if ok { start() } else { note = "没有麦克风权限；可选已有音频或直接手填。" }
     }
 
     private func start() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("口述-\(UUID().uuidString).m4a")
-        let settings: [String: Any] = [AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1]
-        guard let r = try? AVAudioRecorder(url: url, settings: settings), r.record(forDuration: 180) else {
+        turn += 1
+        let mine = turn
+        let url = folder.appendingPathComponent("口述-\(UUID().uuidString).m4a")
+        guard let t = device.record(to: url, limit: limit, ended: { [weak self] ok in Task { @MainActor in self?.ended(ok, mine) } }) else {
+            try? FileManager.default.removeItem(at: url)
             note = "录音没有开始；可选已有音频或直接手填。"; return
         }
-        recorder = r; recording = true; note = "正在录音（最长3分钟），再点一次停止。"
+        take = t; file = url; phase = .recording; note = "正在录音（最长3分钟），再点一次停止。"
     }
 
+    /// 家长点停止：停下即关好文件，交回本表单。
     func stop() {
-        guard let r = recorder else { recording = false; return }
-        r.stop(); recorder = nil; recording = false
-        note = "已录好；原音会先保存，再由你点“转写”。"
-        finished?(r.url)
+        guard phase == .recording, let t = take else { return }
+        t.stop()
+        handover(true, natural: false)
+    }
+
+    /// 系统结束回执（到上限或出错）：只认当前这一段；已停、已放弃或已开始下一段时的旧回执不算。
+    private func ended(_ ok: Bool, _ mine: Int) {
+        guard mine == turn, phase == .recording else { return }
+        handover(ok, natural: true)
+    }
+
+    private func handover(_ ok: Bool, natural: Bool) {
+        let url = file
+        turn += 1; take = nil; file = nil; phase = .idle
+        guard let url else { return }
+        guard ok, FileManager.default.fileExists(atPath: url.path) else {
+            try? FileManager.default.removeItem(at: url)
+            note = "录音没有录成；可再录、选已有音频或直接手填。"; return
+        }
+        made.append(url)
+        note = natural ? "录音已自动结束（最长3分钟），已留在这次填写里；原音会先保存，再由你点“转写”。" : "已录好；原音会先保存，再由你点“转写”。"
+        finished?(url)
+    }
+
+    /// 表单离开（保存后关闭，或家长明确放弃）：旧授权与结束回执作废，停掉还在录的，删掉本表单录的临时文件（家长选的音频不动），断开交回。
+    func discard() {
+        turn += 1
+        take?.stop()
+        for url in made + [file].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) }
+        take = nil; file = nil; made = []; phase = .idle; finished = nil
     }
 }
 
@@ -5700,8 +5805,9 @@ struct WrongAddSheet: View {
     var body: some View {
         SheetFrame(store: store, save: save, title: progress ? "记一条学习进展" : "记一道错题",
                    context: item.map { "\(store.childName) · \($0.subject) · \($0.title)（不用先写反馈，不会新建作业）" } ?? "\(store.childName) · 没有原作业也能先存（不会新建作业或反馈）",
-                   dirty: !(subject + label + text + answer + correction + unknown + observation + draft).isEmpty || !photos.isEmpty || audio != nil,
-                   canSave: !transcribing && !readingNow && (progress ? filled(observation)
+                   // 录音授权还没回、正在录或结束还没交回（voice.busy）：只有录音也算未保存，且不能保存——原音还没交回这张表单。
+                   dirty: voice.busy || !(subject + label + text + answer + correction + unknown + observation + draft).isEmpty || !photos.isEmpty || audio != nil,
+                   canSave: !voice.busy && !transcribing && !readingNow && (progress ? filled(observation)
                        : (item == nil || !recordDay.isEmpty) && ([label, text, answer, correction, unknown].contains(where: filled) || (item == nil && !photos.isEmpty && region != nil))),
                    saveTitle: progress ? "保存进展" : "保存错题", onSave: submit) {
             Section {
@@ -5730,10 +5836,11 @@ struct WrongAddSheet: View {
             Section {
                 // 口述与照片同一行：都可不用；名称、草稿只在有内容时出现，不铺满整屏。
                 FlowRow(spacing: 8, lineSpacing: 6) {
-                    Button(voice.recording ? "停止录音" : "录音") { voice.toggle() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing).probe("wrong-add-record")
-                    Button("选音频…") { pickAudio() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing || voice.recording).probe("wrong-add-audio")
+                    // 等授权与正在录时同一按钮是“停止录音”（等授权时点它就不录了）；这期间不选音频、不转写。
+                    Button(voice.busy ? "停止录音" : "录音") { voiceNote = ""; voice.toggle() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing).probe("wrong-add-record")
+                    Button("选音频…") { pickAudio() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing || voice.busy).probe("wrong-add-audio")
                     if audio != nil {
-                        Button(transcribing ? "转写中…" : "转写") { transcribe() }.buttonStyle(GroveButtonStyle()).disabled(transcribing || voice.recording).probe("wrong-add-transcribe")
+                        Button(transcribing ? "转写中…" : "转写") { transcribe() }.buttonStyle(GroveButtonStyle()).disabled(transcribing || voice.busy).probe("wrong-add-transcribe")
                     }
                     Button(photos.isEmpty ? "照片…" : "换照片…") { pick() }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-photo")
                 }
@@ -5791,8 +5898,13 @@ struct WrongAddSheet: View {
         }
         .onAppear {
             if item != nil && recordDay.isEmpty { recordDay = store.view?.today ?? "" }
-            voice.finished = { url in audio = url; audioRecorded = true; voiceNote = "" }
+            // 录好的这一段只交回这张表单（替换旧音频时，旧音频的迟到转写不再当新转写）；表单一关，迟到的授权不再开麦克风。
+            let owner = store
+            voice.live = { [weak owner] in owner?.sheet != nil }
+            voice.finished = { url in audio = url; audioRecorded = true; voiceNote = ""; lateText = "" }
         }
+        // 表单离开（保存后、放弃、换孩子或退出）：停掉还在录的，作废迟到回执，删掉本表单录的临时文件（家长选的音频不动）。
+        .onDisappear { voice.discard() }
     }
 
     /// 松开鼠标提交了一个有效框（PhotoFrameStage 只在这时写回）：一次实际的新选择，即使几何与之前某个框相同；
@@ -5860,7 +5972,7 @@ struct WrongAddSheet: View {
         return CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
     }
     func audioPicked(_ result: Result<[URL], Error>) {
-        if case .success(let urls) = result, let first = urls.first { audio = first; audioRecorded = false; voiceNote = "已选音频；点“转写”得到可改草稿。" }
+        if case .success(let urls) = result, let first = urls.first { audio = first; audioRecorded = false; lateText = ""; voiceNote = "已选音频；点“转写”得到可改草稿。" }
     }
 
     /// 先按稳定标识保存原音，再明确转写一次；失败不自动重试。迟到的结果不覆盖已换的音频或已改的草稿。
@@ -5894,6 +6006,8 @@ struct WrongAddSheet: View {
     }
 
     func submit() {
+        // 录音授权还没回、正在录或结束还没交回：不发请求（原音还没交回这张表单，发出去就漏了原音并关掉表单）。
+        guard !voice.busy else { return }
         save.busy = true; save.message = ""; save.conflict = false; save.login = false
         Task {
             // 照片用这次选图的原件（读这道题已存过就是同一编号）；原音仍按原来的路径缓存。没存成就停下，输入与提交标识原样保留。
