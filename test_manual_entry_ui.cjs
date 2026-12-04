@@ -337,6 +337,8 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         assert.ok(await fix.locator('[data-inline-verdict-held]').isVisible());
         assert.equal((await readRecord(legacyID)).created, original.created, 'the refused field edit wrote nothing');
         await fit(p);
+        const bodyWidth = await legacyCard.locator('.grove-wrong-body').evaluate(el => el.getBoundingClientRect().width);
+        assert.ok(bodyWidth >= 240, 'the card body stays readable beside the open editor: ' + bodyWidth);
         await proof(p, `manual-${width}-recognize-merge`);
         await fix.locator('[data-manual-fix-save]').click();  // 整段还是原文：不发、不当成功，表不关
         await fix.locator('[role="alert"]', {hasText: '整段正文还和原文一样'}).waitFor();
