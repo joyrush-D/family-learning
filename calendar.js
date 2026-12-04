@@ -895,7 +895,7 @@ function groveDetailHTML(r){
  const d=groveDay||data.today,wd='日一二三四五六'[new Date(d+'T12:00:00').getDay()],dateLabel=groveShort(d)+' 周'+wd;
  const sourceRefs=(originals||pendingOriginals)?`<span class="grove-detail-refs">${originals}${pendingOriginals}</span>`:'';
  const completeBits=[r.complete_words?`<p>${esc(r.complete_words)}</p>`:'',
-  (!t.agenda?.due_on&&t.due&&t.due!=='无明确截止')?`<p class="small muted">原日期要求：${esc(t.due)}</p>`:'',
+  (!t.agenda?.due_on&&t.due&&t.due!=='无明确截止'&&t.due!==t.agenda?.due_unproven)?`<p class="small muted">原日期要求：${esc(t.due)}</p>`:'',
   t.school_completion_needs_review?'<p class="note" data-school-completion-review>原要求已完成；更正后是否需补做、是否已完成，待家长核对。</p>':''].filter(Boolean).join('');
  // 来源消息：只列发送人/来源/这条消息自己的发送时刻，原文点“看原消息”在既有弹窗里读，不在这里重写。
  // 时刻只读p自己的time；未知如实写待核对，不借事项published_at或另一条来源。

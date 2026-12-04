@@ -862,11 +862,17 @@ def metadata(app,c,child_id,title,due,refs=(),focus=None,purpose=None,*,publicat
     # 如果参加，…明早交) was never the teacher's: it reads back as unknown, nothing saved or rewritten. Only an untouched machine
     # decision (a pending candidate, or an item the Agent itself accepted with that same due) is read back; a parent's date,
     # clear, plan or confirmed change keeps priority, and a day its original states as a fact stays (family_agent._school_open_days).
+    # A family plan (scheduled_on, next step, its focus version) is no date: only an explicit due, goal or title edit, a clear or a
+    # confirmed school change is the parent's, and keeps the day shown. The day read back stays known to the views (due_unproven),
+    # so none prints the raw saved due or the selection's old note as the original's requirement.
+    unproven_due=''
     if ((pending or machine_due) and not organized and due_on and due_on==date(due) and date_quote and date_siblings is not None
-            and not cleared and not school_focus and not focus.get('due_on') and not focus.get('scheduled_on') and not focus.get('version')):
+            and not cleared and not school_focus and str(focus.get('due_on') or '') in ('',date(due))
+            and str(focus.get('goal') or '').strip() in {'',*(str(v).strip() for v in (school_action,goal,action) if str(v or '').strip())}
+            and str(focus.get('title') or '').strip() in ('',title.strip(),subject)):
         held=[m for m in messages if date_quote in m.get('text','')]
         if (len(held)==1 and family_agent._school_own_due_open(date_quote,held)
-                and due_on in family_agent._school_open_days(held[0]['text'],sent_day(held[0].get('time','')))[0]):due_on=''
+                and due_on in family_agent._school_open_days(held[0]['text'],sent_day(held[0].get('time','')))[0]):unproven_due,due_on=due_on,''
     category=focus.get('category','')
     if category not in ('homework','todo'):category='todo' if category=='unknown' else task_category(title,purpose)
     # Later supplements retain their own source entries, not the first notice's time.
@@ -930,7 +936,7 @@ def metadata(app,c,child_id,title,due,refs=(),focus=None,purpose=None,*,publicat
                 submit=dict(submit_on=day,submit_words=clause.strip(),submit_role='check');break
     return dict(category=category,published_on=published,published_at=published_at,publications=publications,due_on=due_on,due_kind=due_kind,complete_on=complete_on,scheduled_on=focus.get('scheduled_on',''),
                 category_confirmed=focus.get('category') in ('homework','todo'),publication_known=bool(published),box=focus.get('box') or 'inbox',
-                **({'complete_words':words} if words else {}),**submit)
+                **({'complete_words':words} if words else {}),**submit,**({'due_unproven':unproven_due} if unproven_due else {}))
 
 
 def _stored_date_quote(plan):
