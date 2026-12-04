@@ -263,6 +263,7 @@
 !/wrong-review.css
 !/test_wrong_review_ui.cjs
 !/test_manual_entry_ui.cjs
+!/test_manual_owner_ui.cjs
 !/test_agent_store_init.py
 !/family_photo_batch.py
 !/test_photo_batch.py

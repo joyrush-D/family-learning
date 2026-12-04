@@ -270,23 +270,28 @@ function groveScheduleHTML(v){
    return `<div class="grove-plan" data-plan="${esc(p.id)}"><span class="grove-clock${p.start_time?'':' is-unknown'}">${esc(groveClock(p))}</span><div><strong>${esc(p.title)}</strong>${meta?`<span class="grove-meta">${esc(meta)}</span>`:''}${p.unmerged?`<span class="grove-unclear">${esc(p.unmerged)}</span>`:''}</div></div>`}).join('')
   +(s.cancelled?`<p class="small muted">另有 ${s.cancelled} 项安排已取消，未列出。</p>`:'')+'</section>';
 }
-let groveWrongFilter={subject:'',day:'',state:''};
-// 学习进展的科目、记录日筛选只属于当时显示的那个孩子：换了孩子就从“全部”开始，另一个孩子选过的值不带过来。
+// 学习进展的科目、记录日筛选与错题本的科目、日期、状态筛选都只属于当时显示的那个孩子：换了孩子就从“全部”开始，另一个孩子选过的值
+// （哪怕新孩子也有同名的科目、日期或状态）不带过来。两份筛选各自独立，字段同名也互不影响。
+let groveWrongFilter={child:'',subject:'',day:'',state:''};
+function groveWrongFilterNow(){const id=currentChild()?.id||'';if(groveWrongFilter.child!==id)groveWrongFilter={child:id,subject:'',day:'',state:''};return groveWrongFilter}
 let groveLearningFilter={child:'',subject:'',day:''};
 function groveLearningFilterNow(){const id=currentChild()?.id||'';if(groveLearningFilter.child!==id)groveLearningFilter={child:id,subject:'',day:''};return groveLearningFilter}
 // 主卡只显示家长内容（题面、原答、订正、备注、核定）；来源与系统标注不铺在卡片上，待核时给出原因。原文与历史仍可在更正里回看。
 const GROVE_SYSTEM_LINE=/^(家长人工选图记录|家长人工记录|家长从原作业直接记录|家长对照原作答记录|由照片标注生成|判断来源：|原图：|识别已更正（家长）|待核（未判定)/;
 function groveWrongLines(w){const lines=String(w.note||'').split('\n'),body=lines.filter(l=>l.trim()&&!GROVE_SYSTEM_LINE.test(l)).join('\n'),pending=lines.find(l=>l.startsWith('待核（未判定，不计答错或掌握）：'));
  return (body?`<p class="grove-lines">${esc(body)}${w.note_truncated?'…':''}</p>`:'')+(w.state==='待核'&&pending?`<p class="grove-lines" data-wrong-pending>待核：${esc(pending.slice('待核（未判定，不计答错或掌握）：'.length))}（核对前不算答错）</p>`:'')}
-document.addEventListener('change',e=>{const f=e.target.closest('[data-grove-wrong-filter]');if(f){groveWrongFilter[f.dataset.groveWrongFilter]=f.value;render();return}
+document.addEventListener('change',e=>{
  // 只改当时显示的那个孩子的筛选；显示的已不是当前孩子（如录入区刚换了孩子、页面还没重绘）时只按当前孩子重绘，所选值不带过去。
+ const f=e.target.closest('[data-grove-wrong-filter]');if(f){if(groveWrongFilter.child===(currentChild()?.id||''))groveWrongFilter[f.dataset.groveWrongFilter]=f.value;render();return}
  const l=e.target.closest('[data-grove-learning-filter]');if(l){if(groveLearningFilter.child===(currentChild()?.id||''))groveLearningFilter[l.dataset.groveLearningFilter]=l.value;render()}});
 function groveWrongHTML(v){
- const all=v.wrong||[];if(!all.length)return '<p class="grove-empty-list" data-wrong-empty>还没有记下的错题。</p>';
- // 同一列表按科目、记录日（day）与服务端同一规则得出的状态筛选；每条原记录只显示一次。
- const f=groveWrongFilter,items=all.flatMap(g=>g.items),days=[...new Set(items.map(w=>w.day).filter(Boolean))].sort().reverse(),states=[...new Set(items.map(w=>w.state||'待订正'))];
- const opt=(k,list,label)=>`<select data-grove-wrong-filter="${k}" aria-label="${label}"><option value="">${'全部'+label}</option>${list.map(x=>`<option ${x===f[k]?'selected':''}>${esc(x)}</option>`).join('')}</select>`;
- const bar=`<div class="grove-filter-row" data-grove-wrong-filters>${opt('subject',all.map(g=>g.subject),'科目')}${opt('day',days,'日期')}${opt('state',states,'状态')}</div>`;
+ const f=groveWrongFilterNow(),all=v.wrong||[];if(!all.length)return '<p class="grove-empty-list" data-wrong-empty>还没有记下的错题。</p>';
+ // 同一列表按科目、记录日（day）与服务端同一规则得出的状态筛选；每条原记录只显示一次。选项只取当前孩子这次读到的错题，选项值就是原值
+ // （不经选项文字的空白合并，只差空白的科目各筛各的）；不在选项里的旧值不再生效，下拉显示的就是实际在用的筛选。
+ const items=all.flatMap(g=>g.items),subjects=all.map(g=>g.subject),days=[...new Set(items.map(w=>w.day).filter(Boolean))].sort().reverse(),states=[...new Set(items.map(w=>w.state||'待订正'))];
+ if(!subjects.includes(f.subject))f.subject='';if(!days.includes(f.day))f.day='';if(!states.includes(f.state))f.state='';
+ const opt=(k,list,label)=>`<select data-grove-wrong-filter="${k}" aria-label="${label}"><option value="">${'全部'+label}</option>${list.map(x=>`<option value="${esc(x)}"${x===f[k]?' selected':''}>${esc(x)}</option>`).join('')}</select>`;
+ const bar=`<div class="grove-filter-row" data-grove-wrong-filters>${opt('subject',subjects,'科目')}${opt('day',days,'日期')}${opt('state',states,'状态')}</div>`;
  const groups=all.filter(g=>!f.subject||g.subject===f.subject).map(g=>({...g,items:g.items.filter(w=>(!f.day||w.day===f.day)&&(!f.state||(w.state||'待订正')===f.state))})).filter(g=>g.items.length);
  if(!groups.length)return bar+'<p class="grove-empty-list" data-wrong-filter-empty>没有符合筛选的错题。</p>';
  return bar+groups.map(g=>`<section class="grove-subject" data-wrong-subject="${esc(g.subject)}"><h2 class="grove-tag">${esc(g.subject)}<span>${g.items.length} 道</span></h2><div class="grove-rows">${g.items.map(w=>
