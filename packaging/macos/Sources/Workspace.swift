@@ -1667,6 +1667,95 @@ final class PhotoFrameView: NSView {
     }
 }
 
+/// 选中题目 · 原图放大（只读、只在本机内存）：同一个 NSImage 按与 PhotoFrameView 相同的翻转坐标（左上原点）和 respectFlipped
+/// 画法画整张原图，偏移、缩放到只让所选相对范围铺满自身、其余裁掉；原图方向与整图预览一致，取的是原图最高分辨率的像素。
+/// 不生成新图或附件，不改原图、范围或保存内容，不接收鼠标，不调用模型。
+struct PhotoCropStage: NSViewRepresentable {
+    let image: NSImage
+    let region: CGRect
+    func makeNSView(context: Context) -> PhotoCropView {
+        let v = PhotoCropView()
+        v.image = image; v.region = region
+        return v
+    }
+    func updateNSView(_ v: PhotoCropView, context: Context) {
+        v.image = image; v.region = region
+        v.needsDisplay = true
+    }
+}
+
+final class PhotoCropView: NSView {
+    var image: NSImage?
+    var region = CGRect.zero
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image, image.size.width > 0, image.size.height > 0, region.width > 0, region.height > 0,
+              bounds.width > 0, bounds.height > 0 else { return }
+        let scale = min(bounds.width / (region.width * image.size.width), bounds.height / (region.height * image.size.height))
+        let whole = CGRect(x: -region.minX * image.size.width * scale, y: -region.minY * image.size.height * scale,
+                           width: image.size.width * scale, height: image.size.height * scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: CGRect(x: 0, y: 0, width: region.width * whole.width, height: region.height * whole.height)).addClip()
+        image.draw(in: whole, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+/// 框旁的“选中题目 · 原图放大”：所选范围按原图比例等比放大到当前行宽、约200点高，靠左上，不变形、不溢出。
+/// 只在有当前框时由调用方放入；换图、清框、框选太小或依据已变时调用方不放，旧放大图随之消失。
+/// 回读探针（原生验收）：相对范围（左上原点）、所选源像素与整图源像素（按显示方向）、实际显示尺寸。
+struct RegionFocusView: View {
+    let image: NSImage
+    /// 整张原图的源像素宽高（框题时记下的同一组），只用于探针文字。
+    let pixels: CGSize
+    let region: CGRect
+    let probeID: String
+    static let maxHeight: CGFloat = 200
+    static let nominalWidth: CGFloat = 440
+
+    static func fit(_ size: CGSize, in box: CGSize) -> CGSize {
+        guard size.width > 0, size.height > 0, box.width > 0, box.height > 0 else { return .zero }
+        let scale = min(box.width / size.width, box.height / size.height)
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+    /// 所选范围在原图显示方向上的大小（点，与整图预览同一坐标）。
+    var crop: CGSize { CGSize(width: region.width * image.size.width, height: region.height * image.size.height) }
+    /// 整图源像素按显示方向：所记宽高与显示的横竖相反（带90°旋转标记的照片）时对调。
+    var wholePixels: CGSize {
+        guard pixels.width > 0, pixels.height > 0 else { return image.size }
+        let turned = pixels.width != pixels.height && image.size.width != image.size.height
+            && (pixels.width > pixels.height) != (image.size.width > image.size.height)
+        return turned ? CGSize(width: pixels.height, height: pixels.width) : pixels
+    }
+    func readback(_ shown: CGSize) -> String {
+        let whole = wholePixels
+        return String(format: "x=%.4f y=%.4f w=%.4f h=%.4f src=%dx%d of=%dx%d shown=%dx%d",
+                      Double(region.minX), Double(region.minY), Double(region.width), Double(region.height),
+                      Int((region.width * whole.width).rounded()), Int((region.height * whole.height).rounded()),
+                      Int(whole.width.rounded()), Int(whole.height.rounded()), Int(shown.width.rounded()), Int(shown.height.rounded()))
+    }
+    var body: some View {
+        // 外框高度按常用行宽估出（最高200点）；实际宽度以当前行为准，放不下就等比缩小，不越出行。
+        let height = Self.fit(crop, in: CGSize(width: Self.nominalWidth, height: Self.maxHeight)).height
+        if height > 0 {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("选中题目 · 原图放大").font(.caption.weight(.semibold)).foregroundStyle(Palette.ink2)
+                GeometryReader { g in
+                    let size = Self.fit(crop, in: CGSize(width: max(0, g.size.width - 4), height: height))
+                    PhotoCropStage(image: image, region: region)
+                        .frame(width: size.width, height: size.height)
+                        .padding(2)
+                        .overlay(Rectangle().strokeBorder(Palette.coral400, lineWidth: 2))
+                        .probe(probeID, text: readback(size))
+                }
+                .frame(height: height + 4)
+            }
+        }
+    }
+}
+
 /// 筛选用标准 AppKit 弹出菜单（真实键盘、无障碍与 target-action），错题本与学习进展共用；选项与显示文字不变，
 /// 选择经控件自身动作回写同一个筛选状态。
 struct FilterPopUp: NSViewRepresentable {
@@ -1703,24 +1792,39 @@ struct SavedRegionPreview: View {
     @ObservedObject var store: WorkspaceStore
     let recordID: Int
     let region: SavedRegion
+    /// 只在改识别时给（探针编号）：当前原框旁放大所选原像素；详情里的原框不加。依据已变或原图未读到时不出现。
+    var focusProbe: String? = nil
     @State var image: NSImage?
+    /// 已读到的原图属于哪个原件：换了原件时旧图不配新框，新图读到前不画、不放大。
+    @State var imageID = ""
+    var shown: NSImage? { imageID == region.upload_id ? image : nil }
     var box: CGRect? { region.current ? CGRect(x: region.x, y: region.y, width: region.width, height: region.height) : nil }
     var readback: String {
         String(format: "upload=%@ current=%d rendered=%d x=%.4f y=%.4f w=%.4f h=%.4f", region.upload_id, region.current ? 1 : 0,
-               image == nil || box == nil ? 0 : 1, region.x, region.y, region.width, region.height)
+               shown == nil || box == nil ? 0 : 1, region.x, region.y, region.width, region.height)
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let image {
-                PhotoFrameStage(image: image, pixels: CGSize(width: region.natural_width, height: region.natural_height),
-                                region: .constant(box), readOnly: true).frame(height: 220)
-            } else {
-                Text("正在读取原图…").font(.caption).foregroundStyle(Palette.ink2)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let image = shown {
+                    PhotoFrameStage(image: image, pixels: CGSize(width: region.natural_width, height: region.natural_height),
+                                    region: .constant(box), readOnly: true).frame(height: 220)
+                } else {
+                    Text("正在读取原图…").font(.caption).foregroundStyle(Palette.ink2)
+                }
+                Text(region.current ? "已框出的这道题（原图原样保存）" : "原框选的依据已变，只作历史，不作当前").font(.caption).foregroundStyle(Palette.ink2)
             }
-            Text(region.current ? "已框出的这道题（原图原样保存）" : "原框选的依据已变，只作历史，不作当前").font(.caption).foregroundStyle(Palette.ink2)
+            .probe("record-region-\(recordID)", text: readback)
+            if let focusProbe, let image = shown, let box {
+                RegionFocusView(image: image, pixels: CGSize(width: region.natural_width, height: region.natural_height), region: box, probeID: focusProbe)
+            }
         }
-        .probe("record-region-\(recordID)", text: readback)
-        .task(id: region.upload_id) { image = await store.photoImage(region.upload_id) }
+        .task(id: region.upload_id) {
+            let id = region.upload_id
+            let got = await store.photoImage(id)
+            guard !Task.isCancelled else { return }
+            image = got; imageID = id
+        }
     }
 }
 
@@ -5218,7 +5322,7 @@ struct RecognitionSheet: View {
         SheetFrame(store: store, save: save, title: "改识别错处", context: "\(store.childName) · \(record.title)（不是订正；原图和修改历史保留）",
                    dirty: changed, canSave: changed && !(wholeMode && cut), saveTitle: "保存更正", onSave: submit) {
             Section {
-                if let saved = record.wrong_region { SavedRegionPreview(store: store, recordID: record.id, region: saved) }
+                if let saved = record.wrong_region { SavedRegionPreview(store: store, recordID: record.id, region: saved, focusProbe: "recognize-crop") }
                 else if let image { Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 260).probe("recognize-original") }
                 else if !record.attachments.isEmpty { Text("正在读取原图…（没有图片的原件不显示）").font(.caption).foregroundStyle(Palette.ink2) }
                 if wholeMode {
@@ -5469,6 +5573,8 @@ struct WrongAddSheet: View {
                     }.frame(height: 220)
                     Text(region == nil ? "可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。" : "已框出这道题；保存时记原图和范围，原图不变。")
                         .font(.caption).foregroundStyle(Palette.ink2).probe("wrong-add-region-status", text: region == nil ? "none" : "framed")
+                    // 选中题目 · 原图放大：只跟当前已提交的框（换照片即清框，松开鼠标才换成新框）；原图读不出时整段不出现，不挡保存。
+                    if let r = region { RegionFocusView(image: img, pixels: pixels, region: r, probeID: "wrong-add-crop") }
                 }
                 if let a = audio {
                     Text((audioRecorded ? "本次录音：" : "所选音频（未经本机录音）：") + a.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle)
