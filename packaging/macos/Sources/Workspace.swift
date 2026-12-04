@@ -102,6 +102,9 @@ final class WorkspaceStore: ObservableObject {
     @Published var notice = ""
     /// 错题本 / 学习进展里选中的那一道原错题：按记录编号，不按标题或数组第一个猜；换孩子时清空。
     @Published var record: Int?
+    /// 按所选孩子与日期从后台读成功的次数（缓存先顶上的那份、读取失败都不算）。错题本与学习进展只在它变了时，按刚读到的这个孩子的
+    /// 记录清掉已不存在的筛选值；切换中暂空、缓存里的旧快照或重读失败都不清仍可能有效的选择。
+    @Published private(set) var freshReads = 0
     /// 批量照片（PRD 5.1）：当前孩子已导入批次的只读结果与这次还没登记完的导入草稿；换孩子时不带过去，迟到读回不覆盖。
     @Published var photoBatches: [PhotoBatch] = []
     @Published var photoChild = ""
@@ -227,7 +230,7 @@ final class WorkspaceStore: ObservableObject {
         do {
             let fresh = try await client.day(child: child, day: wanted)
             guard mine == sequence else { return }
-            view = fresh; childID = fresh.child_id; day = fresh.day; error = ""; loginRequired = false
+            view = fresh; childID = fresh.child_id; day = fresh.day; error = ""; loginRequired = false; freshReads += 1
             if !keepSelection || !allItems.contains(where: { $0.id == selection }) { selection = nil }
             if let task = pendingTask {
                 pendingTask = nil
@@ -1397,8 +1400,10 @@ struct SubjectList: View {
             }
             switch store.mode {
             case .calendar: itemList
-            case .wrong: WrongList(store: store)
-            case .learning: LearningList(store: store)
+            // 错题本与学习进展的筛选只属于正在看的这个孩子：按孩子编号给清单身份，换孩子就是新的清单、从“全部”开始，上一个孩子
+            // 选过的科目、日期、状态不带过来；同一孩子里打开详情、返回清单和刷新都不重建。
+            case .wrong: WrongList(store: store).id(store.childID)
+            case .learning: LearningList(store: store).id(store.childID)
             }
         }
         .background(Palette.paper)
@@ -1841,6 +1846,10 @@ struct SavedRegionPreview: View {
     }
 }
 
+/// 错题本与学习进展筛选的同一规则：所选值只有在当前孩子这次读到的选项里才生效；不在其中时弹出菜单显示“全部…”（FilterPopUp
+/// 退回第一项），筛选也按“全部”算，选择器与实际筛选始终一致。
+func recordFilterValue(_ value: String, _ options: [String]) -> String { options.contains(value) ? value : "" }
+
 struct RecordFilterBar: View {
     let subjects: [String]
     let days: [String]
@@ -1850,11 +1859,14 @@ struct RecordFilterBar: View {
     @Binding var state: String
     let prefix: String
     var body: some View {
+        // 探针读的是弹出菜单此刻显示、也是实际生效的那一项（不在选项里就是“全部”）。
         HStack(spacing: 6) {
-            FilterPopUp(options: [("", "全部科目")] + subjects.map { ($0, $0) }, selection: $subject).fixedSize().probe(prefix + "-filter-subject", text: subject)
-            FilterPopUp(options: [("", "全部日期")] + days.map { ($0, $0) }, selection: $day).fixedSize().probe(prefix + "-filter-day", text: day)
+            FilterPopUp(options: [("", "全部科目")] + subjects.map { ($0, $0) }, selection: $subject).fixedSize()
+                .probe(prefix + "-filter-subject", text: recordFilterValue(subject, subjects))
+            FilterPopUp(options: [("", "全部日期")] + days.map { ($0, $0) }, selection: $day).fixedSize().probe(prefix + "-filter-day", text: recordFilterValue(day, days))
             if !states.isEmpty {
-                FilterPopUp(options: [("", "全部状态")] + states.map { ($0, $0) }, selection: $state).fixedSize().probe(prefix + "-filter-state", text: state)
+                FilterPopUp(options: [("", "全部状态")] + states.map { ($0, $0) }, selection: $state).fixedSize()
+                    .probe(prefix + "-filter-state", text: recordFilterValue(state, states))
             }
         }
         .controlSize(.small)
@@ -1863,21 +1875,33 @@ struct RecordFilterBar: View {
 
 struct WrongList: View {
     @ObservedObject var store: WorkspaceStore
+    /// 科目、记录日与状态各自独立、可同时选（无交集就如实显示没有符合的）。只属于正在看的这个孩子：SubjectList 按孩子编号给本清单
+    /// 身份，换孩子即从“全部”开始，上一个孩子的条件不带过来。
     @State var subject = ""
     @State var day = ""
     @State var state = ""
+    /// 选项只取当前孩子这次读到的原错题：科目、记录日 day、服务端同一推导的状态。
+    var subjects: [String] { store.wrongGroups.map(\.subject) }
+    var days: [String] { Array(Set(store.wrongItems.map(\.day))).sorted(by: >) }
+    var states: [String] { Array(Set(store.wrongItems.map { $0.state ?? "待订正" })).sorted() }
     var groups: [WrongGroup] {
-        store.wrongGroups.filter { subject.isEmpty || $0.subject == subject }
+        let subject = recordFilterValue(self.subject, subjects), day = recordFilterValue(self.day, days), state = recordFilterValue(self.state, states)
+        return store.wrongGroups.filter { subject.isEmpty || $0.subject == subject }
             .map { g in WrongGroup(subject: g.subject, items: g.items.filter { (day.isEmpty || $0.day == day) && (state.isEmpty || ($0.state ?? "待订正") == state) }) }
             .filter { !$0.items.isEmpty }
+    }
+    /// 这个孩子的记录刚从后台读到时，清掉已不在其中的所选值（如订正后不再有“待订正”）；仍在的照旧保留。
+    func prune() {
+        guard store.current != nil else { return }
+        if recordFilterValue(subject, subjects) != subject { subject = "" }
+        if recordFilterValue(day, days) != day { day = "" }
+        if recordFilterValue(state, states) != state { state = "" }
     }
     var body: some View {
         List(selection: Binding(get: { store.record }, set: { store.record = $0 })) {
             if store.current != nil { PhotoImportSection(store: store).listRowSeparator(.hidden); addRow.listRowSeparator(.hidden) }
             if !store.wrongGroups.isEmpty {
-                let items = store.wrongGroups.flatMap(\.items)
-                RecordFilterBar(subjects: store.wrongGroups.map(\.subject), days: Array(Set(items.map(\.day))).sorted(by: >),
-                                states: Array(Set(items.map { $0.state ?? "待订正" })).sorted(), subject: $subject, day: $day, state: $state, prefix: "wrong")
+                RecordFilterBar(subjects: subjects, days: days, states: states, subject: $subject, day: $day, state: $state, prefix: "wrong")
                     .listRowSeparator(.hidden)
                 if groups.isEmpty {
                     Text("没有符合筛选的错题；换一个科目、日期或状态。").font(Palette.small).foregroundStyle(Palette.ink2).listRowSeparator(.hidden).probe("wrong-filter-empty")
@@ -1893,6 +1917,8 @@ struct WrongList: View {
             }
         }
         .listStyle(.sidebar).scrollContentBackground(.hidden).probe("wrong-list")
+        // 只在按所选孩子读成功之后（不是缓存先顶上、切换中暂空或重读失败）核对一次：同一轮刷新不误清仍有效的选择。
+        .onChange(of: store.freshReads) { _ in prune() }
     }
 
     /// 作业里的错题从那一项的反馈记（挂在同一份作业下）；没有原作业的题在这里用照片单独记，不新建作业或反馈。
@@ -2307,20 +2333,25 @@ struct ReviewEditor: View {
 /// 再单列课程记录（原出处，不是孩子表现）。没有记录就说没有，不当 0 掌握。
 struct LearningList: View {
     @ObservedObject var store: WorkspaceStore
-    /// 适用状态只读服务端同一 learning_view 推导的 state；普通进展只按科目分组、按记录日排列。
+    /// 适用状态只读服务端同一 learning_view 推导的 state；普通进展只按科目分组、按记录日排列。三项都只属于正在看的这个孩子
+    /// （SubjectList 按孩子编号给本清单身份）：换孩子从“全部”开始，科目与记录日只在这个孩子的选项里生效。
     @State var filter = "all"
     @State var dayFilter = ""
     @State var subjectFilter = ""
-    /// 记录日选项（已有记录里出现过的日子），拆成单独属性以免表达式过长。
-    var dayOptions: [(String, String)] {
+    /// 科目选项：当前孩子这次读到的学习进展里列出的科目。
+    var subjects: [String] { (store.current?.learning?.subjects ?? []).map(\.subject) }
+    /// 记录日选项（当前孩子已有原错题与普通进展里出现过的日子），拆成单独属性以免表达式过长。
+    var days: [String] {
         let subjects: [LearningSubject] = store.current?.learning?.subjects ?? []
         var days = Set<String>()
         for s in subjects { for e in s.evidence { days.insert(e.day) }; for p in s.progress ?? [] { days.insert(p.day) } }
-        return [("", "全部日期")] + days.sorted(by: >).map { ($0, $0) }
+        return days.sorted(by: >)
     }
-    func keep(_ e: LearningEntry) -> Bool {
-        if !subjectFilter.isEmpty && e.subject != subjectFilter { return false }
-        if !dayFilter.isEmpty && e.day != dayFilter { return false }
+    var dayOptions: [(String, String)] { [("", "全部日期")] + days.map { ($0, $0) } }
+    /// subject/day：实际生效的科目与记录日（不在当前孩子的选项里就按“全部”，与弹出菜单显示一致）。
+    func keep(_ e: LearningEntry, subject: String, day: String) -> Bool {
+        if !subject.isEmpty && e.subject != subject { return false }
+        if !day.isEmpty && e.day != day { return false }
         switch filter {
         case "todo": return e.state == "待订正"
         case "pending": return e.state == "待核"
@@ -2330,30 +2361,37 @@ struct LearningList: View {
         default: return true
         }
     }
+    /// 这个孩子的学习记录刚从后台读到时，清掉已不在其中的科目或记录日；仍在的照旧保留。
+    func prune() {
+        guard store.current?.learning != nil else { return }
+        if recordFilterValue(subjectFilter, subjects) != subjectFilter { subjectFilter = "" }
+        if recordFilterValue(dayFilter, days) != dayFilter { dayFilter = "" }
+    }
     var body: some View {
         List(selection: Binding(get: { store.record }, set: { store.record = $0 })) {
+            let subject = recordFilterValue(subjectFilter, subjects), day = recordFilterValue(dayFilter, days)
             Button { store.sheet = .addProgress; store.sheetDirty = false } label: { Label("记一笔进展（可口述/附照片）", systemImage: "plus") }
                 .buttonStyle(GroveButtonStyle()).listRowSeparator(.hidden).probe("learning-add")
             Picker("筛选", selection: $filter) {
                 Text("全部").tag("all"); Text("待订正").tag("todo"); Text("待核").tag("pending"); Text("不算错").tag("notwrong"); Text("已订正/复测").tag("done"); Text("进展").tag("progress")
             }.pickerStyle(.segmented).labelsHidden().listRowSeparator(.hidden).probe("learning-filter", text: filter)
-            // 发生日（记录日 day，不是更正时间）：只列已有记录里出现过的日子。
+            // 发生日（记录日 day，不是更正时间）：只列这个孩子已有记录里出现过的日子；探针读的是此刻显示、也是实际生效的那一项。
             HStack(spacing: 6) {
                 Text("记录日").font(Palette.small).foregroundStyle(Palette.ink2)
                 FilterPopUp(options: dayOptions, selection: $dayFilter).fixedSize()
-            }.listRowSeparator(.hidden).probe("learning-day-filter", text: dayFilter)
+            }.listRowSeparator(.hidden).probe("learning-day-filter", text: day)
             if let l = store.current?.learning {
                 if !l.pack.installed {
                     Text("数学知识包未安装或版本不符：原错题、订正和清单照常可用，暂不能做知识点诊断。").font(Palette.small).foregroundStyle(Palette.ink2)
                         .fixedSize(horizontal: false, vertical: true).listRowSeparator(.hidden).probe("learning-pack", text: "知识包未安装")
                 }
                 FilterPopUp(options: [("", "全部科目")] + l.subjects.map { ($0.subject, $0.subject) }, selection: $subjectFilter)
-                    .fixedSize().listRowSeparator(.hidden).probe("learning-filter-subject", text: subjectFilter)
-                ForEach(l.subjects.filter { subjectFilter.isEmpty || $0.subject == subjectFilter }, id: \.subject) { s in
+                    .fixedSize().listRowSeparator(.hidden).probe("learning-filter-subject", text: subject)
+                ForEach(l.subjects.filter { subject.isEmpty || $0.subject == subject }, id: \.subject) { s in
                     Section {
-                        ForEach(s.evidence.filter(keep)) { e in LearningCard(store: store, entry: e).tag(e.record_id).listRowSeparator(.hidden) }
+                        ForEach(s.evidence.filter { keep($0, subject: subject, day: day) }) { e in LearningCard(store: store, entry: e).tag(e.record_id).listRowSeparator(.hidden) }
                         if filter == "all" || filter == "progress" {
-                            ForEach((s.progress ?? []).filter { dayFilter.isEmpty || $0.day == dayFilter }) { p in ProgressCard(store: store, entry: p).listRowSeparator(.hidden) }
+                            ForEach((s.progress ?? []).filter { day.isEmpty || $0.day == day }) { p in ProgressCard(store: store, entry: p).listRowSeparator(.hidden) }
                         }
                         if !s.course.isEmpty && filter == "all" { CourseCard(entries: s.course).listRowSeparator(.hidden) }
                     } header: {
@@ -2370,6 +2408,8 @@ struct LearningList: View {
             }
         }
         .listStyle(.sidebar).scrollContentBackground(.hidden).probe("learning-list")
+        // 同错题本：只在按所选孩子读成功之后核对，切换中、缓存旧快照或重读失败都不清仍有效的选择。
+        .onChange(of: store.freshReads) { _ in prune() }
     }
 }
 
