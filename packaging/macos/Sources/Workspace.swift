@@ -5496,6 +5496,48 @@ struct CorrectionSheet: View {
     }
 }
 
+/// 读这道题（AC13）的一次读取：哪张照片、哪个框。回执只回到同一张照片、同一个框；换图或换框后旧读取作废。
+struct RegionAsk: Equatable {
+    let photo: URL
+    let region: CGRect
+}
+
+/// 读这道题的回执并入草稿（与网页同一规则）：空栏填入；家长已写的栏不覆盖，读到的另放“用读到的替换”；看不清的原因只在
+/// “看不清原因”空着时填入（这样保存即待核，不算答错）；批改痕迹只作说明，不进题面或原答。回执字段不对就整份不用。
+struct RegionReadMerge: Equatable {
+    var text: String
+    var answer: String
+    var unknown: String
+    var hold: [String: String] = [:]
+    var marks = ""
+    var unclear = ""
+    var applied = false
+
+    static func merge(_ reply: [String: Any], text: String, answer: String, unknown: String) -> RegionReadMerge? {
+        guard let q = reply["question"] as? [String: Any], let a = reply["answer"] as? [String: Any],
+              let qText = q["text"] as? String, let qUnclear = q["unclear"] as? String,
+              let aText = a["text"] as? String, let aUnclear = a["unclear"] as? String, let marks = reply["marks"] as? String else { return nil }
+        func clean(_ v: String) -> String { v.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var out = RegionReadMerge(text: text, answer: answer, unknown: unknown)
+        out.marks = marks
+        if !qText.isEmpty {
+            if clean(out.text).isEmpty { out.text = qText; out.applied = true } else if clean(out.text) != qText { out.hold["text"] = qText }
+        }
+        if !aText.isEmpty {
+            if clean(out.answer).isEmpty { out.answer = aText; out.applied = true } else if clean(out.answer) != aText { out.hold["answer"] = aText }
+        }
+        out.unclear = [qUnclear.isEmpty ? nil : "题面：" + qUnclear, aUnclear.isEmpty ? nil : "原答：" + aUnclear].compactMap { $0 }.joined(separator: "；")
+        if !out.unclear.isEmpty && clean(out.unknown).isEmpty { out.unknown = out.unclear; out.applied = true }
+        return out
+    }
+
+    var note: String {
+        !hold.isEmpty ? "读到了，但你已写的栏没有被覆盖；需要时点“用读到的替换”。"
+            : !unclear.isEmpty ? "已读出草稿；看不清的地方已写进“看不清原因”，这样保存会先存为待核，不算答错。请对照放大图改好再保存。"
+            : applied ? "已读出草稿：请对照放大图核对题面和孩子原答，改好再保存。" : "这一框没有读出文字；可以直接手填，或换个框再读。"
+    }
+}
+
 struct WrongAddSheet: View {
     @ObservedObject var store: WorkspaceStore
     /// 有值时是当前原作业：孩子、作业和科目固定，不用先写反馈；题号/题面/原答/订正任一项即可，照片可不选，选了保整张原图。
@@ -5531,15 +5573,28 @@ struct WrongAddSheet: View {
     @State var transcribing = false
     @State var voiceNote = ""
     @StateObject var voice = VoiceCapture()
+    /// 读这道题（只在错题本“记一笔”、已框出一道题时）：正在读的那一框、提示、没覆盖的读到结果、批改说明，
+    /// 以及题面/原答/看不清原因里是否用了读到的草稿（保存时如实写来源，不再写“未经模型”）。
+    @State var reading: RegionAsk?
+    @State var readNote = ""
+    @State var readHold: [String: String] = [:]
+    @State var readMarks = ""
+    @State var readUsed = false
 
     var progress: Bool { item == nil && kind == "progress" }
     func filled(_ v: String) -> Bool { !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var currentAsk: RegionAsk? { photos.first.flatMap { p in region.map { RegionAsk(photo: p, region: $0) } } }
+    var readingNow: Bool { reading != nil && reading == currentAsk }
+    static func regionBody(_ r: CGRect, _ pixels: CGSize) -> [String: Any] {
+        ["x": Double(r.minX), "y": Double(r.minY), "width": Double(r.width), "height": Double(r.height),
+         "natural_width": Int(pixels.width), "natural_height": Int(pixels.height)]
+    }
 
     var body: some View {
         SheetFrame(store: store, save: save, title: progress ? "记一条学习进展" : "记一道错题",
                    context: item.map { "\(store.childName) · \($0.subject) · \($0.title)（不用先写反馈，不会新建作业）" } ?? "\(store.childName) · 没有原作业也能先存（不会新建作业或反馈）",
                    dirty: !(subject + label + text + answer + correction + unknown + observation + draft).isEmpty || !photos.isEmpty || audio != nil,
-                   canSave: !transcribing && (progress ? filled(observation)
+                   canSave: !transcribing && !readingNow && (progress ? filled(observation)
                        : (item == nil || !recordDay.isEmpty) && ([label, text, answer, correction, unknown].contains(where: filled) || (item == nil && !photos.isEmpty && region != nil))),
                    saveTitle: progress ? "保存进展" : "保存错题", onSave: submit) {
             Section {
@@ -5584,10 +5639,26 @@ struct WrongAddSheet: View {
                         PhotoFrameStage(image: img, pixels: pixels, region: $region)
                             .frame(width: size.width, height: size.height).probe("wrong-add-photo-stage")
                     }.frame(height: 220)
-                    Text(region == nil ? "可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。" : "已框出这道题；保存时记原图和范围，原图不变。")
+                    Text(region == nil ? "可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。"
+                         : item == nil ? "已框出这道题；保存时记原图和范围，原图不变。可点“读这道题”得到可改草稿，也可直接手填。" : "已框出这道题；保存时记原图和范围，原图不变。")
                         .font(.caption).foregroundStyle(Palette.ink2).probe("wrong-add-region-status", text: region == nil ? "none" : "framed")
                     // 选中题目 · 原图放大：只跟当前已提交的框（换照片即清框，松开鼠标才换成新框）；原图读不出时整段不出现，不挡保存。
                     if let r = region { RegionFocusView(image: img, pixels: pixels, region: r, probeID: "wrong-add-crop") }
+                    // 读这道题：只在错题本“记一笔”（没有原作业）且已框出一道题时；家长点这一下才读一次，点选、拖框、失败都不读。
+                    if item == nil, region != nil {
+                        FlowRow(spacing: 8, lineSpacing: 6) {
+                            Button(readingNow ? "正在读这道题…" : "读这道题") { readQuestion() }
+                                .buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(readingNow || save.busy || transcribing).probe("wrong-add-read", text: readingNow ? "reading" : "ready")
+                            if !readHold.isEmpty { Button("用读到的替换") { applyHold() }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-read-apply") }
+                        }
+                    }
+                    if !readNote.isEmpty {
+                        Text(readNote).font(.caption).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).probe("wrong-add-read-note", text: readNote)
+                    }
+                    if !readMarks.isEmpty {
+                        Text("照片上的批改/订正痕迹（只供对照，未填入）：" + readMarks).font(.caption).foregroundStyle(Palette.ink2)
+                            .fixedSize(horizontal: false, vertical: true).probe("wrong-add-read-marks", text: readMarks)
+                    }
                 }
                 if let a = audio {
                     Text((audioRecorded ? "本次录音：" : "所选音频（未经本机录音）：") + a.lastPathComponent).font(.caption).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.middle)
@@ -5614,6 +5685,53 @@ struct WrongAddSheet: View {
             if item != nil && recordDay.isEmpty { recordDay = store.view?.today ?? "" }
             voice.finished = { url in audio = url; audioRecorded = true; voiceNote = "" }
         }
+        // 换框或清框：上一框的读图提示、待替换结果与批改说明作废（已在栏里的文字是家长可见的输入，不擦）。
+        .onChange(of: region) { _ in readNote = ""; readHold = [:]; readMarks = "" }
+    }
+
+    /// 读这道题：先按同一上传标识存原图（与保存共用这一份原件），再对这张照片、这个框发一次读取；失败不自动重试。
+    /// 回执只回到同一张照片、同一个框、同一个孩子；换了就作废。读到的只是草稿，保存仍走原手记规则。
+    func readQuestion() {
+        guard item == nil, let ask = currentAsk, pixels.width > 0, pixels.height > 0, !readingNow, !save.busy, !transcribing else { return }
+        let child = store.childName, body = WrongAddSheet.regionBody(ask.region, pixels)
+        reading = ask; readNote = "正在保存原图…"; readHold = [:]; readMarks = ""
+        Task {
+            let sent = await WorkspaceStore.uploadPhotos([ask.photo], cached: uploaded, keys: uploadKeys, read: WorkspaceStore.readPicked) {
+                await store.client.upload($0, name: $1, key: $2)
+            }
+            uploaded = sent.cached; uploadKeys = sent.keys
+            let id = sent.stop == nil ? sent.ids.first : nil
+            var out: PostOutcome?
+            if let id, currentAsk == ask {
+                readNote = "正在读这道题（通常半分钟左右）…"
+                out = await store.client.readRegion(child: child, attachment: id, region: body)
+            }
+            if reading == ask { reading = nil }
+            guard currentAsk == ask, store.childName == child else {
+                if out != nil && !readingNow { readNote = "照片或框已改，这次读到的没有采用；可再点“读这道题”。" }
+                return
+            }
+            guard let id, let out else { readNote = "原图没有保存成功，没有读取；可再点“读这道题”，或直接手填。"; return }
+            switch out {
+            case .saved(let object):
+                guard object["attachment"] as? String == id,
+                      let merged = RegionReadMerge.merge(object, text: text, answer: answer, unknown: unknown) else {
+                    readNote = "读到的结果无法核对，没有采用；可再点“读这道题”，或直接手填。"; return
+                }
+                text = merged.text; answer = merged.answer; unknown = merged.unknown
+                readHold = merged.hold; readMarks = merged.marks; readUsed = readUsed || merged.applied; readNote = merged.note
+            case .refused(_, let message, _):
+                readNote = message + "；不会自动重试。原图和框都在，可再点“读这道题”，或直接手填。"
+            case .unknown:
+                readNote = "没有收到读取结果；不会自动重试。原图和框都在，可再点“读这道题”，或直接手填。"
+            }
+        }
+    }
+
+    func applyHold() {
+        if let v = readHold["text"] { text = v }
+        if let v = readHold["answer"] { answer = v }
+        readHold = [:]; readUsed = true; readNote = "已换成读到的草稿：请对照放大图核对后再保存。"
     }
 
     func pick() {
@@ -5637,6 +5755,7 @@ struct WrongAddSheet: View {
     func picked(_ result: Result<[URL], Error>) {
         guard case .success(let urls) = result, let first = urls.first else { return }
         photos = [first]; region = nil; photoImage = nil; pixels = .zero
+        readNote = ""; readHold = [:]; readMarks = ""; readUsed = false
         if let data = WorkspaceStore.readPicked(first), let rep = NSBitmapImageRep(data: data) {
             photoImage = NSImage(data: data); pixels = CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
         }
@@ -5718,10 +5837,9 @@ struct WrongAddSheet: View {
             }
             var row: [String: Any] = ["attachment": photoID, "label": label, "text": text, "answer": answer, "correction": correction]
             if filled(unknown) { row["unknown_reason"] = unknown }
-            if let r = region, !photoID.isEmpty, pixels.width > 0 {
-                row["region"] = ["x": Double(r.minX), "y": Double(r.minY), "width": Double(r.width), "height": Double(r.height),
-                                 "natural_width": Int(pixels.width), "natural_height": Int(pixels.height)]
-            }
+            if let r = region, !photoID.isEmpty, pixels.width > 0 { row["region"] = WrongAddSheet.regionBody(r, pixels) }
+            // 题面/原答/看不清原因用了读这道题的草稿：如实写来源（只给记一笔里本条所附的照片）。
+            if readUsed && item == nil && !photoID.isEmpty { row["region_read"] = true }
             if !audioID.isEmpty { row["audio"] = audioID }
             var body: [String: Any] = ["child": store.childName, "day": day, "subject": cleanSubject, "request_key": save.key, "items": [row], "manual": true]
             if let item = item {

@@ -164,22 +164,23 @@ def _text(obj, key, limit, *, required=False, name=None, multiline=False):
     return value
 
 
-def _region(value, index):
+def _region(value, index, owner=None):
     """浏览器经 regionFromPoints 得到的范围：有限数字、落在图内且不小于最小像素；服务端不信任客户端。"""
+    owner = owner or '第%d条错题的' % index
     if not isinstance(value, dict) or set(value) != REGION_KEYS:
-        raise WrongReviewError('第%d条错题的框选范围格式不正确' % index)
+        raise WrongReviewError('%s框选范围格式不正确' % owner)
     for key in REGION_KEYS:
         number = value[key]
         if type(number) not in (int, float) or not math.isfinite(number):
-            raise WrongReviewError('第%d条错题的框选范围格式不正确' % index)
+            raise WrongReviewError('%s框选范围格式不正确' % owner)
     w, h = value['natural_width'], value['natural_height']
     if type(w) is not int or type(h) is not int or not (0 < w <= 65535 and 0 < h <= 65535):
-        raise WrongReviewError('第%d条错题的原图尺寸无法核对' % index)
+        raise WrongReviewError('%s原图尺寸无法核对' % owner)
     x, y, width, height = (float(value[k]) for k in ('x', 'y', 'width', 'height'))
     if x < 0 or y < 0 or width <= 0 or height <= 0 or x + width > 1 + 1e-9 or y + height > 1 + 1e-9:
-        raise WrongReviewError('第%d条错题的框选超出原图范围' % index)
+        raise WrongReviewError('%s框选超出原图范围' % owner)
     if width * w < MIN_REGION_PX or height * h < MIN_REGION_PX:
-        raise WrongReviewError('第%d条错题的框选太小，请框住整道题' % index)
+        raise WrongReviewError('%s框选太小，请框住整道题' % owner)
     return dict(x=x, y=y, width=width, height=height, natural_width=w, natural_height=h)
 
 
@@ -191,6 +192,62 @@ def _image_size(data, mime):
     except family_print.PrintError:
         return None
     return size[:2] if size else None
+
+
+def _exif_orientation(data, mime):
+    """原件自带的拍摄方向标记（EXIF 0x0112，1 为不旋转；没有标记按 1）。只读 JPEG 的 Exif 段和 PNG 的 eXIf 块，不解码图像；
+    方向段读不懂返回 None，调用方按无法核对处理。"""
+    def tiff(body):
+        if len(body) < 8 or body[:2] not in (b'II', b'MM'):
+            return None
+        order = 'little' if body[:2] == b'II' else 'big'
+
+        def number(start, size):
+            return int.from_bytes(body[start:start + size], order)
+        if number(2, 2) != 42 or number(4, 4) + 2 > len(body):
+            return None
+        ifd = number(4, 4)
+        for index in range(number(ifd, 2)):
+            entry = ifd + 2 + 12 * index
+            if entry + 12 > len(body):
+                return None
+            if number(entry, 2) == 0x0112:
+                value = number(entry + 8, 2)
+                return value if number(entry + 2, 2) == 3 and number(entry + 4, 4) == 1 and 1 <= value <= 8 else None
+        return 1
+    if mime == 'image/png':
+        pos = 8
+        while pos + 12 <= len(data):
+            size, kind = int.from_bytes(data[pos:pos + 4], 'big'), data[pos + 4:pos + 8]
+            if kind == b'eXIf':
+                return tiff(data[pos + 8:pos + 8 + size])
+            if kind == b'IEND':
+                return 1
+            pos += size + 12
+        return None
+    if mime == 'image/jpeg':
+        pos = 2
+        while pos < len(data) and data[pos] == 0xFF:
+            while pos < len(data) and data[pos] == 0xFF:
+                pos += 1
+            if pos >= len(data):
+                break
+            marker = data[pos]
+            pos += 1
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue
+            if marker in (0xD9, 0xDA):  # 图像数据或文件结束之前没有 Exif：没有方向标记
+                return 1
+            if pos + 2 > len(data):
+                return None
+            length = int.from_bytes(data[pos:pos + 2], 'big')
+            if length < 2 or pos + length > len(data):
+                return None
+            if marker == 0xE1 and data[pos + 2:pos + 8] == b'Exif\x00\x00':
+                return tiff(data[pos + 8:pos + length])
+            pos += length
+        return None
+    return None
 
 
 @functools.lru_cache(maxsize=64)
@@ -311,6 +368,41 @@ class Store:
             page['attachment'] = meta
         draft['subject_hint'] = subject_hint
         return draft
+
+    def read_region(self, obj):
+        """记一笔框出的一道题（AC13）：家长明确点“读这道题”时读这一框，题面/孩子原答/批改分开成可改草稿。
+        只读不写：不建记录、不另存原件或裁片、不判对错。先核同一组原件守卫——已上传的这张照片、同一框选规则、
+        还没归到任何记录（不读别的记录或别的孩子的照片）、原件尺寸与框所记相同且没有拍摄方向标记（显示与原像素同向，
+        框的位置才对得上）——都通过才发一次模型请求；失败不自动重试。"""
+        if not isinstance(obj, dict) or set(obj) != {'child', 'attachment', 'region'}:
+            raise WrongReviewError('请求格式不正确')
+        child = _text(obj, 'child', 100, required=True, name='孩子')
+        with self.app.connect() as c:
+            c.row_factory = sqlite3.Row
+            if child not in set(self.app.child_names(c).values()):
+                raise WrongReviewError('请选择孩子')
+            row, path = self._image_row(c, obj['attachment'])
+            region = _region(obj['region'], 1, '这道题的')
+            if c.execute('SELECT 1 FROM records WHERE attachments LIKE ? LIMIT 1', ('%' + row['id'] + '%',)).fetchone():
+                raise WrongReviewError('这张照片已在一条记录里，“读这道题”只读刚选的新照片；已保存的请在列表里“改识别”核对',
+                                       409, 'wrong_read_foreign_photo')
+            data = path.read_bytes()
+        if not data or len(data) > self.app.family_llm.MAX_INPUT:
+            raise WrongReviewError('照片为空或超过20MiB，没有读取')
+        size = _image_size(data, row['mime'])
+        if size is None:
+            raise WrongReviewError('这张照片的格式无法与原件核对位置，没有读取；请对照放大图手填，原图和框都保留', 409, 'wrong_read_unverified')
+        if (region['natural_width'], region['natural_height']) != size or _exif_orientation(data, row['mime']) != 1:
+            raise WrongReviewError('这张照片带拍摄方向标记，按框读取可能读到别处，没有读取；请对照放大图手填，原图和框都保留',
+                                   409, 'wrong_read_unverified')
+        # 同整页标注的 0..1000 坐标：框边向外取整（先去掉浮点尾差），只会多含不会少含框内内容。
+        def edge(value, rounding):
+            return min(1000, max(0, rounding(round(value * 1000, 6))))
+        x, y = edge(region['x'], math.floor), edge(region['y'], math.floor)
+        box = dict(x=x, y=y, w=max(1, edge(region['x'] + region['width'], math.ceil) - x),
+                   h=max(1, edge(region['y'] + region['height'], math.ceil) - y))
+        read = fwq.read_region(dict(data=data, mime=row['mime']), box, timeout=ANNOTATE_TIMEOUT)
+        return dict(ok=True, attachment=row['id'], region=region, **read)
 
     def _window(self, days):
         if isinstance(days, str) and days == 'all':
@@ -769,6 +861,10 @@ class Store:
                     mime = row['mime']
                 audio = item.get('audio')
                 audio = '' if audio in (None, '') else self._audio_row(c, audio)['id']
+                # 题面/原答取自“读这道题”的草稿：只影响来源说明（不能再写“未经模型”），只给记一笔里本条新附的照片。
+                region_read = item.get('region_read', False)
+                if not isinstance(region_read, bool) or region_read and not (manual and attachment):
+                    raise WrongReviewError('第%d条错题的读图来源只用于记一笔里本条所附的照片' % index)
                 if region is not None:
                     # 原作答反馈的已存照片（原规则），或没有原作业的人工照片题只框本条所附原图（AC13）；从原作业直接手记仍不收框。
                     if direct or not attachment:
@@ -794,7 +890,7 @@ class Store:
                 parsed.append(dict(attachment=attachment, label=label, text=text,
                                    answer=answer, correction=correction, note=note_extra,
                                    topic_hint=topic_hint, error_hint=error_hint, region=region, mime=mime,
-                                   audio=audio, unknown=unknown))
+                                   audio=audio, unknown=unknown, region_read=region_read))
 
         records = []
         for index, item in enumerate(parsed, 1):
@@ -820,6 +916,7 @@ class Store:
                 lines.append(UNKNOWN_PREFIX + item['unknown'])
             lines.append(('家长从原作业直接记录，未对照已保存的作答反馈；' if direct else
                           '家长对照原作答记录；' if task_id else
+                          '家长人工选图记录（可框题），题面/原答取自读图草稿，家长已核对；' if item['region_read'] else
                           '家长人工选图记录（可框题），未经模型；' if manual and item['attachment'] else
                           '由照片标注生成，家长已核对；' if item['attachment'] else
                           '家长人工记录（无原作业/照片），未经模型；') + '这不是掌握程度结论。')

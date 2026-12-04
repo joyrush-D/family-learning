@@ -254,6 +254,9 @@
 !/test_school_intake_dates.py
 !/test_wrong_regions.py
 !/test_wrong_regions_ui.cjs
+!/test_wrong_region_read.py
+!/test_manual_region_read_ui.cjs
+!/test_native_region_read.py
 !/wrong-review.js
 !/wrong-review.css
 !/test_wrong_review_ui.cjs

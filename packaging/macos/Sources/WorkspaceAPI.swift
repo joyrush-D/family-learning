@@ -390,6 +390,17 @@ final class WorkspaceClient: NSObject, URLSessionTaskDelegate {
         return await send(request)
     }
 
+    /// 读这道题（AC13）：只对已上传的本条照片和家长框出的范围，服务端读一次模型（最长150秒）后只回可改草稿、不写记录。
+    /// 只有这个请求放宽到175秒（与网页同），其他请求仍是会话的25秒；没有幂等回执：失败不自动重试，由家长明确再点。
+    func readRegion(child: String, attachment: String, region: [String: Any]) async -> PostOutcome {
+        var request = URLRequest(url: url("/api/wrong/read"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 175
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["child": child, "attachment": attachment, "region": region], options: [.sortedKeys])
+        return await send(request)
+    }
+
     /// key：这张照片这次选取的上传标识。回执丢失后用同一标识重传，服务端读回已存的原件，不另存一份；另一次选取用新标识。
     func upload(_ data: Data, name: String, key: String) async -> PostOutcome {
         var request = URLRequest(url: url("/api/upload"))

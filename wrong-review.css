@@ -72,6 +72,10 @@
 .wrong-manual-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .wrong-manual-actions [data-manual-save] { margin-left: auto; }
 .wrong-manual-draft { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+/* 有照片时题面 | 孩子原答两栏（各带名字）：宽处并排、窄屏上下排，不横向溢出 */
+.wrong-manual-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 8px; }
+.wrong-manual-field { display: block; min-width: 0; }
+.wrong-manual-field > span { display: block; margin-bottom: 2px; font-weight: 600; }
 .wrong-manual-original { max-width: 100%; max-height: 320px; display: block; margin-bottom: 8px; border-radius: 12px; }
 /* 选中题目 · 原图放大：所选范围的原像素在框旁就地放大（宽度与限高由脚本按原图比例给出，不变形、不横向溢出）；边框与图上的框同色 */
 .wrong-manual-crop { margin: 0 0 10px; }
