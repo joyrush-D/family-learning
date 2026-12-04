@@ -96,11 +96,13 @@ const OLD = ['[data-topic-linked]', '[data-topic-start]', '[data-topic-resume]',
       p.on('dialog', d => d.accept());  // closing with a retained unsent submission asks first
       p.on('request', r => { const u = new URL(r.url()); if (r.method() === 'POST' && u.pathname.startsWith('/api/')) posts.push(u.pathname); });
       let mode = 'saved', hold = null;
+      // Each read's answer is fixed when it is sent (as the backend answered at that moment); a held read is delivered later.
       await p.route('**/api/topic/state', async route => {
-        reads.push(route.request().postDataJSON());
-        if (hold) await hold;
-        if (mode === 'pending') return route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify(PENDING)});
-        return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(saved(reads.at(-1).record_id))});
+        const body = route.request().postDataJSON(), m = mode, h = hold;
+        reads.push(body);
+        if (h) await h;
+        if (m === 'pending') return route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify(PENDING)});
+        return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(saved(body.record_id))});
       });
       try {
         await p.goto(host.url);
@@ -138,6 +140,31 @@ const OLD = ['[data-topic-linked]', '[data-topic-start]', '[data-topic-resume]',
         assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'no horizontal overflow');
         await close();
 
+        // Ordering: read A (still a valid 200 when sent) is held, the loading panel is closed (nothing unsaved), the record becomes
+        // pending elsewhere and the same card re-opens: B's 409 is shown; A's 200 delivered afterwards must not bring back the
+        // old knowledge point or actions, nor drop the reason and refresh note. Re-opening writes nothing.
+        mode = 'saved'; posts.length = 0;
+        let releaseA; hold = new Promise(r => { releaseA = r; });
+        const sentA = reads.length;
+        await entry.click();
+        await box.locator('[data-topic-status]', {hasText: '正在读取'}).waitFor();
+        await eventually(async () => reads.length === sentA + 1, 'read A sent');
+        await close();
+        hold = null; mode = 'pending';
+        await entry.click();
+        await box.locator('[data-topic-refresh]').waitFor();
+        await none('B refused');
+        const lateA = p.waitForResponse(r => new URL(r.url()).pathname === '/api/topic/state' && r.status() === 200);
+        releaseA();
+        await lateA;
+        await delay(400);
+        await none('late earlier A after the newer refusal');
+        assert.equal(await box.locator('[data-topic-refresh]').count(), 1, 'refresh note stays');
+        assert.match(await box.locator('[data-topic-status]').innerText(), /待核/, 'the refusal reason stays');
+        assert.deepEqual(posts, ['/api/topic/state', '/api/topic/state'], 're-opening wrote nothing');
+        assert.equal(reads.length, sentA + 2);
+        await close();
+
         // Eligible again: the ordinary same-record re-open reads and shows the fresh state, without the refresh note.
         mode = 'saved';
         await entry.click();
@@ -166,7 +193,7 @@ const OLD = ['[data-topic-linked]', '[data-topic-start]', '[data-topic-resume]',
         }
         assert.deepEqual(errors, []);
         assert.doesNotMatch(host.stderr(), /PRODUCT_MODEL_CALL/);
-        console.log(`ok - ${width}: warm re-open refused (409) shows no old current state; ordinary re-open intact`);
+        console.log(`ok - ${width}: warm re-open refused (409) shows no old current state; a late earlier 200 cannot override it; ordinary re-open intact`);
       } finally {
         await p.close();
         await host.stop();
