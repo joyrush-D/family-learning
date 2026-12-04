@@ -5,6 +5,8 @@
 // 同一次提交重试只存一条，保存后表单和“已保存”不被新卡片推走。保存失败、取消选文件都不改输入。“回列表”回到列表开头，
 // 按科目、记录日找到刚存的同一记录与原音。刷新重开为同一记录、同一记录日，原音逐字节一致，不进错题本。未保存的文字和照片
 // 经重绘、换页签、换孩子仍留在原孩子，不带到别的孩子。没有记录的孩子直接看到并使用记一笔；原作业“只看这份作业”照旧。
+// 有普通进展时从实际原入口打开，首条普通进展不滚动就在可见范围；同科普通进展、原错题、课程记录三组依次，各组原顺序、状态与筛选照旧；
+// 还没有普通进展时原错题仍是第一条。
 // 每节独立记录通过与否和首屏几何（RESULT.json），任一节失败退出码为 1。无产品模型调用、家庭数据、登录、可见窗口或弹窗。
 // Usage: FAMILY_TEST_PYTHON=python3.11 PLAYWRIGHT_MODULE=/path/to/playwright node test_learning_first_view_ui.cjs [out-dir]
 'use strict';
@@ -13,7 +15,7 @@ const {setTimeout:delay}=require('node:timers/promises');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const out=process.argv[2]||fs.mkdtempSync(path.join(require('node:os').tmpdir(),'learning-first-view-ui-'));fs.mkdirSync(out,{recursive:true});
 const TODAY='2026-10-28',YESTERDAY='2026-10-27',T01='虚构数学作业：有理数加法';
-const VIEWS=[[360,720],[360,800],[1440,900]],SECTIONS=10;
+const VIEWS=[[360,720],[360,800],[1440,900]],SECTIONS=11;
 // 全虚构的空白 WAV（只有文件头）与纯色 PNG，用来核对原件逐字节保存
 const wav=Buffer.concat([Buffer.from('RIFF'),Buffer.from([36,0,0,0]),Buffer.from('WAVEfmt '),Buffer.from([16,0,0,0]),
  Buffer.from('01000100401f0000803e000002001000','hex'),Buffer.from('data'),Buffer.alloc(4)]);
@@ -60,10 +62,11 @@ const geo=p=>p.evaluate(()=>{
  const box=el=>{if(!el)return null;const b=el.getBoundingClientRect(),x=Math.min(innerWidth-1,Math.max(0,b.left+Math.min(b.width/2,40))),y=b.top+Math.min(b.height/2,16);
   const h=y>=0&&y<usable?document.elementFromPoint(x,y):null;
   return {top:Math.round(b.top),bottom:Math.round(b.bottom),left:Math.round(b.left),right:Math.round(b.right),height:Math.round(b.height),hit:!!h&&(h===el||el.contains(h))}};
- const q=s=>document.querySelector(s),a=document.activeElement;
+ const q=s=>document.querySelector(s),a=document.activeElement,first=q('.grove-learning-list [data-learning-record],.grove-learning-list [data-progress-record],.grove-learning-list [data-course-record]');
  return {viewport:[innerWidth,innerHeight],usable:Math.round(usable),scrollY:Math.round(scrollY),sideways:document.documentElement.scrollWidth>innerWidth+2,
   title:box(q('#groveListTitle')),add:box(q('[data-learning-add]')),filters:[...document.querySelectorAll('.grove-learning-list [data-grove-learning-filter]')].map(box),
-  firstRecord:box(q('.grove-learning-list [data-learning-record],.grove-learning-list [data-progress-record],.grove-learning-list [data-course-record]')),
+  firstRecord:box(first),firstKind:!first?'':first.dataset.progressRecord?'progress':first.dataset.learningRecord?'wrong':'course',
+  firstProgress:box(q('.grove-learning-list [data-progress-record]')),
   form:box(q('[data-grove-manual-root] [data-manual]')),observation:box(q('[data-grove-manual-root] [data-manual-field="observation"]')),
   save:box(q('[data-grove-manual-root] [data-manual-save]')),msg:box(q('[data-grove-manual-root] [data-manual-msg]')),back:box(q('[data-learning-back]')),
   forms:document.querySelectorAll('[data-manual]').length,
@@ -103,6 +106,15 @@ const onScreen=(b,g)=>!!b&&b.top>=0&&b.bottom<=g.usable&&b.hit;
     await learningTab();await settle();await p.evaluate(()=>scrollTo(0,0))};
    const filter=k=>p.locator(`${list} [data-grove-learning-filter="${k}"]`);
    const pick=async(k,v)=>{await filter(k).selectOption(v);await eventually(async()=>await filter(k).inputValue()===v,'filter '+k+'='+v,5000)};
+   // 每科实际卡片顺序，对照页面读到的同一份服务端数据按当前科目、记录日筛选应有的顺序：普通进展、原错题、课程记录三组依次，组内保持服务端原顺序
+   const order=()=>p.evaluate(()=>{
+    const value=k=>document.querySelector(`.grove-learning-list [data-grove-learning-filter="${k}"]`)?.value||'',subject=value('subject'),day=value('day'),keep=e=>!day||e.day===day;
+    const served=data.today_view[currentChild().id].learning.subjects.filter(s=>!subject||s.subject===subject)
+     .map(s=>[s.subject,[...(s.progress||[]).filter(keep).map(e=>'p'+e.record_id),...(s.evidence||[]).filter(keep).map(e=>'w'+e.record_id),...(s.course||[]).filter(keep).map(e=>'c'+e.record_id)]]).filter(([,l])=>l.length);
+    const shown=[...document.querySelectorAll('.grove-learning-list [data-learning-subject]')].map(s=>[s.dataset.learningSubject,
+     [...s.querySelectorAll('[data-progress-record],[data-learning-record],[data-course-record]')].map(x=>x.dataset.progressRecord?'p'+x.dataset.progressRecord:x.dataset.learningRecord?'w'+x.dataset.learningRecord:'c'+x.dataset.courseRecord)]);
+    return {served,shown};
+   });
    const reached=async label=>eventually(async()=>{const g=await geo(p);return g.active==='observation'&&onScreen(g.observation,g)},label);
    const values=async()=>({subject:await field('subject').inputValue(),day:await field('day').inputValue(),observation:await field('observation').inputValue(),
     audio:await panel.locator('[data-manual-audio-name]').count()?await panel.locator('[data-manual-audio-name]').innerText():'',
@@ -126,6 +138,8 @@ const onScreen=(b,g)=>!!b&&b.top>=0&&b.bottom<=g.usable&&b.hit;
      assert.equal(g.filters.length,2,'subject and record-day filters');
      for(const f of g.filters)assert.ok(onScreen(f,g)&&f.height>=44,'filter fully on the first screen '+JSON.stringify(f)+' usable '+g.usable);
      assert.ok(g.firstRecord&&g.firstRecord.top>=0&&g.firstRecord.top+40<=g.usable&&g.firstRecord.hit,'first saved record on the first screen '+JSON.stringify(g.firstRecord));
+     assert.equal(g.firstProgress,null,'this fresh week has no ordinary progress yet');
+     assert.equal(g.firstKind,'wrong','without ordinary progress the wrong record is still first');
      assert.equal(g.forms,1,'exactly one entry form: the original, no copy');
      assert.ok(g.listBeforeEntry&&g.form.top>g.firstRecord.top,'the list comes before the entry form');
      assert.equal(await panel.locator('[data-manual-kind="progress"][aria-pressed="true"]').count(),1,'the entry still defaults to 学习进展 here');
@@ -240,6 +254,32 @@ const onScreen=(b,g)=>!!b&&b.top>=0&&b.bottom<=g.usable&&b.hit;
      await shot('reopened');
      await p.locator('[data-grove-tab="wrong"]').first().click();await p.locator('[data-grove-wrong-filters]').waitFor();
      const book=await p.locator('.grove-wrongbook').innerText();assert.ok(!book.includes(A)&&!book.includes(B),'progress stays out of the wrong book');
+    });
+    await section('普通进展在先：实际原入口不滚动即见首条普通进展；同科原错题与知识点线索随后、课程记录最后，各组原顺序、状态与筛选照旧',async()=>{
+     assert.ok(ids.a&&ids.b,'needs both saved progress records');
+     await open();
+     const g=await geo(p),o=await order();report.geometry.push({view:tag,phase:'progress-first',order:o.shown,...g});
+     assert.equal(g.scrollY,0);assert.equal(g.sideways,false,'no sideways scroll');
+     assert.equal(g.firstKind,'progress','an ordinary progress card is the first saved record');
+     assert.ok(onScreen(g.firstProgress,g),'the whole first ordinary progress card on the first screen '+JSON.stringify(g.firstProgress)+' usable '+g.usable);
+     assert.deepEqual(o.shown,o.served,'each subject: ordinary progress, then wrong records, then course records, each group in the served order');
+     assert.deepEqual(o.shown.map(([s,l])=>[s,l[0]]),[['数学','p'+ids.a],['语文','p'+ids.b]],'each subject opens with its own ordinary progress');
+     assert.deepEqual(o.shown[0][1].filter(x=>x[0]==='w'),['w'+ids.w3,'w'+ids.w1],'数学 wrong records follow in their own order');
+     assert.equal(o.shown[0][1].at(-1)[0],'c','数学 course record stays last');
+     const chips=await p.evaluate(()=>{const want=new Map();
+      for(const s of data.today_view[currentChild().id].learning.subjects){for(const e of s.evidence||[])want.set('w'+e.record_id,e.state||'');for(const e of s.progress||[])want.set('p'+e.record_id,'进展 · '+e.day)}
+      return [...document.querySelectorAll('.grove-learning-list [data-learning-record],.grove-learning-list [data-progress-record]')]
+       .map(x=>{const k=x.dataset.progressRecord?'p'+x.dataset.progressRecord:'w'+x.dataset.learningRecord;return [k,x.querySelector('.grove-learning-head .grove-chip')?.textContent,want.get(k)]})});
+     assert.equal(chips.length,5);for(const [k,shown,served] of chips)assert.equal(shown,served,'state chip of '+k+' as served');
+     await shot('progress-first');
+     await pick('subject','语文');
+     const y=await geo(p);report.geometry.push({view:tag,phase:'progress-first-subject',...y});
+     assert.equal(y.firstKind,'progress');assert.ok(onScreen(y.firstProgress,y),'语文 ordinary progress first and on screen '+JSON.stringify(y.firstProgress)+' usable '+y.usable);
+     assert.deepEqual((await order()).shown,[['语文',['p'+ids.b,'w'+ids.w2]]],'the subject filter keeps the same grouping');
+     await pick('subject','');await pick('day',YESTERDAY);
+     const d=await order();assert.deepEqual(d.shown,d.served,'the record-day filter keeps the same grouping');
+     assert.deepEqual(d.shown.map(([s,l])=>[s,l.map(x=>x[0]).join('')]),[['数学','c'],['语文','pw']],'that record day only: 数学 course alone, 语文 progress before its wrong record');
+     await pick('day','');
     });
     await section('未保存的文字与照片：重绘、换页签、换孩子后仍在原孩子，不带到另一个孩子',async()=>{
      await open();
