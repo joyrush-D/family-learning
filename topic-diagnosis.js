@@ -40,15 +40,18 @@ function restore(E,graph,diag){const run=held=>{const answers=diag.items.map(i=>
  function slot(r,childId){return childId?`<div class="topic-diagnosis" data-topic-diagnosis="${esc(r.id)}" data-topic-child="${esc(childId)}"><button type="button" data-topic-open>知识点诊断</button></div>`:''}
  // 面板按“孩子:原错题”分开保存，切换孩子不串状态。
  async function open(box){const id=box.dataset.topicChild+':'+box.dataset.topicDiagnosis;const p=panels[id]??={child_id:box.dataset.topicChild,record_id:Number(box.dataset.topicDiagnosis),pending:null,search:null,message:'',draft:{},keys:{}};p.box=box;
-  // 每次打开（含同一页面里关掉再开的暖重开）都只读：不沿用上次的显式继续/自动出题状态；回执不明的请求仍在p.pending，可原样重试。
-  p.live=null;p.autoShow=null;p.resume=false;p.message=p.pending?p.message:'正在读取…';draw(p);await load(p);draw(p)}
+  // 每次打开（含同一页面里关掉再开的暖重开）都只读、重新读取：上次读到的状态不先画也不沿用（读回前只显示“正在读取…”），不沿用显式继续/自动出题状态；
+  // 回执不明的请求仍在p.pending，可原样重试；没提交的原答草稿照旧保留。
+  p.live=null;p.autoShow=null;p.resume=false;p.state=null;p.view=null;p.rejected=false;p.message=p.pending?p.message:'正在读取…';draw(p);await load(p);draw(p)}
  async function apply(p,v){p.state=v;if(!v.graph){p.graph=null;p.raw=null;p.target='';return}if(p.target!==v.graph.target||!p.graph){p.E=await engine();p.raw=v.graph;p.graph=p.E.buildGraph(v.graph.topics,v.graph.dependencies,v.graph.questions);p.target=v.graph.target}}
- async function load(p){try{await apply(p,await post('/api/topic/state',{child_id:p.child_id,record_id:p.record_id}));if(p.message==='正在读取…')p.message=''}catch(e){p.message=e.message}}
+ // 服务端明确拒绝读取（待核含刚改过识别的、家长核定不算错、不属于这个孩子、读不到）以它为准：不再显示上次读到的知识点、作答、候选、操作或安排，
+ // 只写原因并说明本页原题要刷新；回执不明的提交和原答草稿不清掉。网络或服务暂不可用照旧只报错。
+ async function load(p){try{await apply(p,await post('/api/topic/state',{child_id:p.child_id,record_id:p.record_id}));p.rejected=false;if(p.message==='正在读取…')p.message=''}catch(e){if(e.status&&e.status<500){p.state=null;p.view=null;p.search=null;p.rejected=true}p.message=e.message}}
  // 每个写操作都回完整状态；万一缺字段就整体重读，不拿半截回执替换面板。失败或丢回执：保留同一请求体，
- // “重试保存”原样再发（服务端按编号与内容去重）；409冲突重读已保存内容，输入框里的原答保留。
+ // “重试保存”原样再发（服务端按编号与内容去重）；409冲突或不属于/读不到（403/404）时重读已保存内容（读取被拒就不再显示旧状态），输入框里的原答保留。
  async function send(p,path,body,done){if(p.busy)return;p.busy=true;p.pending={path,body,done};p.message='正在保存…';draw(p);
   try{const v=await post(path,body);p.pending=null;if(v&&v.pack&&Array.isArray(v.diagnoses)&&Array.isArray(v.links))await apply(p,v);else await load(p);p.message=done(v)||''}
-  catch(e){if(e.status&&e.status<500&&e.code!=='deeptutor_unavailable')p.pending=null;const msg=e.message+(p.pending?'。点“重试保存”会原样再发，不会重复保存':'');if(e.status===409)await load(p);p.message=msg}
+  catch(e){if(e.status&&e.status<500&&e.code!=='deeptutor_unavailable')p.pending=null;const msg=e.message+(p.pending?'。点“重试保存”会原样再发，不会重复保存':'');if([403,404,409].includes(e.status))await load(p);p.message=msg}
   p.busy=false;draw(p)}
  const field=(p,k,ph,max)=>`<input form="topic-diagnosis-none" data-topic-input="${esc(k)}" autocomplete="off"${max?` maxlength="${max}"`:''} placeholder="${esc(ph)}" value="${esc(p.draft[k]||'')}">`;
  // 年级只排序/筛选：孩子写明的年级排前，其他年级（可能是先修）照样能选；没填年级不按年龄推。
@@ -111,7 +114,7 @@ function restore(E,graph,diag){const run=held=>{const answers=diag.items.map(i=>
   else if(st){const current=st.links.filter(l=>l.basis==='current').at(-1),topic=current?.state==='confirmed'&&st.topics?.[current.topic_id];h+=staleHTML(st);
    if(topic)h+=`<p class="small" data-topic-linked data-topic-id="${esc(current.topic_id)}">知识点：<b>${esc(topic.name)}</b> <span class="muted">${esc(topic.chapter||'')}</span></p>`+diagHTML(p,st,current);else h+=linkHTML(p,st,current)}
   if(st?.record){const current=st.links.filter(l=>l.basis==='current').at(-1);h=(p.box.closest?.('dialog.record-topic')?'':`<p class="small" data-topic-record="${esc(st.record.id)}">原错题：${esc(st.record.day||'')} ${esc(st.record.title||'')}</p>`)+h+reviewHTML(p,st,current?.state==='confirmed'&&st.topics?.[current.topic_id]?current.topic_id:'')}
-  h+=`<p class="small" data-topic-status role="status">${esc(p.message)}</p>${p.pending&&!p.busy?'<button type="button" data-topic-resend>重试保存</button>':''}${st?.pack?.installed?'<p class="topic-source small muted" data-topic-source>知识点和练习题来自开源知识包 cn-math-taxonomy（CC BY-NC 4.0）· AI 初稿，未经教师审核 · 诊断只是线索，一次做对不等于掌握</p>':''}`;
+  h+=`<p class="small" data-topic-status role="status">${esc(p.message)}</p>${p.rejected?'<p class="small" data-topic-refresh>本页显示的原错题是之前读到的，可能已更改；请刷新页面后再核对。</p>':''}${p.pending&&!p.busy?'<button type="button" data-topic-resend>重试保存</button>':''}${st?.pack?.installed?'<p class="topic-source small muted" data-topic-source>知识点和练习题来自开源知识包 cn-math-taxonomy（CC BY-NC 4.0）· AI 初稿，未经教师审核 · 诊断只是线索，一次做对不等于掌握</p>':''}`;
   p.box.innerHTML=h;p.box.classList.toggle('is-busy',!!p.busy);bind(p);
   if(p.autoShow&&!p.busy&&!p.pending&&p.view?.mode==='answer'){const [did,qid]=[p.view.diag,p.view.qid];p.shownTried=p.autoShow;p.autoShow=null;send(p,'/api/topic/diagnosis/mark',{child_id:p.child_id,record_id:p.record_id,diagnosis_id:did,action:'shown',mode:'diagnosis',qid},()=>'')}}
  function bind(p){const b=p.box,base={child_id:p.child_id,record_id:p.record_id},v=p.view;
