@@ -10638,7 +10638,7 @@ def _accept_school_reading(app,store,row,evidence,now,*,original=False):
             plan['school_document_gap']=dict(refs=[q['ref'] for q in json.loads(row['evidence'] or '[]') if str(q.get('ref') or '').startswith('message:')],
                                               names=names,at=now.isoformat(),
                                               uploads=[value['upload_id'] for value in (waiting or []) if value.get('upload_id')],
-                                              generated=generated)
+                                              generated=generated,title=str(brief.get('title') or row['title'] or ''))
             with store._db() as c:
                 c.execute("UPDATE agent_items SET body=?,plan=? WHERE id=? AND state='pending' AND updated=?",(_school_folded_body(plan,goal),_json(plan),row['id'],row['updated']))
             row['body']=_school_folded_body(plan,goal);row['plan']=_json(plan)
@@ -10793,8 +10793,27 @@ def _fold_school_follows(app, store, now):
 
 
 _SCHOOL_DOCUMENT_LINE='内容待补：附件原件尚未读取'
-_SCHOOL_DOCUMENT_DEFERRAL=re.compile(r'按(?:照)?附件(?:《[^》]{1,80}》)?(?:中|里)?的?要求完成[^，,；;。！!？?\n]{1,30}。?')
-_SCHOOL_DOCUMENT_UNREAD_STATUS=re.compile(r'附件(?:《[^》]{1,80}》)?(?:的)?(?:内容|原件)?(?:尚未读取|未读取|未读)[，,][^。；;！!？?\n]{0,60}未知。?')
+_SCHOOL_DOCUMENT_DEFERRAL=re.compile(r'按(?:照)?附件(?:《(?P<name>[^》]{1,80})》)?(?:中|里)?的?要求完成(?P<object>[^，,；;。！!？?、\s]{1,30})。?')
+_SCHOOL_DOCUMENT_UNREAD_STATUS=re.compile(r'附件(?:《(?P<name>[^》]{1,80})》)?的?(?:内容|原件)?(?:尚未读取|未读取|未读)[，,]具体?(?P<scope>[一-鿿、]{1,40}?)(?:均|都)?未知。?')
+_SCHOOL_DOCUMENT_SCOPE=re.compile(r'[一-鿿]{0,4}?(?:项目|题目|范围|标准|要求|内容|数量|页码|题号|方式)')
+_SCHOOL_DOCUMENT_SPECIFIC=re.compile(r'[0-9０-９一二三四五六七八九十百]|今|明|昨|晚|周|星期|月|日|号|前|后|家长|老师|孩子|同学|签|交|带|上传|拍|打卡|如果|若|不|没|别|须|必')
+
+
+def _school_document_placeholder(line,names,titles):
+    """Whether a generated line only stood in for the unread attachment, so its complete reading supersedes it.
+
+    Exactly two generic shapes bound to this gap's provenance: a sole "do it per the attachment" deferral whose object
+    is already inside both the recorded and the saved task title (no added scope), or a one-sentence "attachment
+    unread, specific X/Y unknown" status that lists only generic scope nouns. A number, time, actor, recipient,
+    condition, negation or any other wording leaves the line indeterminate, and an indeterminate line is kept."""
+    known={str(n) for n in names}|{re.sub(r'\.[A-Za-z0-9]+$','',str(n)) for n in names}
+    match=_SCHOOL_DOCUMENT_DEFERRAL.fullmatch(line)
+    if match:
+        return (match['name'] is None or match['name'] in known) and all(t and match['object'] in t for t in titles)
+    match=_SCHOOL_DOCUMENT_UNREAD_STATUS.fullmatch(line)
+    if not match or (match['name'] is not None and match['name'] not in known) or _SCHOOL_DOCUMENT_SPECIFIC.search(match['scope']):
+        return False
+    return all(_SCHOOL_DOCUMENT_SCOPE.fullmatch(part) for part in re.split(r'[、和与及]',match['scope']))
 
 
 def _school_document_late(store,now):
@@ -10830,20 +10849,17 @@ def _school_document_late(store,now):
         resolved={value.get('upload_id') for value in material if value.get('upload_id')}
         if uploads and not set(uploads)<=resolved: continue  # not the released document yet: no write, gap kept
         teacher=[str(e.get('text') or '') for e in json.loads(row['evidence'] or '[]')]
-        stale=set()
-        if uploads:
-            # Only verbatim generated placeholders with no distinct action of their own: a sole "do it per the
-            # attachment" deferral or a one-sentence "attachment unread ... unknown" status. Literal teacher lines,
-            # mixed instructions, dates, actors, negations and parent edits never match and are kept.
-            stale={line for line in (gap.get('generated') or [])
-                   if not any(line in text for text in teacher)
-                   and (_SCHOOL_DOCUMENT_DEFERRAL.fullmatch(line) or _SCHOOL_DOCUMENT_UNREAD_STATUS.fullmatch(line))}
         with store._db() as c:
             c.execute('BEGIN IMMEDIATE')
             live=c.execute('SELECT * FROM agent_items WHERE id=?',(row['id'],)).fetchone()
             if live is None or dict(live)!=row: continue
             task=c.execute('SELECT * FROM manual_tasks WHERE id=?',(row['task_id'],)).fetchone()
             if task is None: continue
+            # Only verbatim generated placeholders with no distinct content of their own (see the helper). Literal
+            # teacher lines, mixed instructions, parent edits and gaps without provenance keep every line.
+            titles=[str(gap.get('title') or ''),str(task['title'] or '')]
+            stale={line for line in (gap.get('generated') or []) if uploads and not any(line in text for text in teacher)
+                   and _school_document_placeholder(line,gap.get('names') or [],titles)}
             action=str(task['action'] or '');body=str(row['body'] or '')
             missing=[text for text in lines if text not in action]
             has_gap=any(line.startswith(_SCHOOL_DOCUMENT_LINE) for line in action.splitlines())

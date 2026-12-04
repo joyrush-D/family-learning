@@ -448,7 +448,9 @@ class DocumentOriginalWaitTest(unittest.TestCase):
         """Negative controls: an edited line and a distinct actionable line stay; an unresolved upload keeps all."""
         cite, unknown = '按附件《英语每日练习》中的要求完成练习。', '附件内容尚未读取，具体题目未知。'
         keep = ('把第5题写在附件最后一页空白处，明天交回，请家长签字。\n'  # an explicit action naming the attachment stays
-                '英语《每日练习》见今天这份附件，今晚完成，做完放进英语夹里，明天带来。')  # the literal teacher sentence stays
+                '英语《每日练习》见今天这份附件，今晚完成，做完放进英语夹里，明天带来。\n'  # the literal teacher sentence stays
+                '按附件《英语每日练习》中的要求完成练习后放进英语夹明天带来。\n'  # a deferral carrying a known action stays
+                '附件内容尚未读取，明天交给老师的签字要求未知。')  # an unread status naming an actor/time/action stays
         edited = '附件已打印，孩子先做第1题。'  # the parent's own saved wording replaces the generated unknown line
         requirement_lines = ['一、看图选词第1—3题。']
 
