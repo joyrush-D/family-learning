@@ -446,7 +446,8 @@ class DocumentOriginalWaitTest(unittest.TestCase):
 
     def test_a_late_fold_supersedes_only_untouched_unread_era_lines_of_the_resolved_attachment(self):
         """Negative controls: an edited line and a distinct actionable line stay; an unresolved upload keeps all."""
-        cite, unknown, keep = '按附件《英语每日练习》完成练习。', '附件内容尚未读取，具体题目未知。', '做完放进英语夹里，明天带来。'
+        cite, unknown = '按附件《英语每日练习》中的要求完成练习。', '附件内容尚未读取，具体题目未知。'
+        keep = '把第5题写在附件最后一页空白处，明天交回，请家长签字。'  # an explicit action naming the attachment stays
         edited = '附件已打印，孩子先做第1题。'  # the parent's own saved wording replaces the generated unknown line
         requirement_lines = ['一、看图选词第1—3题。']
 
@@ -485,12 +486,17 @@ class DocumentOriginalWaitTest(unittest.TestCase):
         with self.store._db() as c:
             c.execute('DELETE FROM manual_tasks')
         released()
+        before = (self.tasks(), self.load())
         with mock.patch.object(agent, '_school_pdf', return_value=material('upload-of-another-file')):
-            agent._school_document_late(self.store, NOW)
+            self.assertEqual(agent._school_document_late(self.store, NOW), 0)  # named-upload mismatch: no write
+        self.assertEqual((self.tasks(), self.load()), before)
+        plan = json.loads(self.load()['plan'])
+        self.assertIn('school_document_gap', plan); self.assertTrue(plan['school_task']['material_gap']['unread'])
+        with mock.patch.object(agent, '_school_pdf', return_value=material(self.upload_id)):
+            self.assertEqual(agent._school_document_late(self.store, NOW), 1)  # the same upload still recovers later
         action, plan = self.tasks()[0]['action'], json.loads(self.load()['plan'])
-        for line in (cite, unknown, keep):
-            self.assertIn(line, action); self.assertIn(line, plan['school_task']['goal'])
-        self.assertTrue(plan['school_task']['material_gap']['unread'])
+        self.assertEqual(action.splitlines(), [keep, '附件要求：' + requirement_lines[0]])
+        self.assertEqual(plan['school_task']['goal'].splitlines(), [keep, '附件要求：' + requirement_lines[0]])
 
     def test_an_image_attachment_is_not_a_document_wait(self):
         import io
