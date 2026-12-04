@@ -86,6 +86,7 @@
 !/test_native_photo_receipt_owner.py
 !/test_calendar_ui.js
 !/test_calendar_learning_ui.cjs
+!/test_learning_filter_ui.cjs
 
 !/startup.js
 !/test_startup_ui.cjs
