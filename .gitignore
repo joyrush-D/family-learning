@@ -261,6 +261,7 @@
 !/test_manual_region_read_ui.cjs
 !/test_native_region_read.py
 !/test_native_region_reader.py
+!/test_native_voice_owner.py
 !/wrong-review.js
 !/wrong-review.css
 !/test_wrong_review_ui.cjs
