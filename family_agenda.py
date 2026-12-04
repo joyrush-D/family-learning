@@ -2919,6 +2919,8 @@ def _day_rank(item, day):
     due, planned, published = exact_day(a.get('due_on')), exact_day(a.get('scheduled_on')), exact_day(a.get('published_on'))
     if day in (due, planned) or day in (exact_day(a.get('complete_on')), exact_day(a.get('submit_on'))): return 0, day
     if due and due < day: return (6, due) if _passed(a, day) else (1, due)
+    # Its own completion day over while its handback is still ahead (day_role 'overdue') is past due by that completion day.
+    if due and day_role(a, day) == 'overdue': return 1, exact_day(a.get('complete_on'))
     if due: return 2, due
     if planned and planned < day: return 3, planned
     return (4, a.get('published_at') or published) if published else (5, '')
