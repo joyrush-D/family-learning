@@ -2917,10 +2917,12 @@ def subject_filed(rows, key_of):
 def _day_rank(item, day):
     a = item.get('agenda') or {}
     due, planned, published = exact_day(a.get('due_on')), exact_day(a.get('scheduled_on')), exact_day(a.get('published_on'))
-    if day in (due, planned) or day in (exact_day(a.get('complete_on')), exact_day(a.get('submit_on'))): return 0, day
+    complete = exact_day(a.get('complete_on'))
+    if day in (due, planned) or day in (complete, exact_day(a.get('submit_on'))): return 0, day
     if due and due < day: return (6, due) if _passed(a, day) else (1, due)
-    # Its own completion day over while its handback is still ahead (day_role 'overdue') is past due by that completion day.
-    if due and day_role(a, day) == 'overdue': return 1, exact_day(a.get('complete_on'))
+    # Its own completion day over while its handback is still ahead or unwritten (day_role 'overdue') is past due by that
+    # completion day, ahead of work merely due later.
+    if complete and day_role(a, day, bool(item.get('closed'))) == 'overdue': return 1, complete
     if due: return 2, due
     if planned and planned < day: return 3, planned
     return (4, a.get('published_at') or published) if published else (5, '')
@@ -2958,7 +2960,7 @@ def day_facts(agenda, day, today, school):
     return facts
 
 
-def day_role(agenda, day):
+def day_role(agenda, day, closed=False):
     a = agenda or {}
     dates = [exact_day(a.get(k)) for k in ('due_on', 'scheduled_on', 'complete_on', 'submit_on')]
     if day in dates: return 'today'
@@ -2969,6 +2971,10 @@ def day_role(agenda, day):
     # completion day never makes it early overdue; a closed row stays in its own list; the family's own plan is no school day.
     complete = exact_day(a.get('complete_on'))
     if complete and complete < day and due and due > day: return 'overdue'
+    # Open work past that same explicit completion day with no handback day written (11月4日完成，交回未说) is overdue by it
+    # too, never merely 之前安排 or, under a later family plan (改到11月7日), 以后: no handback is read from it. A closed row
+    # keeps the role it had.
+    if complete and complete < day and not due and not closed: return 'overdue'
     if any(d and d > day for d in dates): return 'later'
     # The parent's own earlier plan of a past lesson or arranged day, still open, is 之前安排, never history.
     if _passed(a, day) and not exact_day(a.get('scheduled_on')): return 'passed'
@@ -3055,7 +3061,11 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
         a = x.get('agenda') or {}
         if x.get('closed') or x.get('kind') == 'event' or a.get('box') == 'wish': return False
         if a.get('published_on') and a['published_on'] > day: return False
-        return not a.get('scheduled_on') or a['scheduled_on'] <= day or bool(a.get('due_on')) or review_due(x)
+        # The teacher's own explicit completion day once it has come (that day, or over and still open) keeps the row listed
+        # whatever later day the family planned, as the shared calendar keeps it; a pure family plan still waits for its day.
+        complete = exact_day(a.get('complete_on'))
+        return (not a.get('scheduled_on') or a['scheduled_on'] <= day or bool(a.get('due_on')) or bool(complete and complete <= day)
+                or review_due(x))
 
     open_rows = sorted([x for x in mine if shown(x)], key=functools.cmp_to_key(lambda a, b: _day_order(a, b, day)))
     closed_rows = [x for x in mine if x.get('closed') and x.get('kind') in ('task', 'study') and (x.get('agenda') or {}).get('box') != 'wish' and visible_on(x, day)]
@@ -3138,7 +3148,7 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
         follow_ups.sort(key=lambda f: (not f['time'], f['time']))
         # A past lesson or arranged day the parent keeps open with its own review due now (等学校回复, review_on) is an earlier
         # arrangement still open (之前安排), listed with its original facts; the review day is never a school date.
-        when = day_role(a, day)
+        when = day_role(a, day, bool(x.get('closed')))
         if when == 'passed' and review_due(x): when = 'earlier'
         title = version['title'] if version and version['state'] == 'latest' else x.get('title', '')
         subject = subject_key(a)
