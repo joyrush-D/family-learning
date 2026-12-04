@@ -1285,6 +1285,32 @@ def _clause_parts(line):
     return [part for part in _sentences(line,_CLAUSE_MARKS) if _plain(part)]
 
 
+# One clause that is only an explicit exemption (不用抄题) or a direct writing/answer action (直接写得数, group 1): its
+# opening word, one verb and 1-4 characters of its own object. An object character that counts or narrows a range (第3题,
+# 三遍, 前面), leans on the other clause (其余题, 剩下, 同上), links, restricts or conditions (也, 只, 除非, 如果), negates,
+# makes a place or a complement (写在书上, 做完, 背熟), a time, or is the second half of a verb (抄写, 背诵) never matches.
+_OWN_CLAUSE=re.compile(r'(?:(?:不用|不需要|无需|无须|不必)[抄写列算填做答画读背]|(直接)[写填答算列])'
+                       r'(?:(?![第一二三四五六七八九十百千两几半前后其余剩另他它这那此该某各每全别同也都还再又就才只仅即并和或及与而但如若除则便'
+                       r'不没无非未勿免禁在到给进入于向往完好成出起来去回上下了着熟对错会清满齐今明昨早晚写诵])[一-鿿]){1,4}')
+
+
+def _exemption_action_lines(line):
+    """Display only (the day view's school rows): a saved line that is exactly an explicit exemption and a direct writing/
+    answer action, each with its own object, joined by one top-level comma in either order (不用抄题，直接写得数。 /
+    直接写得数，不用抄题。),
+    reads as those two lines, so a view that files a line by its opening negation keeps both roles. Only the separating
+    comma becomes 。; no word changes. Anything else stays one line: words inside 《》, quotes or brackets or an unbalanced
+    line (_clause_parts), a third clause, two clauses of one role (不用录音，也不用上传), a condition or exception (如果…就…,
+    除非), a shared range or scope (不用抄第3题，直接写其余题; a label or topic before 不用), or a question."""
+    text=str(line or '');parts=_clause_parts(text)
+    if len(parts)!=2 or ''.join(parts)!=re.sub(r'\s+','',text):return [line]
+    clauses=[part.rstrip(_CLAUSE_MARKS) for part in parts]
+    if parts[0][len(clauses[0]):] not in ('，',',') or parts[1][len(clauses[1]):] not in ('','。','！','!','；',';'):return [line]
+    own=[_OWN_CLAUSE.fullmatch(clause) for clause in clauses]
+    if not all(own) or bool(own[0][1])==bool(own[1][1]):return [line]
+    return [clauses[0]+'。',parts[1]]
+
+
 def _clause_covered(part,shown_clauses):
     """C2: this clause adds nothing over one already shown."""
     return any(_covered_by(whole,part) for whole in shown_clauses)
@@ -3102,6 +3128,10 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
             if later: follow_ups.append(later)
             else: kept.append(line)
         lines = kept
+        # Display only, school rows: a saved line that is just an exemption and a direct action, each with its own object
+        # (不用抄题，直接写得数。), reads as its two clauses so a view filing a line by its opening negation keeps both roles
+        # (_exemption_action_lines). work_kind reads the saved lines; the saved words and every other fact stay as saved.
+        display_lines = [part for line in lines for part in _exemption_action_lines(line)] if school else lines
         # The later notices read in the order they arrived; an unknown time comes last rather than pretending to be first.
         follow_ups.sort(key=lambda f: (not f['time'], f['time']))
         # A past lesson or arranged day the parent keeps open with its own review due now (等学校回复, review_on) is an earlier
@@ -3117,7 +3147,7 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
                     **({'material': True} if x.get('school_material') else {}),
                     origin='school' if school else 'oral' if oral else 'family',
                     origin_label='学校消息' if school else '孩子口头转述' if oral else '家长录入',
-                    lines=lines, plan_lines=plan_lines, follow_ups=follow_ups, work=work_kind(title, lines, subject, a.get('category') == 'homework' or x.get('kind') == 'study'), complete_words=a.get('complete_words') or '', facts=day_facts(a, day, today, school),
+                    lines=display_lines, plan_lines=plan_lines, follow_ups=follow_ups, work=work_kind(title, lines, subject, a.get('category') == 'homework' or x.get('kind') == 'study'), complete_words=a.get('complete_words') or '', facts=day_facts(a, day, today, school),
                     today=any(exact_day(a.get(k)) == day for k in ('due_on', 'scheduled_on', 'complete_on', 'submit_on')),
                     when=when, publications=pubs, published_at=str(a.get('published_at') or ''),
                     publisher=next((p['sender'] or p['source_name'] for p in pubs if not p.get('pending') and (p['sender'] or p['source_name'])), ''),
