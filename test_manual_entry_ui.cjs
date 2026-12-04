@@ -305,6 +305,150 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         assert.equal(sha(await (await p.request.get(new URL(raceSrc, host.url).href)).body()), sha(racePhoto), 'the original photo bytes are kept');
         await raceCard.locator('[data-manual-fix-cancel]').click();
         await proof(p, `manual-${width}-list`);
+        // AC13 改识别错处·拆不开时亲手合并（同一原记录）：题面后紧跟家长原样记下的未标注原话（合法的两行原题），孩子原答“3”，写了待核原因。
+        // 主卡就地只改题面为“5－2” → 服务端 409 whole_note_required 零写：草稿“5－2”仍在表上、原正文原样给出、整段从原文起；
+        // 整段没改再点保存不发、不当成功；有未保存的更正时核定不可用；取消先确认、默认留下；主页重绘后同一条重开读回同一份草稿；
+        // 家长把草稿亲手改进整段后保存 → 同一记录编号，原答“3”与未标注原话不变；刷新重开没有残留草稿，干净时核定照常明确可用。
+        const readRecord = async id => (await (await fetch(host.url + 'api/state')).json()).records.find(r => r.id === id);
+        await panel.locator('[data-manual-field="text"]').fill('5＋2\n老师写的未标记原话');
+        await panel.locator('[data-manual-field="answer"]').fill('3');
+        if (await panel.locator('[data-manual-more]').count()) await panel.locator('[data-manual-more]').click();
+        await panel.locator('[data-manual-field="unknown"]').fill('减号像加号，待核');
+        await panel.locator('[data-manual-save]').click();
+        const legacy = p.locator('[data-wrong-record][data-wrong-state="待核"]', {hasText: '老师写的未标记原话'});
+        await legacy.waitFor();
+        const legacyID = Number(await legacy.getAttribute('data-wrong-record'));
+        const legacyCard = p.locator(`[data-wrong-record="${legacyID}"]`), fix = legacyCard.locator('[data-inline-fix]');
+        const original = await readRecord(legacyID);
+        assert.match(original.note, /^题面：5＋2\n老师写的未标记原话\n学生原答：3\n/);
+        let corrects = 0;
+        await p.route('**/api/wrong/correct', route => { corrects++; return route.continue(); });
+        await legacyCard.locator('[data-grove-recognize]').click();
+        assert.equal(await fix.locator('[data-manual-fixfield="question"]').inputValue(), '5＋2');
+        await fix.locator('[data-manual-fixfield="question"]').fill('5－2');
+        await fix.locator('[data-manual-fix-save]').click();
+        await fix.locator('[data-fix-draft-field="question"]', {hasText: '5－2'}).waitFor();
+        assert.equal(corrects, 1);
+        assert.match(await fix.locator('[role="alert"]').innerText(), /未标注的原话[\s\S]*草稿还在/);
+        assert.equal(await fix.locator('[data-fix-draft-field="answer"]').count(), 0, 'the unchanged answer is not a draft');
+        assert.equal(await fix.locator('[data-fix-original] pre').textContent(), original.note, 'the original body is shown unaltered');
+        assert.equal(await fix.locator('[data-manual-fixfield="whole"]').inputValue(), original.note, 'whole editing starts from the original');
+        assert.ok(await fix.locator('[data-inline-verdict="wrong"]').isDisabled() && await fix.locator('[data-inline-verdict="not_wrong"]').isDisabled());
+        assert.ok(await fix.locator('[data-inline-verdict-held]').isVisible());
+        assert.equal((await readRecord(legacyID)).created, original.created, 'the refused field edit wrote nothing');
+        await fit(p);
+        await proof(p, `manual-${width}-recognize-merge`);
+        await fix.locator('[data-manual-fix-save]').click();  // 整段还是原文：不发、不当成功，表不关
+        await fix.locator('[role="alert"]', {hasText: '整段正文还和原文一样'}).waitFor();
+        assert.equal(corrects, 1);
+        const asked = [];
+        p.once('dialog', d => { asked.push(d.message()); d.dismiss(); });
+        await fix.locator('[data-manual-fix-cancel]').click();
+        await eventually(async () => asked.length === 1, 'cancel asks before dropping the draft');
+        assert.match(asked[0], /还没保存/);
+        assert.equal(await fix.locator('[data-fix-draft-field="question"]').count(), 1, 'kept on cancel by default');
+        await p.locator('[data-grove-wrong-filter="state"]').selectOption('待核');
+        await eventually(async () => await fix.count() === 0, 'the home repaint dropped the inline form');
+        await p.locator('[data-grove-wrong-filter="state"]').selectOption('');
+        await legacyCard.locator('[data-grove-recognize]').click();
+        await fix.locator('[data-fix-draft-field="question"]', {hasText: '5－2'}).waitFor();
+        assert.equal(await fix.locator('[data-manual-fixfield="whole"]').inputValue(), original.note);
+        assert.ok(await fix.locator('[data-inline-verdict="wrong"]').isDisabled());
+        const merged = original.note.replace('题面：5＋2', '题面：5－2');
+        await fix.locator('[data-manual-fixfield="whole"]').fill(merged);
+        await fix.locator('[data-manual-fix-save]').click();
+        await eventually(async () => (await readRecord(legacyID)).created !== original.created, 'the hand-merged correction is saved');
+        assert.equal(corrects, 2);
+        const fixed = await readRecord(legacyID);
+        assert.ok(fixed.note.startsWith(merged + '\n识别已更正（家长）：'), fixed.note);
+        assert.deepEqual(fixed.attachments, original.attachments);
+        await legacyCard.filter({hasText: '题面：5－2'}).waitFor();
+        await p.reload();
+        await p.locator('[data-grove-tab="wrong"]').first().click();
+        await legacyCard.locator('[data-grove-recognize]').click();
+        assert.equal(await fix.locator('[data-manual-fixfield="question"]').inputValue(), '5－2', 'reopens the saved record without an old draft');
+        assert.equal(await fix.locator('[data-manual-fixfield="answer"]').inputValue(), '3');
+        assert.equal(await fix.locator('[data-fix-draft]').count(), 0);
+        await fix.locator('[data-inline-verdict="wrong"]:not([disabled])').click();
+        await p.locator(`[data-wrong-record="${legacyID}"][data-wrong-state="待订正"]`).waitFor();
+        assert.equal(corrects, 3);
+        await p.unroute('**/api/wrong/correct');
+        // 同一规则在“更多→试卷错题集”的错题列表更正表：只改孩子原答被服务端以 400 whole_note_required 拒绝（新值多行的同一零写守卫；
+        // 网页单行栏打不出多行，这一次回执由测试接管），原答草稿仍在、原正文原样、整段不改不发；换开另一条和取消都先确认、默认留下；
+        // 亲手合并后真实保存同一记录。列表随后重读也仍按打开时的版本核对：另一会话已改过就 409 零写、不覆盖，草稿留着。
+        await p.locator('nav [data-page="more"]').click();
+        await p.locator('.more-links [data-page="wrong"]').click();
+        const listPanel = p.locator('#wrongRoot [data-manual]'), list = p.locator('#wrongRoot [data-manual-list]');
+        await listPanel.locator('[data-manual-save]').waitFor();
+        await p.waitForLoadState('networkidle');
+        await listPanel.locator('[data-manual-kind="wrong"]').click();
+        await listPanel.locator('[data-manual-field="text"]').fill('8－3\n老师圈出的未标注原话');
+        await listPanel.locator('[data-manual-field="answer"]').fill('5');
+        await listPanel.locator('[data-manual-save]').click();
+        const listed = list.locator('[data-manual-entry]', {hasText: '老师圈出的未标注原话'});
+        await listed.waitFor();
+        const listID = Number(await listed.getAttribute('data-manual-entry'));
+        const entry = list.locator(`[data-manual-entry="${listID}"]`), form = entry.locator('[data-manual-fix-form]');
+        const listOriginal = await readRecord(listID);
+        let listCalls = 0, refuseNext = true;
+        await p.route('**/api/wrong/correct', route => {
+          listCalls++;
+          if (!refuseNext) return route.continue();
+          refuseNext = false;
+          return route.fulfill({status: 400, json: {error: '孩子原答请写成一行；多行内容请用整段编辑', code: 'whole_note_required'}});
+        });
+        await entry.locator(`[data-manual-fix="${listID}"]`).click();
+        assert.equal(await form.locator('[data-manual-fixfield="answer"]').inputValue(), '5');
+        await form.locator('[data-manual-fixfield="answer"]').fill('6');
+        await form.locator('[data-manual-fix-save]').click();
+        await form.locator('[data-fix-draft-field="answer"]', {hasText: '6'}).waitFor();
+        assert.equal(listCalls, 1);
+        assert.match(await form.locator('[role="alert"]').innerText(), /写成一行[\s\S]*草稿还在/);
+        assert.equal(await form.locator('[data-fix-draft-field="question"]').count(), 0);
+        assert.equal(await form.locator('[data-fix-original] pre').textContent(), listOriginal.note);
+        assert.equal(await form.locator('[data-manual-fixfield="whole"]').inputValue(), listOriginal.note);
+        assert.equal((await readRecord(listID)).created, listOriginal.created);
+        await form.locator('[data-manual-fix-save]').click();
+        await form.locator('[role="alert"]', {hasText: '整段正文还和原文一样'}).waitFor();
+        assert.equal(listCalls, 1);
+        const asked2 = [];
+        p.once('dialog', d => { asked2.push(d.message()); d.dismiss(); });
+        await list.locator('[data-manual-fix]').first().click();  // 另一条的“改识别”（开着的这条没有这个按钮）
+        await eventually(async () => asked2.length === 1, 'switching to another record asks first');
+        assert.match(asked2[0], /另一条识别更正还没保存/);
+        p.once('dialog', d => { asked2.push(d.message()); d.dismiss(); });
+        await form.locator('[data-manual-fix-cancel]').click();
+        await eventually(async () => asked2.length === 2, 'cancel asks first');
+        assert.equal(await form.locator('[data-fix-draft-field="answer"]').count(), 1, 'the draft stays on both');
+        await fit(p);
+        await proof(p, `manual-${width}-list-merge`);
+        const listMerged = listOriginal.note.replace('学生原答：5', '学生原答：6');
+        await form.locator('[data-manual-fixfield="whole"]').fill(listMerged);
+        await form.locator('[data-manual-fix-save]').click();
+        await eventually(async () => (await readRecord(listID)).created !== listOriginal.created, 'the list merge is saved');
+        assert.equal(listCalls, 2);
+        const listFixed = await readRecord(listID);
+        assert.ok(listFixed.note.startsWith(listMerged + '\n'), listFixed.note);
+        await entry.filter({hasText: '学生原答：6'}).waitFor();
+        await entry.locator(`[data-manual-fix="${listID}"]`).click();
+        await form.locator('[data-manual-fixfield="answer"]').fill('7');
+        const token = (await (await fetch(host.url + 'api/state')).json()).token;
+        const elsewhere = await fetch(host.url + 'api/wrong/correct', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Family-Token': token},
+          body: JSON.stringify({record_id: listID, child: listFixed.child, expected_created: listFixed.created, answer: '9'})});
+        assert.equal(elsewhere.status, 200, await elsewhere.text());
+        await p.locator('nav [data-page="more"]').click();  // 重进本页：列表重读到另一会话的新版本，开着的更正表与草稿留着
+        await p.locator('.more-links [data-page="wrong"]').click();
+        await entry.filter({hasText: '学生原答：9'}).waitFor();
+        assert.equal(await form.locator('[data-manual-fixfield="answer"]').inputValue(), '7');
+        await form.locator('[data-manual-fix-save]').click();
+        await form.locator('[role="alert"]', {hasText: '已被改过'}).waitFor();
+        assert.match((await readRecord(listID)).note, /学生原答：9\n/, 'the newer version elsewhere is not overwritten');
+        assert.equal(await form.locator('[data-manual-fixfield="answer"]').inputValue(), '7', 'the draft is kept after the conflict');
+        p.once('dialog', d => d.accept());
+        await form.locator('[data-manual-fix-cancel]').click();
+        await eventually(async () => await form.count() === 0, 'dropped only after confirming');
+        assert.equal(listCalls, 3);
+        await p.unroute('**/api/wrong/correct');
         // 面板级重绘反例（旧代码会吞文件）：在“更多→试卷错题集”的同一短录入里，挡住挂载后的读回 /api/day；
         // 家长打开照片选择框后放行，读回只重绘录入面板、把选择框持有的输入从面板上拆下；之后选定照片仍进入同一草稿。
         let releaseDay, dayHeld = false;

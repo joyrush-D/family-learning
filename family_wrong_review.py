@@ -695,6 +695,10 @@ class Store:
                         return dict(ok=True, record_id=ident, created=row['created'], note=row['note'], replayed=True)
                 raise WrongReviewError('这条记录已被改过，本次未保存；草稿仍保留，请重开核对后再改', 409, 'record_changed')
             note = apply_edits(row['note'] or '', **edits)
+            # 识别更正须真的改了文字：与原正文相同的题面/原答/整段不写修订、不补“识别已更正/待核”、不清家长核定，
+            # 也不回成功（原样再发曾被当成重放，表单随即静默关闭、草稿丢失）。零写，草稿由客户端保留。
+            if 'verdict' not in edits and (note == row['note'] or merge_note(row['note'] or '', **edits) == (row['note'] or '')):
+                raise WrongReviewError('题面、孩子原答和整段正文都与原记录相同，没有要保存的更正；原记录未改动', 400, 'nothing_changed')
             if len(note) > 4000:
                 raise WrongReviewError('更正后正文超过4000字，未保存')
             if note == row['note']:

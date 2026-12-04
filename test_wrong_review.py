@@ -5,6 +5,9 @@ Mocks the vision model; no real family data, uploads or external calls.
 from http.client import HTTPConnection
 import json
 import pathlib
+import platform
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -35,6 +38,60 @@ def draft(images, subject_hint='', timeout=90, *, data_path=None, evidence=False
              'label': '第3题', 'text': 'chuāng wài', 'answer': '窗处', 'correction': '窗外', 'uncertain': True},
         ]},
     ], 'uncertainties': ['第2页光线偏暗，题面转写请对照原图']}
+
+
+# Mac 改识别错处的无界面检查入口（只写进测试临时目录，不进公开树）：与真实 Workspace/WorkspaceAPI 源码一起编译，
+# 按家长操作顺序驱动 RecognitionDraft，经 WorkspaceClient 发到同一虚构后台，输出 JSON 回执。不含 main.swift、不建窗口。
+NATIVE_RECOGNITION_DRAFT_CHECK = r'''
+import Foundation
+
+@main struct RecognitionDraftCheck {
+    static func main() async {
+        let args = CommandLine.arguments
+        let client = WorkspaceClient(origin: ServiceOrigin.parse(args[1])!, ephemeral: true)
+        client.token = args[2]
+        let cases = (try? JSONSerialization.jsonObject(with: Data(args[3].utf8))) as? [[String: Any]] ?? []
+        var failures: [String] = []
+        var report: [String: Any] = [:]
+        func expect(_ ok: Bool, _ what: String) { if !ok { failures.append(what) } }
+        for c in cases {
+            let name = c["name"] as? String ?? "", note = c["note"] as? String ?? ""
+            let typed = (c["question"] as? String) ?? (c["answer"] as? String) ?? ""
+            let base: [String: Any] = ["record_id": c["id"] as? Int ?? 0, "child": c["child"] as? String ?? "", "expected_created": c["created"] as? String ?? ""]
+            var d = RecognitionDraft(note: note)
+            expect(!d.wholeMode && !d.changed && d.edits == nil, name + ": opens as two clean fields with nothing to send")
+            if let q = c["question"] as? String { d.question = q }
+            if let a = c["answer"] as? String { d.answer = a }
+            guard let first = d.edits else { failures.append(name + ": the field edit is not sent"); continue }
+            expect(first.count == 1 && first["whole_note"] == nil, name + ": only the edited field is sent")
+            let refused = await client.post("/api/wrong/correct", base.merging(first) { $1 })
+            guard case .refused(let status, let message, let code) = refused, code == "whole_note_required" else {
+                failures.append(name + ": expected whole_note_required, got \(refused)"); continue
+            }
+            d.refused(message)
+            expect(d.wholeMode && d.whole == note && d.refusal == message, name + ": whole editing starts from the unaltered original")
+            expect(d.fieldDrafts.map(\.value) == [typed], name + ": the typed field draft stays readable")
+            expect(d.changed && d.edits == nil, name + ": still unsaved (closing asks, no verdict) and an unchanged whole is never sent")
+            d.whole = "\n" + note + "\n"
+            expect(d.edits == nil, name + ": only blank lines around the original is no change")
+            d.whole = c["merged"] as? String ?? ""
+            guard let merged = d.edits, merged.count == 1, merged["whole_note"] as? String == d.whole else {
+                failures.append(name + ": the hand-merged whole text is not sent alone"); continue
+            }
+            let saved = await client.post("/api/wrong/correct", base.merging(merged) { $1 })
+            guard case .saved(let object) = saved else { failures.append(name + ": the merged correction is not saved: \(saved)"); continue }
+            let again = await client.post("/api/wrong/correct", base.merging(merged) { $1 })
+            guard case .saved(let replay) = again else { failures.append(name + ": the same request retry is not confirmed: \(again)"); continue }
+            report[name] = ["refused_status": status, "note": object["note"] as? String ?? "", "created": object["created"] as? String ?? "",
+                            "replayed": replay["replayed"] as? Bool ?? false, "replay_created": replay["created"] as? String ?? ""]
+        }
+        report["failures"] = failures
+        let data = (try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])) ?? Data()
+        print(String(decoding: data, as: UTF8.self))
+        exit(failures.isEmpty ? 0 : 1)
+    }
+}
+'''
 
 
 class WrongReviewHTTPTest(unittest.TestCase):
@@ -795,6 +852,89 @@ class ManualEntryTest(unittest.TestCase):
         # 整段编辑也是识别更正：原文一字不少地保留在前，只追加“识别已更正/待核”标注；随后的 409 不再改动。
         self.assertEqual(next(r for r in self.manual() if r['id'] == ident)['note'], done['note'])
         self.assertTrue(done['note'].startswith(whole + '\n识别已更正（家长）：'), done['note'])
+
+    def test_unsplittable_question_and_multiline_answer_refuse_with_zero_writes_and_no_op_whole_is_not_saved(self):
+        """AC13 改识别错处：合法正文里题面后紧跟家长原样记下的未标注原话（两行原题），孩子原答“3”。单改题面 409、
+        把原答改成多行 400（同一 whole_note_required 零写守卫，另一条独立记录）；与原文相同的整段/去空白后相同的原答
+        400 nothing_changed，零写、不补“识别已更正”、不清家长核定；家长亲手合并的整段才写同一记录，同一请求重放不重复写。"""
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '5＋2\n老师写的未标记原话', 'answer': '3'}]))
+        self.assertEqual(status, 200, out)
+        ident = out['saved'][0]['id']
+        rec = next(r for r in self.manual() if r['id'] == ident)
+        self.assertTrue(rec['note'].startswith('题面：5＋2\n老师写的未标记原话\n学生原答：3\n'), rec['note'])
+        status, judged = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲',
+                                      expected_created=rec['created'], verdict='wrong'))
+        self.assertEqual(status, 200, judged)
+        base = dict(record_id=ident, child='示例甲', expected_created=judged['created'])
+        before, revs = self.snapshot(), self.revisions(ident)
+        for edit, want in ((dict(question='5－2'), (409, 'whole_note_required')),
+                           (dict(whole_note=judged['note']), (400, 'nothing_changed')),
+                           (dict(whole_note='\n' + judged['note'] + '\n'), (400, 'nothing_changed')),
+                           (dict(answer=' 3 '), (400, 'nothing_changed'))):
+            status, err = self.request('/api/wrong/correct', dict(base, **edit))
+            self.assertEqual((status, err.get('code')), want, (edit, err))
+            self.assertEqual((self.snapshot(), self.revisions(ident)), (before, revs), edit)
+        self.assertIn('家长核定：', next(r for r in self.manual() if r['id'] == ident)['note'])
+        merged = judged['note'].replace('题面：5＋2', '题面：5－2')
+        status, done = self.request('/api/wrong/correct', dict(base, whole_note=merged))
+        self.assertEqual(status, 200, done)
+        now = next(r for r in self.manual() if r['id'] == ident)
+        self.assertEqual((now['id'], now['attachments'], self.revisions(ident)), (ident, rec['attachments'], revs + 1))
+        self.assertTrue(now['note'].startswith('题面：5－2\n老师写的未标记原话\n学生原答：3\n'), now['note'])
+        status, again = self.request('/api/wrong/correct', dict(base, whole_note=merged))
+        self.assertEqual((status, again.get('replayed'), again.get('created'), self.revisions(ident)),
+                         (200, True, done['created'], revs + 1), again)
+        # 400 的独立记录：标注可无损拆分，只是新原答是多行。
+        status, out = self.request('/api/wrong/save', dict(
+            child='示例甲', day='2026-12-01', subject='数学', request_key=uuid.uuid4().hex,
+            items=[{'text': '7−1', 'answer': '8'}]))
+        other = out['saved'][0]['id']
+        rec2 = next(r for r in self.manual() if r['id'] == other)
+        before = self.snapshot()
+        status, err = self.request('/api/wrong/correct', dict(record_id=other, child='示例甲',
+                                   expected_created=rec2['created'], answer='8\n另起一行'))
+        self.assertEqual((status, err.get('code')), (400, 'whole_note_required'), err)
+        self.assertEqual((self.snapshot(), self.revisions(other)), (before, 0))
+
+    @unittest.skipUnless(shutil.which('xcrun'), '需要 macOS 系统 swiftc')
+    def test_native_recognition_draft_keeps_refused_drafts_against_the_same_server(self):
+        """Mac 改识别错处：用系统 swiftc 编译真实的 RecognitionDraft（RecognitionSheet 同一份规则）与 WorkspaceClient，
+        不含 Sources/main.swift，不建 NSApplication、窗口或浏览器，只连本测试起的虚构后台。独立的 409（题面后有未标注原话）
+        与 400（多行原答）两条：拒绝后草稿只读留着、整段从原正文起、未改的整段与只差首尾空行的整段都不发；亲手合并的整段
+        才写同一记录，同一请求重试只确认、不重复写。不能代替可见原生点击验收。"""
+        cases = []
+        for name, text, answer, edit, old, new in (
+                ('unlabeled_question_tail_409', '5＋2\n老师写的未标记原话', '3', {'question': '5－2'}, '题面：5＋2', '题面：5－2'),
+                ('multiline_answer_400', '9−4', '6', {'answer': '6\n5'}, '学生原答：6', '学生原答：6\n5')):
+            status, out = self.request('/api/wrong/save', dict(
+                child='示例甲', day='2026-12-02', subject='数学', request_key=uuid.uuid4().hex,
+                items=[{'text': text, 'answer': answer}]))
+            self.assertEqual(status, 200, out)
+            rec = next(r for r in self.manual() if r['id'] == out['saved'][0]['id'])
+            cases.append(dict(edit, name=name, id=rec['id'], child='示例甲', created=rec['created'], note=rec['note'],
+                              merged=rec['note'].replace(old, new, 1)))
+        arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
+        sources = pathlib.Path(__file__).resolve().parent / 'packaging' / 'macos' / 'Sources'
+        with tempfile.TemporaryDirectory(prefix='synthetic-recognition-draft-') as tmp:
+            main, binary = pathlib.Path(tmp) / 'check.swift', pathlib.Path(tmp) / 'recognition-draft-check'
+            main.write_text(NATIVE_RECOGNITION_DRAFT_CHECK)
+            build = subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library', '-target', arch + '-apple-macos13.0',
+                                    *(str(sources / n) for n in ('DesktopPolicy.swift', 'WorkspaceAPI.swift', 'Workspace.swift')),
+                                    str(main), '-o', str(binary)], capture_output=True, text=True, timeout=900)
+            self.assertEqual(build.returncode, 0, build.stderr[-4000:])
+            run = subprocess.run([str(binary), 'http://127.0.0.1:%d' % self.server.server_port, app.TOKEN, json.dumps(cases, ensure_ascii=False)],
+                                 capture_output=True, text=True, timeout=120)
+        report = json.loads(run.stdout) if run.stdout.strip().startswith('{') else {}
+        self.assertEqual((report.get('failures'), run.returncode), ([], 0), run.stdout[-4000:] + run.stderr[-2000:])
+        for case in cases:
+            got, now = report[case['name']], next(r for r in self.manual() if r['id'] == case['id'])
+            self.assertEqual((got['replayed'], got['replay_created'], got['created']), (True, now['created'], now['created']), got)
+            self.assertEqual(self.revisions(case['id']), 1, case['name'])  # 只有亲手合并的那一次写入
+            self.assertTrue(now['note'].startswith(case['merged'] + '\n识别已更正（家长）：'), now['note'])
+        self.assertEqual(report['unlabeled_question_tail_409']['refused_status'], 409)
+        self.assertEqual(report['multiline_answer_400']['refused_status'], 400)
 
 
     def test_web_panel_reads_learning_without_a_day_parameter(self):

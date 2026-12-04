@@ -5306,58 +5306,127 @@ struct FeedbackSheet: View {
     }
 }
 
-/// 修正识别错处（不是孩子订正）：同一条原错题分别改题面或孩子原答，另一栏不动；原图、旧文字与修改历史保留，旧知识点判断变历史。
-/// 原文不能无损拆分时只给整段编辑；原文在这里被截断时不允许整段保存，避免丢字。
-struct RecognitionSheet: View {
-    @ObservedObject var store: WorkspaceStore
-    let record: SavedRecord
-    @StateObject var save = SaveState()
-    @State var question = ""
-    @State var answer = ""
-    @State var whole = ""
-    @State var wholeMode = false
-    @State var loaded = false
+/// 识别更正草稿（不是孩子订正），与网页 fixDraft 同一规则：服务端只换唯一的“题面：/学生原答：”标注行；拆不开（标注后紧跟
+/// 未标注的原话、重复标注）或新值多行时以 whole_note_required 零写。这时题面/原答草稿原样留着、只读可见，原正文一字不改给出对照，
+/// 整段编辑从原正文起由家长亲手把草稿改进去：不猜拆分、不改未标注的原话。与原文相同的整段/两栏不发（不当成功）；
+/// 有未保存的更正（含整段合并前留着的草稿）时不核定，关闭、Esc、换孩子/日期都先确认。纯值类型，无界面检查可直接用。
+struct RecognitionDraft {
+    struct Field: Hashable { let key: String; let label: String; let value: String }
+    let full: String
+    let origQ: String?
+    let origA: String?
+    /// 正文里完全没有题面/原答行（如零文字框题）：给两栏，保存时把填写的行放在完整原文前面整段提交；有重复等不可拆情况仍整段编辑。
+    let compose: Bool
+    var question: String
+    var answer: String
+    var whole: String
+    var wholeMode: Bool
+    /// 服务端不收单栏更正的原因（whole_note_required）；整段合并完成前一直显示。
+    var refusal = ""
+
+    init(note: String) {
+        full = note
+        origQ = Self.line(note, "题面："); origA = Self.line(note, "学生原答：")
+        compose = !note.components(separatedBy: "\n").contains { $0.hasPrefix("题面：") || $0.hasPrefix("学生原答：") }
+        question = origQ ?? ""; answer = origA ?? ""; whole = note
+        wholeMode = origQ == nil && origA == nil && !compose
+    }
 
     static func line(_ note: String, _ prefix: String) -> String? {
         let hits = note.components(separatedBy: "\n").filter { $0.hasPrefix(prefix) }
         return hits.count == 1 ? String(hits[0].dropFirst(prefix.count)) : nil
     }
+    static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// 与原文不同的栏（与服务端同样去首尾空白再比）；整段编辑时它们就是只读列出、尚未写入的草稿。
+    var fieldDrafts: [Field] {
+        [Field(key: "question", label: "题面", value: question), Field(key: "answer", label: "孩子原答", value: answer)]
+            .filter { Self.trimmed($0.value) != Self.trimmed(($0.key == "question" ? origQ : origA) ?? "") }
+    }
+    /// 整段与原文不同（按服务端整段保存同一规则去掉首尾空行再比）。
+    var wholeChanged: Bool { wholeMode && whole.trimmingCharacters(in: CharacterSet(charactersIn: "\n")) != full }
+    /// 有未保存的更正：关闭前确认，核定不可用。
+    var changed: Bool { !fieldDrafts.isEmpty || wholeChanged }
+
+    /// 这次真正要发的更正；与原文相同时为 nil（不发、不当成功）。整段编辑时只发整段，两栏草稿不再单独发。
+    var edits: [String: Any]? {
+        if wholeMode { return wholeChanged ? ["whole_note": whole] : nil }
+        let drafts = fieldDrafts
+        if drafts.isEmpty { return nil }
+        if compose {
+            let lines = drafts.map { ($0.key == "question" ? "题面：" : "学生原答：") + Self.trimmed($0.value) }
+            return ["whole_note": (lines + [full]).joined(separator: "\n")]
+        }
+        var body: [String: Any] = [:]
+        for d in drafts { body[d.key] = d.value }
+        return body
+    }
+
+    /// whole_note_required（409 拆不开 / 400 新值多行）：零写。两栏草稿不动，整段编辑从原正文起；已在整段编辑时保留家长写好的整段。
+    mutating func refused(_ message: String) {
+        if !wholeMode { wholeMode = true; whole = full }
+        refusal = message
+    }
+}
+
+/// 修正识别错处（不是孩子订正）：同一条原错题分别改题面或孩子原答，另一栏不动；原图、旧文字与修改历史保留，旧知识点判断变历史。
+/// 原文不能无损拆分时只给整段编辑（草稿只读留着、原正文对照）；原文在这里被截断时不允许整段保存，避免丢字。
+struct RecognitionSheet: View {
+    @ObservedObject var store: WorkspaceStore
+    let record: SavedRecord
+    @StateObject var save = SaveState()
+    @State var draft = RecognitionDraft(note: "")
+    @State var loaded = false
     @State var image: NSImage?
     var fullNote: String { (record.full_note?.isEmpty == false ? record.full_note : nil) ?? record.note }
     var cut: Bool { record.note_truncated && (record.full_note ?? "").isEmpty }
-    var origQ: String? { Self.line(fullNote, "题面：") }
-    var origA: String? { Self.line(fullNote, "学生原答：") }
-    /// 正文里完全没有题面/原答行（如零文字框题）：给两栏，保存时把家长填写的行放在完整原文前面整段提交；有重复等不可拆情况仍整段编辑。
-    var compose: Bool { !fullNote.components(separatedBy: "\n").contains { $0.hasPrefix("题面：") || $0.hasPrefix("学生原答：") } }
-    var changed: Bool { wholeMode ? whole != fullNote : (question != (origQ ?? "") || answer != (origA ?? "")) }
-    /// 核定只写核定（服务端与更正分开、同版本CAS）：表单已读入、题面/原答没有未保存的改动、也不在保存时才可核定，
-    /// 免得只存核定、悄悄丢掉家长的更正；改回原样即恢复。按钮与回调用同一条件。
-    var canVerdict: Bool { loaded && !wholeMode && !changed && !save.busy }
+    /// 两栏有改动即可保存；整段编辑只在整段真的改了、且原文完整时可保存（只有草稿、整段还是原文时不可保存）。
+    var canSave: Bool { loaded && (draft.wholeMode ? draft.wholeChanged && !cut : draft.changed) }
+    /// 核定只写核定（服务端与更正分开、同版本CAS）：表单已读入、没有未保存的更正（含整段合并前留着的草稿）、也不在保存时才可核定，
+    /// 免得只存核定、悄悄丢掉家长的更正；改回原样即恢复。按钮与回调用同一条件；整段编辑的待核题没有改动时同样可明确核定。
+    var canVerdict: Bool { loaded && !draft.changed && !save.busy }
 
     var body: some View {
         SheetFrame(store: store, save: save, title: "改识别错处", context: "\(store.childName) · \(record.title)（不是订正；原图和修改历史保留）",
-                   dirty: changed, canSave: changed && !(wholeMode && cut), saveTitle: "保存更正", onSave: submit) {
+                   dirty: loaded && draft.changed, canSave: canSave, saveTitle: "保存更正", onSave: submit) {
             Section {
                 if let saved = record.wrong_region { SavedRegionPreview(store: store, recordID: record.id, region: saved, focusProbe: "recognize-crop") }
                 else if let image { Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 260).probe("recognize-original") }
                 else if !record.attachments.isEmpty { Text("正在读取原图…（没有图片的原件不显示）").font(.caption).foregroundStyle(Palette.ink2) }
-                if wholeMode {
-                    TextField("整段正文", text: $whole, axis: .vertical).lineLimit(4...10).probe("recognize-whole")
-                    Text("原文无法无损拆成题面和原答，只能整段编辑；不会猜字段。").font(.caption).foregroundStyle(Palette.ink2)
-                    if cut { Text("原文较长、这里没有全部显示，不能在此整段保存。").font(.caption).foregroundStyle(Palette.coralInk) }
-                } else {
-                    if fullNote.contains("待核（未判定") {
-                        // 家长对待核题的明确核定：同一原记录、同一版本；不是孩子订正。
-                        FlowRow(spacing: 8, lineSpacing: 6) {
-                            Button("核对：仍是错题") { verdict("wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(!canVerdict).probe("recognize-verdict-wrong")
-                            Button("识别误差，不算错") { verdict("not_wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(!canVerdict).probe("recognize-verdict-not-wrong")
-                        }
-                        if loaded && changed {
-                            Text("有未保存的更正：请先点“保存更正”，再核对。").font(.caption).foregroundStyle(Palette.ink2).probe("recognize-verdict-held", text: "请先点“保存更正”")
+                if fullNote.contains("待核（未判定") {
+                    // 家长对待核题的明确核定：同一原记录、同一版本；不是孩子订正。
+                    FlowRow(spacing: 8, lineSpacing: 6) {
+                        Button("核对：仍是错题") { verdict("wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(!canVerdict).probe("recognize-verdict-wrong")
+                        Button("识别误差，不算错") { verdict("not_wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(!canVerdict).probe("recognize-verdict-not-wrong")
+                    }
+                    if loaded && draft.changed {
+                        Text("有未保存的更正：请先点“保存更正”，再核对。").font(.caption).foregroundStyle(Palette.ink2).probe("recognize-verdict-held", text: "请先点“保存更正”")
+                    }
+                }
+                if draft.wholeMode {
+                    if !draft.refusal.isEmpty {
+                        Text(draft.refusal).font(.caption).foregroundStyle(Palette.coralInk).probe("recognize-refused", text: draft.refusal)
+                    }
+                    let kept = draft.fieldDrafts
+                    if !kept.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("你的更正草稿（还没保存，不会自动写入）").font(.caption.weight(.semibold)).foregroundStyle(Palette.ink)
+                            ForEach(kept, id: \.self) { d in
+                                Text(d.label + "：" + d.value).font(.callout).textSelection(.enabled).probe("recognize-draft-" + d.key, text: d.value)
+                            }
                         }
                     }
-                    TextField("题面", text: $question, axis: .vertical).lineLimit(1...4).probe("recognize-question")
-                    TextField("孩子原答", text: $answer, axis: .vertical).lineLimit(1...3).probe("recognize-answer")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("原正文（未改动，供对照）").font(.caption).foregroundStyle(Palette.ink2)
+                        Text(fullNote).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).probe("recognize-original-note", text: fullNote)
+                    }
+                    TextField("整段正文", text: $draft.whole, axis: .vertical).lineLimit(4...10).probe("recognize-whole")
+                    Text(kept.isEmpty ? "原文无法无损拆成题面和原答，只能整段编辑；不会猜字段。" : "原文无法无损拆成题面和原答：请把上面的草稿亲手改进整段正文；整段和原文一样时不能保存。")
+                        .font(.caption).foregroundStyle(Palette.ink2)
+                    if cut { Text("原文较长、这里没有全部显示，不能在此整段保存。").font(.caption).foregroundStyle(Palette.coralInk) }
+                } else {
+                    TextField("题面", text: $draft.question, axis: .vertical).lineLimit(1...4).probe("recognize-question")
+                    TextField("孩子原答", text: $draft.answer, axis: .vertical).lineLimit(1...3).probe("recognize-answer")
                     Text("只改识别错的那一栏，另一栏保持原样。").font(.caption).foregroundStyle(Palette.ink2)
                 }
             }
@@ -5365,8 +5434,7 @@ struct RecognitionSheet: View {
         .onAppear {
             guard !loaded else { return }
             loaded = true
-            question = origQ ?? ""; answer = origA ?? ""; whole = fullNote
-            wholeMode = origQ == nil && origA == nil && !compose
+            draft = RecognitionDraft(note: fullNote)
         }
         .task { for id in record.attachments where image == nil { image = await store.photoImage(id) } }
     }
@@ -5380,21 +5448,19 @@ struct RecognitionSheet: View {
     }
 
     func submit() {
-        guard loaded, !save.busy else { return }  // 进行中不重复发；回执回来前表单已冻结
+        // 进行中不重复发（回执回来前表单已冻结）；与原文相同（含整段还没改）不发，也不当成功。
+        guard loaded, !save.busy, canSave, let edits = draft.edits else { return }
         save.busy = true; save.message = ""; save.conflict = false; save.login = false
         var body: [String: Any] = ["record_id": record.id, "child": store.childName, "expected_created": record.created]
-        if wholeMode { body["whole_note"] = whole }
-        else if compose {
-            let added = [question.trimmingCharacters(in: .whitespacesAndNewlines), answer.trimmingCharacters(in: .whitespacesAndNewlines)]
-            let lines = [added[0].isEmpty ? nil : "题面：" + added[0], added[1].isEmpty ? nil : "学生原答：" + added[1]].compactMap { $0 }
-            body["whole_note"] = (lines + [fullNote]).joined(separator: "\n")
-        } else {
-            if question != (origQ ?? "") { body["question"] = question }
-            if answer != (origA ?? "") { body["answer"] = answer }
-        }
+        body.merge(edits) { _, new in new }
         Task {
             let out = await store.client.post("/api/wrong/correct", body)
-            if case .refused(_, _, let code) = out, code == "whole_note_required" { wholeMode = true; whole = fullNote }
+            // 拆不开（409）或新值多行（400）：零写；不是版本冲突，也不是同一次提交重试——草稿留着，换成整段对照合并，表单不关。
+            if case .refused(_, let text, let code) = out, code == "whole_note_required" {
+                save.busy = false; save.unknown = false
+                draft.refused(text)
+                return
+            }
             await store.finish(out, save, done: "识别更正已保存在同一条错题上。")
         }
     }
