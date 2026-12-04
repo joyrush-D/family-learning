@@ -450,11 +450,19 @@ _SCHOOL_MEASURE_UNIT=r'(?:毫米|厘米|分米|千米|公里|米|毫克|千克|�
 _SCHOOL_UNIT_NOTE=re.compile(r'([（(])\s*(?:单位\s*[:：]?\s*)?'+_SCHOOL_MEASURE_UNIT+r'\s*([）)])')
 _SCHOOL_UNIT_VALUE=re.compile(r'(?:\d|[一二两三四五六七八九十百])\s*'+_SCHOOL_MEASURE_UNIT+r'(?![A-Za-z])')
 _SCHOOL_UNIT_MARK='（本行单位未读清，待核）'
+# 单位 as an organisation (报名单位不明, 单位名称不清) is admin wording, never a doubt about a measurement.
+_SCHOOL_UNIT_INSTITUTION=re.compile(r'(?:报名|工作|所在|主办|承办|协办|参赛|推荐|申报|报送|用人|发文|接收|派出|实习|服务|就读|上级|责任|发证|颁奖|供货)单位'
+                                    r'|单位(?:名称|全称|地址|盖章|公章|负责人|联系人|电话|代码|账号|意见|证明)')
+# The doubt itself speaks of a measured or recorded quantity (记录单位不清, 芽长单位看不清, 毫米还是厘米不清).
+_SCHOOL_UNIT_MEASURE_CUE=re.compile(r'记录|计量|测量|度量|长度|高度|宽度|厚度|重量|质量|体积|容[量积]|温度|读数|数值|刻度|芽长|身高|体重'
+                                    r'|毫米|厘米|分米|千米|公里|毫克|千克|公斤|毫升|摄氏度|℃|mm|cm|kg|ml')
 
 
 def _school_unit_doubts(*values):
-    """This action's held reading doubts (scoped by _school_doubt_view) that say its recorded unit could not be read."""
-    return [u for v in values if v for u in v.get('uncertainties') or [] if _SCHOOL_UNIT_DOUBT.search(str(u))]
+    """This action's held reading doubts (scoped by _school_doubt_view) that say its recorded measurement unit could not be
+    read; an organisation named 单位 or a doubt with no measured quantity is not one."""
+    return [u for v in values if v for u in v.get('uncertainties') or [] if _SCHOOL_UNIT_DOUBT.search(str(u))
+            and _SCHOOL_UNIT_MEASURE_CUE.search(str(u)) and not _SCHOOL_UNIT_INSTITUTION.search(str(u))]
 
 
 def _school_unit_pending(text):
@@ -9539,8 +9547,15 @@ def _check_school_page(store, c, row, *, accepting=False):
         except (AgentError,ValueError,KeyError,TypeError): seen=''
         if not seen or seen!=recorded.get('fingerprint'):
             raise AgentError('原件整理已失效，请重新读取后再处理；原事项未更改',409,'material_evidence_stale')
-    if accepting and json.loads(row['plan'] or '{}').get('school_document_wait'):
+    plan=json.loads(row['plan'] or '{}')
+    if accepting and plan.get('school_document_wait'):
         raise AgentError('附件原件尚未读取，完整要求仍在整理；请稍候再核对',409,'school_document_unread')
+    # A wait retired on an attested reading of the exact originals is proven again in this acceptance transaction while the
+    # item is still pending: a same-name replacement or a new unread attachment beside a text-only action since then refuses.
+    # Already accepted rows (targets of later changes) are never rechecked here.
+    pending=(row['state'] if 'state' in row.keys() else 'pending')=='pending'
+    if accepting and pending and isinstance(plan.get('school_document_wait_retired'),dict) and _school_document_read(store,row,c) is None:
+        raise AgentError('附件原件已变化，完整要求需重新核对；请稍候再核对',409,'school_document_unread')
 
 
 def _school_active(store, c, row):
@@ -10717,12 +10732,16 @@ def _school_document_wait(store,row,evidence):
         return waiting or None
 
 
-def _school_document_read(store,row):
+def _school_document_read(store,row,c=None):
     """Sorted upload IDs (possibly [] for a text-only action) proving that an original action saved while its notice still
     waited was read from the current same originals, else None. All of: the cited messages are unchanged (origin basis);
     every document now attached to them is read whole (current file hash, every page), so no unread sibling or same-name
-    replacement; the action's own anchored uploads are among them; the recorded original reading is the current one with
-    no reading progress in its requirements. Never a filename, a marker or one readable sibling; database and hash only."""
+    replacement; no reading progress is mixed into the requirements or doubts of any of them; the action's own anchored
+    uploads are among them; the recorded original reading is the current one. Never a filename, a marker or one readable
+    sibling; database and hash only. c is the caller's own connection inside its write transaction (retirement and
+    acceptance prove and write on it); without one a separate read-only connection is used."""
+    if c is None:
+        with store._db() as own:return _school_document_read(store,row,own)
     plan=json.loads(row['plan'] or '{}');action=plan.get('school_original_action');brief=plan.get('school_task') or {}
     if not isinstance(action,dict) or not isinstance(action.get('anchors'),list) or not action['anchors']: return None
     if not all(isinstance(a,dict) and isinstance(a.get('upload_ids'),list) for a in action['anchors']): return None
@@ -10730,16 +10749,20 @@ def _school_document_read(store,row):
     basis=brief.get('origin_basis');recorded=brief.get('pdf_evidence')
     if not isinstance(basis,dict) or not basis or required and not (recorded or {}).get('fingerprint'): return None
     try:
-        with store._db() as c:
-            current=_school_message_basis(_school_material(store,c,row)[0])
-            if any(current.get(ref)!=value for ref,value in basis.items()): return None
-            files={value['upload_id'] for value in _school_document_files(c,row)}
-            unscoped=dict(row,plan=_json({k:v for k,v in plan.items() if k!='school_original_action'}))
-            if not files or not files<={value.get('upload_id') for value in _school_pdf(store,c,unscoped)}: return None
-            scoped=_school_pdf(store,c,row);reading=_pdf_evidence(scoped) or {}
-            if not required<={value.get('upload_id') for value in scoped}: return None
-            if recorded is not None and reading.get('fingerprint')!=recorded.get('fingerprint'): return None
-            if reading.get('reading_progress_in_requirements') or reading.get('reading_progress_in_uncertainties'): return None
+        current=_school_message_basis(_school_material(store,c,row)[0])
+        if any(current.get(ref)!=value for ref,value in basis.items()): return None
+        files={value['upload_id'] for value in _school_document_files(c,row)}
+        unscoped=dict(row,plan=_json({k:v for k,v in plan.items() if k!='school_original_action'}))
+        whole=_school_pdf(store,c,unscoped)
+        if not files or not files<={value.get('upload_id') for value in whole}: return None
+        # Reading progress in any attached original's requirements or doubts (an unscoped sibling's included) leaves the set
+        # incomplete whichever action its pages belong to; a doubt alone does not (its action stays in review with it).
+        attached=_pdf_evidence(whole) or {}
+        if attached.get('reading_progress_in_requirements') or attached.get('reading_progress_in_uncertainties'): return None
+        scoped=_school_pdf(store,c,row);reading=_pdf_evidence(scoped) or {}
+        if not required<={value.get('upload_id') for value in scoped}: return None
+        if recorded is not None and reading.get('fingerprint')!=recorded.get('fingerprint'): return None
+        if reading.get('reading_progress_in_requirements') or reading.get('reading_progress_in_uncertainties'): return None
     except (AgentError,ValueError,KeyError,TypeError): return None
     return sorted(required)
 
@@ -10759,13 +10782,21 @@ def _accept_school_reading(app,store,row,evidence,now,*,original=False):
         # exact current reading retires that wait, kept as history; the action's own current state then decides (no earlier
         # state restored, no generic unread gap). A file-backed action short of that proof (same-name replacement, unread
         # sibling, changed message or reading) writes nothing: it stays for review and the manual accept keeps its refusal.
-        read=_school_document_read(store,row)
-        if read is not None:
-            retired=dict(plan);retired.pop('school_document_wait',None)
-            retired['school_document_wait_retired']=dict(wait_record,retired=now.isoformat(),uploads=read)
-            with store._db() as c:
+        read=None;changed=0
+        with store._db() as c:
+            # One writer transaction on the exact pending item: select, whole proof and CAS write on this connection. An
+            # attach/detach committed before the lock fails the proof (the wait stays); none can land between proof and write.
+            c.execute('BEGIN IMMEDIATE')
+            now_row=c.execute('SELECT * FROM agent_items WHERE id=?',(row['id'],)).fetchone()
+            if now_row is None or now_row['state']!='pending' or now_row['updated']!=row['updated'] or now_row['plan']!=row['plan']:
+                return created,failed  # changed meanwhile (parent edit or decision): left exactly as it now is
+            read=_school_document_read(store,dict(now_row),c)
+            if read is not None:
+                retired=dict(plan);retired.pop('school_document_wait',None)
+                retired['school_document_wait_retired']=dict(wait_record,retired=now.isoformat(),uploads=read)
                 changed=c.execute("UPDATE agent_items SET plan=? WHERE id=? AND state='pending' AND updated=? AND plan=?",
                                   (_json(retired),row['id'],row['updated'],row['plan'])).rowcount
+        if read is not None:
             if not changed: return created,failed
             plan=retired;row['plan']=_json(plan)
         elif not isinstance(action,dict) or any(not isinstance(a,dict) or a.get('upload_ids') for a in action.get('anchors') or [None]):
@@ -10838,6 +10869,15 @@ def _accept_school_reading(app,store,row,evidence,now,*,original=False):
             if isinstance(error,AgentError) and error.code=='school_submission_owner':
                 expected=_json(plan);brief.pop('submission_of',None);brief.update(state='review',reason=str(error));plan['school_task']=brief
                 with store._db() as c:c.execute("UPDATE agent_items SET plan=? WHERE id=? AND state='pending' AND updated=? AND plan=?",(_json(plan),row['id'],row['updated'],expected))
+                return created,failed
+            if isinstance(error,AgentError) and error.code=='school_document_unread' and isinstance(plan.get('school_document_wait_retired'),dict):
+                # The attested reading changed before acceptance: the same wait comes back (its retirement kept as history),
+                # so the item is reviewed, waited for and released exactly as before the mapping, never left falsely ready.
+                expected=_json(plan);back=dict(plan);record=dict(back.pop('school_document_wait_retired'))
+                back['school_document_wait']=dict({k:v for k,v in record.items() if k not in ('retired','uploads')},
+                    revoked_retirement=dict(retired=record.get('retired'),uploads=record.get('uploads'),at=now.isoformat()))
+                back['school_task']=dict(brief,state='review',reason='原件（附件）尚未整理完成，完整行动与完成标准待补；已保存的候选与已读要求保留，整理完成后自动并入本事项。')
+                with store._db() as c:c.execute("UPDATE agent_items SET plan=? WHERE id=? AND state='pending' AND updated=? AND plan=?",(_json(back),row['id'],row['updated'],expected))
                 return created,failed
             if isinstance(error,AgentError) and error.status==409 and (brief.get('change') not in ('append','same') or error.code=='school_source_paused'): return created,failed
             expected=_json(plan);brief.update(state='review',reason=str(error) if brief.get('change') in ('append','same') else '自动收集未成功，请核对事项后再加入。');plan['school_task']=brief
