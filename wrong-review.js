@@ -527,6 +527,7 @@ const MANUAL_EMPTY = () => ({kind: 'wrong', subject: '', day: '', text: '', answ
 // 换图、换框或清框：上一框的读图提示、待替换结果与批改说明都作废（已填进两栏的文字是家长可见的输入，不擦）。
 const READ_RESET = {readMsg: '', readHold: null, readMarks: ''};
 const manualDrafts = new Map();
+// 本条口述从点“口述”等麦克风（{state:'asking'}）、录音中，到停止后 onstop 把原音交回草稿为止都不为空：这期间不能保存、换孩子或另起录音。
 let recorder = null;
 function mstate() { if (!manualDrafts.has(childID)) manualDrafts.set(childID, MANUAL_EMPTY()); return manualDrafts.get(childID); }
 // 正在读的那一框：只有同一张照片、同一个框的读取挡住再读和保存；换图/换框后旧读取作废，新框可以另读。
@@ -551,7 +552,7 @@ ${m.photoURL && !wrong ? `<figure class="wrong-manual-compare" data-manual-photo
 ${wrong && more ? area('correction', '订正 / 正确做法（可不填）', 1) + area('unknown', '看不清或拿不准时写原因：先存为待核，不算答错', 1) : ''}
 ${m.draft || m.late ? `<div class="wrong-manual-draft">${area('draft', '转写草稿（可改）', 3)}${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}
 ${m.photo ? `<p class="small muted" data-manual-photo-name>照片（原图原样保留）：${esc(m.photo.name)} <button type="button" data-manual-photo-clear>不用这张</button></p>` : ''}${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
-<div class="wrong-manual-actions"><button type="button" data-manual-record ${m.transcribing ? 'disabled' : ''}>${recorder ? '停止录音' : '口述'}</button><label class="button">照片<input type="file" accept="image/jpeg,image/png,image/webp" data-manual-photo hidden ${lockAll}></label><label class="button">选音频<input type="file" accept="audio/*" data-manual-audio hidden ${lockAll}></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}${wrong && !more ? '<button type="button" data-manual-more>订正/看不清…</button>' : ''}<button type="button" class="primary" data-manual-save ${m.busy || m.transcribing || reading ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : '保存'}</button></div>
+<div class="wrong-manual-actions"><button type="button" data-manual-record ${m.transcribing || m.busy && !recorder || recorder && recorder.state !== 'recording' ? 'disabled' : ''}>${recorder && recorder.state !== 'asking' ? '停止录音' : '口述'}</button><label class="button">照片<input type="file" accept="image/jpeg,image/png,image/webp" data-manual-photo hidden ${lockAll}></label><label class="button">选音频<input type="file" accept="audio/*" data-manual-audio hidden ${lockAll}></label>${m.audio ? `<button type="button" data-manual-transcribe ${m.transcribing || recorder ? 'disabled' : ''}>${m.transcribing ? '转写中…' : '转写'}</button>` : ''}${wrong && !more ? '<button type="button" data-manual-more>订正/看不清…</button>' : ''}<button type="button" class="primary" data-manual-save ${m.busy || m.transcribing || reading || recorder ? 'disabled' : ''}>${m.key ? '用同一次提交重试' : '保存'}</button></div>
 <p class="error" role="alert" data-manual-msg>${esc(m.msg)}</p></section>
 ${entryOnly ? '' : manualListHTML()}</div>`;
 }
@@ -696,16 +697,26 @@ async function manualJSON(path, body, timeout = 25000) {
   } catch (error) { return {ok: false, status: 0, out: {}, lost: true}; } finally { clearTimeout(timer); }
 }
 async function manualLoad() {
-  const m = mstate(), id = childID;
+  const m = mstate(), id = childID, form = root?.querySelector('[data-manual-root]');
   const got = await manualJSON('/api/day?child_id=' + encodeURIComponent(id));
   const target = manualDrafts.get(id);
   if (!target) return;
-  const todayBefore = target.today;
   if (got.ok && got.out.learning) { target.list = got.out.learning.subjects; target.today = got.out.today || ''; target.listError = ''; }
   else target.listError = '错题与进展暂时读不到（' + (got.status || '未连上') + '）；已记内容不受影响。';
-  // 主页只显示录入区（列表是主卡）：后台读回只影响默认日期，只在它真的变了且家长没填日期时才重绘；
-  // 否则整块重绘会把家长正在操作的选图/拖框控件从面板上拆下，选中的文件或框选就丢了。
-  if (id === childID && (!entryOnly || (target.today !== todayBefore && !target.day))) manualPaint();
+  if (id !== childID || mstate() !== m) return;
+  // “更多→试卷错题集”独立页：列表就在这块面板里，读回后照原样整块重绘，列表随之更新。
+  if (!entryOnly) return manualPaint();
+  // 主页只显示录入区（列表是主卡）：后台读回只影响默认日期。不整块重绘——那会拆掉家长正在打字、拼音合成的输入框（焦点、光标和后面的按键都丢），
+  // 也会拆下正在操作的选图/拖框控件；只在这份草稿的表单仍是发出读取时那一个时，把服务的今天就地填进家长还没定过的日期栏。
+  if (form?.isConnected) manualFillDay(form, m);
+}
+// 默认日期（服务的今天）只就地改日期栏的值：不重绘、不移焦点；家长已定的日期、正在这一栏里输了一半的都不改写。
+// 家长正在这一栏里时先不动，等离开这一栏再看一次。
+function manualFillDay(form, m, leaving = false) {
+  const el = form.querySelector('[data-manual-field="day"]');
+  if (!el || m.day || !m.today || el.value === m.today || el.validity.badInput) return;
+  if (leaving || el !== document.activeElement) el.value = m.today;
+  else el.addEventListener('blur', () => { if (form.isConnected && mstate() === m) manualFillDay(form, m, true); }, {once: true});
 }
 async function manualUpload(m, kind = 'audio') {
   // 同一次选取沿用同一上传标识：回执丢失后重传读回原件，不另存一份。
@@ -777,13 +788,19 @@ async function manualTranscribe() {
 }
 async function manualRecord() {
   const m = mstate();
-  if (recorder) { recorder.stop(); return; }
+  if (recorder) { if (recorder.state === 'recording') recorder.stop(); return; }  // 等麦克风、等原音交回时再点不起作用
+  if (m.busy || m.transcribing) return;  // 保存或转写进行中不另起录音：这时录下的原音不属于已发出的这一条，保存后清表单也会把它清掉
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { m.voice = '这个浏览器不能录音；可选已有音频或直接手填。'; return manualPaint(); }
+  // 从等麦克风起就算本条在录：授权回来前也不能保存这一条或换孩子，原音只归点“口述”的这一条。
+  recorder = {state: 'asking'}; m.voice = '正在打开麦克风…'; manualPaint();
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
-  catch { m.voice = '没有麦克风权限；可选已有音频或直接手填。'; return manualPaint(); }
+  catch { recorder = null; m.voice = '没有麦克风权限；可选已有音频或直接手填。'; return manualPaint(); }
   const type = ['audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
-  const chunks = [], rec = new MediaRecorder(stream, type ? {mimeType: type} : undefined), owner = m;
+  const quit = () => { stream.getTracks().forEach(t => t.stop()); recorder = null; m.voice = '没能开始录音；可选已有音频或直接手填。'; manualPaint(); };
+  const chunks = [], owner = m;
+  let rec;
+  try { rec = new MediaRecorder(stream, type ? {mimeType: type} : undefined); } catch { return quit(); }
   rec.ondataavailable = e => e.data.size && chunks.push(e.data);
   rec.onstop = () => {
     stream.getTracks().forEach(t => t.stop()); recorder = null;
@@ -791,12 +808,16 @@ async function manualRecord() {
     Object.assign(owner, {audio: new File(chunks, '口述.' + ext, {type: rec.mimeType || type}), audioKey: uid(), audioID: '', audioRecorded: true, voice: '已录好；点“转写”得到可改草稿。'});
     manualPaint();
   };
-  recorder = rec; rec.start(); setTimeout(() => rec.state === 'recording' && rec.stop(), 180000);
-  m.voice = '正在录音（最长3分钟），再点一次停止。'; manualPaint();
+  recorder = rec;
+  try { rec.start(); } catch { return quit(); }
+  setTimeout(() => rec.state === 'recording' && rec.stop(), 180000);
+  m.voice = '正在录音（最长3分钟），再点一次停止；录好后再保存。'; manualPaint();
 }
 async function manualSave() {
   const m = mstate(), wrong = m.kind === 'wrong', filled = v => String(v || '').trim();
   if (readingNow(m)) return;  // 这一框还在读：读完（或换框/换图）再存，不让迟到的草稿改到已发出的保存
+  // 口述还没交回原音（等麦克风、录音中或停止后 onstop 未到）：先不存，免得这一条缺了原音、清空后的下一条又被贴上它。
+  if (recorder) { m.msg = '口述还没录好：停止录音、看到“本次录音”后再保存；已写的内容都在。'; return manualPaint(); }
   // 附了照片并已框出一道题：零文字也可先存为待核；整张图不框又没文字时提示框题或说/写一句。
   if (wrong ? ![m.text, m.answer, m.correction, m.unknown].some(filled) && !(m.photo && m.region) : !filled(m.observation)) { m.msg = wrong ? (m.photo ? '请在照片上框出这一道题，或说/写一句再保存。' : '请至少写题面、孩子原答、订正或看不清的原因之一。') : '请写下看到的进展或观察。'; return manualPaint(); }
   m.busy = true; m.msg = ''; if (!m.key) m.key = uid(); const startRev = m.rev || 0; manualPaint();
