@@ -5465,11 +5465,12 @@ struct CorrectionSheet: View {
 protocol VoiceDevice {
     func authorization() -> AVAuthorizationStatus
     func requestAccess(_ reply: @escaping @Sendable (Bool) -> Void)
-    /// 开始录到 url，最长 limit 秒；没能开始就返回 nil。这一段结束（到上限、出错，或按了停止）时 ended 回一次：是否录成。
+    /// 开始录到 url，最长 limit 秒；没能开始就返回 nil。ended 是这一段的结束回执（是否录成），可在任意线程回：到上限、出错，
+    /// 以及调了 stop() 之后都要回；可能回在 stop() 之内或之后，也可能不止一次——回过一次没录成，这一段就是没录成。
     func record(to url: URL, limit: TimeInterval, ended: @escaping @Sendable (Bool) -> Void) -> VoiceTake?
 }
 
-/// 正在录的这一段：停止即关好文件。
+/// 正在录的这一段：stop() 请设备停下、关好文件；录没录成仍以这一段的 ended 回执为准（停了不等于录成）。
 protocol VoiceTake: AnyObject { func stop() }
 
 struct SystemVoice: VoiceDevice {
@@ -5481,6 +5482,8 @@ struct SystemVoice: VoiceDevice {
 }
 
 /// 一段 AVAudioRecorder 录音与它的系统结束回执（delegate 是弱引用：由 VoiceCapture 持有这一段，直到交回或放弃）。
+/// 按 SDK 头文件：stop 停止录音并关好文件；录满或被 stop 停下都回 audioRecorderDidFinishRecording（successfully 为假即没录成），
+/// 编码出错回 audioRecorderEncodeErrorDidOccur。头文件没写明回在 stop 之内还是之后、在哪个线程，所以 VoiceCapture 两种都接。
 final class SystemVoiceTake: NSObject, VoiceTake, AVAudioRecorderDelegate {
     private let recorder: AVAudioRecorder
     private let ended: @Sendable (Bool) -> Void
@@ -5497,41 +5500,56 @@ final class SystemVoiceTake: NSObject, VoiceTake, AVAudioRecorderDelegate {
     func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) { ended(false) }
 }
 
+/// 一段录音的完成结果：设备在哪个线程报，就当场记在这里，再回主线程处理——家长点停止时，已经报出、还没轮到主线程的结果也读得到。
+/// 报过一次没录成就一直是没录成，之后的“录成”盖不掉；还没报是未知（nil），不当录成。
+final class VoiceOutcome: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool?
+    func report(_ ok: Bool) { lock.lock(); value = (value ?? true) && ok; lock.unlock() }
+    var result: Bool? { lock.lock(); defer { lock.unlock() }; return value }
+}
+
 /// 原入口录音（AC13 口述，原音归这一张表单）：只在家长点“录音”时请求麦克风；测试模式不请求、不弹窗。没有授权、取消或失败时
 /// 可选已有音频或直接手填；录好也不自动转写。
-/// - 授权还没回、正在录（含到上限后系统结束回执还没交回）都算 busy：表单不能保存（不发缺原音的请求，不提前关表单），
-///   只有录音也算未保存（关闭、换孩子、退出先问）。
-/// - 每次请求授权、每次开始录都换一个轮次；取消、停止、放弃或表单关闭后，旧轮次的授权与结束回执一律作废：不开麦克风，
+/// - 授权还没回、正在录（含到上限后系统结束回执还没交回）、点了停止还在等结束回执，都算 busy：表单不能保存（不发缺原音的请求，
+///   不提前关表单），只有录音也算未保存（关闭、换孩子、退出先问）。
+/// - 每次请求授权、每次开始录都换一个轮次；取消、交回、放弃或表单关闭后，旧轮次的授权与结束回执一律作废：不开麦克风，
 ///   不把录音交给已关闭的表单或下一段。
-/// - 家长点停止：停下即交回（停止会关好文件）。到 3 分钟上限：系统结束回执把这一段交回同一张表单，不必再点停止。
+/// - 录没录成只看这一段的结束回执（VoiceOutcome），不看文件在不在：家长点停止与到 3 分钟上限读同一个结果。点停止时结果已有
+///   （含停之前已报的没录成）就当场定；还没有就等（ending），最多 grace 秒，等不到按没确认录成处理，不把这段当原音。
+/// - 只交回仍开着的这张表单；没录成、没确认或表单已关，就删掉这一段的临时文件（家长选的音频不动）。
 /// - discard（表单离开时）：停掉还在录的，删掉本表单录的临时文件（家长选的音频不动），断开交回。
 @MainActor final class VoiceCapture: ObservableObject {
-    enum Phase { case idle, asking, recording }
+    enum Phase { case idle, asking, recording, ending }
     @Published private(set) var phase = Phase.idle
     @Published var note = ""
     /// 录好的这一段交回本表单的草稿；表单离开时断开。
     var finished: ((URL) -> Void)?
-    /// 这张表单还开着（表单给出）：关闭的那一刻起，迟到的授权回执不再开麦克风。
+    /// 这张表单还开着（表单给出）：关闭的那一刻起，迟到的授权回执不再开麦克风，迟到的结束回执也不再交回。
     var live: () -> Bool = { true }
+    /// 点了停止、设备当场没回结果时，最多等这一段结束回执的秒数。
+    let grace: TimeInterval
     private let device: VoiceDevice
     private let limit: TimeInterval
     private let folder: URL
     private var turn = 0
     private var take: VoiceTake?
     private var file: URL?
+    private var outcome: VoiceOutcome?
     private var made: [URL] = []
 
-    init(device: VoiceDevice = SystemVoice(), limit: TimeInterval = 180, folder: URL = FileManager.default.temporaryDirectory) {
-        self.device = device; self.limit = limit; self.folder = folder
+    init(device: VoiceDevice = SystemVoice(), limit: TimeInterval = 180, grace: TimeInterval = 5, folder: URL = FileManager.default.temporaryDirectory) {
+        self.device = device; self.limit = limit; self.grace = grace; self.folder = folder
     }
 
     /// 授权还没回、正在录或结束还没交回：这次填写不能保存，关闭先问。
     var busy: Bool { phase != .idle }
 
-    /// 家长点“录音 / 停止录音”：空闲时开始（先要授权）；等授权时点它就不录了；正在录时停下并交回。
+    /// 家长点“录音 / 停止录音”：空闲时开始（先要授权）；等授权时点它就不录了；正在录时停下，按这一段的结束回执交回。
     func toggle() {
         switch phase {
         case .recording: stop()
+        case .ending: return
         case .asking: turn += 1; phase = .idle; note = "没有开始录音；可选已有音频或直接手填。"
         case .idle:
             if TestTargets.enabled { note = "测试模式不录音；可选已有音频或直接手填。"; return }
@@ -5557,35 +5575,56 @@ final class SystemVoiceTake: NSObject, VoiceTake, AVAudioRecorderDelegate {
 
     private func start() {
         turn += 1
-        let mine = turn
+        let mine = turn, result = VoiceOutcome()
         let url = folder.appendingPathComponent("口述-\(UUID().uuidString).m4a")
-        guard let t = device.record(to: url, limit: limit, ended: { [weak self] ok in Task { @MainActor in self?.ended(ok, mine) } }) else {
+        // 结果先在回执所在线程记下，再回主线程处理。
+        guard let t = device.record(to: url, limit: limit, ended: { [weak self] ok in
+            result.report(ok)
+            Task { @MainActor in self?.ended(mine) }
+        }) else {
             try? FileManager.default.removeItem(at: url)
             note = "录音没有开始；可选已有音频或直接手填。"; return
         }
-        take = t; file = url; phase = .recording; note = "正在录音（最长3分钟），再点一次停止。"
+        take = t; file = url; outcome = result; phase = .recording; note = "正在录音（最长3分钟），再点一次停止。"
     }
 
-    /// 家长点停止：停下即关好文件，交回本表单。
+    /// 家长点停止：请设备停下、关好文件；录没录成看这一段的结束回执（与到上限同一个结果）。结果已有（含停之前已报的没录成）就当场定；
+    /// 还没有就等回执，最多 grace 秒。这期间仍 busy：不能保存，关闭先问。
     func stop() {
         guard phase == .recording, let t = take else { return }
+        phase = .ending; note = "已停止，正在收好这段录音…"
         t.stop()
-        handover(true, natural: false)
+        if let ok = outcome?.result { return handover(ok, natural: false) }
+        let mine = turn, wait = grace
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, wait) * 1_000_000_000))
+            self?.overdue(mine)
+        }
     }
 
-    /// 系统结束回执（到上限或出错）：只认当前这一段；已停、已放弃或已开始下一段时的旧回执不算。
-    private func ended(_ ok: Bool, _ mine: Int) {
-        guard mine == turn, phase == .recording else { return }
-        handover(ok, natural: true)
+    /// 结束回执回到主线程（到上限、出错或停止之后）：只认当前这一段；已交回、已放弃或已开始下一段时的旧回执不算。
+    private func ended(_ mine: Int) {
+        guard mine == turn, phase == .recording || phase == .ending, let ok = outcome?.result else { return }
+        handover(ok, natural: phase == .recording)
     }
 
-    private func handover(_ ok: Bool, natural: Bool) {
+    /// 点停止后等满 grace 秒：这时已有结果就照结果；仍没有就是没确认录成，不当原音。
+    private func overdue(_ mine: Int) {
+        guard mine == turn, phase == .ending else { return }
+        handover(outcome?.result, natural: false)
+    }
+
+    /// 这一段结束：结束回执是录成、文件在、这张表单还开着，才交回本表单；否则删掉这一段的临时文件，不交回。
+    private func handover(_ ok: Bool?, natural: Bool) {
         let url = file
-        turn += 1; take = nil; file = nil; phase = .idle
+        turn += 1; take = nil; file = nil; outcome = nil; phase = .idle
         guard let url else { return }
-        guard ok, FileManager.default.fileExists(atPath: url.path) else {
+        let open = live()
+        guard ok == true, open, FileManager.default.fileExists(atPath: url.path) else {
             try? FileManager.default.removeItem(at: url)
-            note = "录音没有录成；可再录、选已有音频或直接手填。"; return
+            guard open else { return }
+            note = ok == nil ? "没有等到这段录音录成的确认，未作原音；可再录、选已有音频或直接手填。" : "录音没有录成；可再录、选已有音频或直接手填。"
+            return
         }
         made.append(url)
         note = natural ? "录音已自动结束（最长3分钟），已留在这次填写里；原音会先保存，再由你点“转写”。" : "已录好；原音会先保存，再由你点“转写”。"
@@ -5595,9 +5634,9 @@ final class SystemVoiceTake: NSObject, VoiceTake, AVAudioRecorderDelegate {
     /// 表单离开（保存后关闭，或家长明确放弃）：旧授权与结束回执作废，停掉还在录的，删掉本表单录的临时文件（家长选的音频不动），断开交回。
     func discard() {
         turn += 1
-        take?.stop()
+        if phase == .recording { take?.stop() }
         for url in made + [file].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) }
-        take = nil; file = nil; made = []; phase = .idle; finished = nil
+        take = nil; file = nil; outcome = nil; made = []; phase = .idle; finished = nil
     }
 }
 
@@ -5836,8 +5875,8 @@ struct WrongAddSheet: View {
             Section {
                 // 口述与照片同一行：都可不用；名称、草稿只在有内容时出现，不铺满整屏。
                 FlowRow(spacing: 8, lineSpacing: 6) {
-                    // 等授权与正在录时同一按钮是“停止录音”（等授权时点它就不录了）；这期间不选音频、不转写。
-                    Button(voice.busy ? "停止录音" : "录音") { voiceNote = ""; voice.toggle() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing).probe("wrong-add-record")
+                    // 等授权与正在录时同一按钮是“停止录音”（等授权时点它就不录了）；已停、在等结束回执时不能再点。这期间不选音频、不转写。
+                    Button(voice.busy ? "停止录音" : "录音") { voiceNote = ""; voice.toggle() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing || voice.phase == .ending).probe("wrong-add-record")
                     Button("选音频…") { pickAudio() }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(transcribing || voice.busy).probe("wrong-add-audio")
                     if audio != nil {
                         Button(transcribing ? "转写中…" : "转写") { transcribe() }.buttonStyle(GroveButtonStyle()).disabled(transcribing || voice.busy).probe("wrong-add-transcribe")
@@ -5898,9 +5937,10 @@ struct WrongAddSheet: View {
         }
         .onAppear {
             if item != nil && recordDay.isEmpty { recordDay = store.view?.today ?? "" }
-            // 录好的这一段只交回这张表单（替换旧音频时，旧音频的迟到转写不再当新转写）；表单一关，迟到的授权不再开麦克风。
-            let owner = store
-            voice.live = { [weak owner] in owner?.sheet != nil }
+            // 录好的这一段只交回这张表单（替换旧音频时，旧音频的迟到转写不再当新转写）。“还开着”指打开时的这一张仍在显示：
+            // 一关（或已换成别的表单），迟到的授权不再开麦克风，迟到的结束回执也不交回（删掉那段临时文件）。
+            let owner = store, opened = store.sheet?.id
+            voice.live = { [weak owner] in opened != nil && owner?.sheet?.id == opened }
             voice.finished = { url in audio = url; audioRecorded = true; voiceNote = ""; lateText = "" }
         }
         // 表单离开（保存后、放弃、换孩子或退出）：停掉还在录的，作废迟到回执，删掉本表单录的临时文件（家长选的音频不动）。
