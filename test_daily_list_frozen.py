@@ -2320,13 +2320,30 @@ class OpenHandbackDayVariantTests(unittest.TestCase):
                 self.assertEqual((shown['kind'], shown['due_on'], shown['due_kind'], shown['body']), (kind, '', '', text))
                 with self.store._db() as c:
                     self.assertEqual([r[0] for r in c.execute("SELECT due FROM agent_items WHERE kind='school'")], ['2026-11-05'], 'nothing is rewritten')
+                agenda, = [i['agenda'] for i in self.app.calendar_snapshot('2026-11-04', '2026-11-04')['inbox'] if i['kind'] in ('task', 'school')]
+                self.assertEqual(agenda.get('due_unproven'), '2026-11-05', 'the views know the day read back, so none prints it as required')
                 if kind == 'task':
-                    with self.store._db() as c:  # a parent's own acceptance keeps the day it accepted
-                        plan = json.loads(c.execute("SELECT plan FROM agent_items WHERE kind='school'").fetchone()[0])
-                        plan['school_task']['auto_added'] = False
-                        c.execute("UPDATE agent_items SET plan=? WHERE kind='school'", (json.dumps(plan, ensure_ascii=False),))
+                    import family_task_focus
+                    task_id = rows[0]['task_id']
+
+                    def accepted_by_agent(flag):
+                        with self.store._db() as c:
+                            plan = json.loads(c.execute("SELECT plan FROM agent_items WHERE kind='school'").fetchone()[0])
+                            plan['school_task']['auto_added'] = flag
+                            c.execute("UPDATE agent_items SET plan=? WHERE kind='school'", (json.dumps(plan, ensure_ascii=False),))
+                    accepted_by_agent(False)  # a parent's own acceptance keeps the day it accepted
+                    self.assertEqual(listed()[0]['due_on'], '2026-11-05')
+                    accepted_by_agent(True)
+                    # A family plan alone (next step, planned day, its version) is no date: the day stays hidden, the plan kept.
+                    family_task_focus.save(self.app, dict(id=task_id, version=0, request_key='plan-only-legacy-0001', mode='next',
+                                                          next_action='周五早上放进书包', scheduled_on='2026-11-06'))
                     shown, = listed()
-                    self.assertEqual(shown['due_on'], '2026-11-05')
+                    self.assertEqual((shown['due_on'], shown['scheduled_on']), ('', '2026-11-06'))
+                    # A parent's deliberate due (organized with a plan) is the parent's date and stays shown.
+                    family_task_focus.save(self.app, dict(id=task_id, version=1, request_key='parent-due-legacy-0001', mode='next', category='todo',
+                                                          next_action='周五早上放进书包', scheduled_on='2026-11-06', due_on='2026-11-07'))
+                    shown, = listed()
+                    self.assertEqual((shown['due_on'], shown['scheduled_on']), ('2026-11-07', '2026-11-06'))
                 self.doCleanups()
 
     def test_the_readers_leave_an_if_needed_or_conditional_handback_open(self):
