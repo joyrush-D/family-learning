@@ -579,7 +579,7 @@ function fixRefused(fx, got) {
 function fixFieldsHTML(fx, off) {
   if (fx.whole === null) return FIX_FIELDS.map(([k, label]) => `<label>${label}<input data-manual-fixfield="${k}" value="${esc(fx[k])}"${off}></label>`).join('');
   const drafts = fixFields(fx);
-  return `${drafts.length ? `<div class="wrong-fix-draft" data-fix-draft><p class="small"><b>你的更正草稿（还没保存）</b></p>${drafts.map(([k, label]) => `<p class="small" data-fix-draft-field="${k}">${label}：${esc(fx[k])}</p>`).join('')}</div>` : ''}<div class="wrong-fix-original" data-fix-original><p class="small muted">原正文（未改动，供对照）</p><pre>${esc(fx.full)}</pre></div><label>整段编辑（原文无法无损拆分${drafts.length ? '：把草稿亲手改进正文' : ''}）<textarea data-manual-fixfield="whole" rows="5"${off}>${esc(fx.whole)}</textarea></label>`;
+  return `${drafts.length ? `<div class="wrong-fix-draft" data-fix-draft><p class="small"><b>你的更正草稿（还没保存）</b></p>${drafts.map(([k, label]) => `<p class="small" data-fix-draft-field="${k}">${label}：${esc(fx[k])}</p>`).join('')}</div>` : ''}<div class="wrong-fix-original" data-fix-original><p class="small muted">原正文（未改动，供对照）</p><pre tabindex="0" aria-label="原正文（未改动，供对照）">${esc(fx.full)}</pre></div><label>整段编辑（原文无法无损拆分${drafts.length ? '：把草稿亲手改进正文' : ''}）<textarea data-manual-fixfield="whole" rows="5"${off}>${esc(fx.whole)}</textarea></label>`;
 }
 // 换开另一条的更正表前：正在保存的不换；有未保存的更正先确认（默认留下）。同一条再开沿用原草稿。
 function fixReplace(m, id) {
