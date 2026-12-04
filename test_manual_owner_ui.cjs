@@ -312,6 +312,8 @@ async function seed(url) {
           const stateOf = async id => ((await state()).today_view?.['child-1']?.wrong || []).flatMap(g => g.items).find(w => String(w.id) === String(id))?.state;
           await eventually(async () => await stateOf(ids.w2) === '待订正', 'the parent\'s verdict is saved: 待核 → 待订正');
           await p.waitForLoadState('networkidle');
+          // 已空闲的页面上 waitForLoadState 立即返回，不等核定后页面自己的重新读取；先等这次读回（最多 6 秒），再照原样严格核对。
+          await eventually(async () => JSON.stringify(await wbar(p)) === JSON.stringify(ALL), 'the page has re-read after the verdict', 6000).catch(() => {});
           assert.deepEqual(await wbar(p), ALL, 'the gone 待核 is cleared, not applied behind 全部状态');
           await expectWrong(p, ['w1', 'w2', 'w3', 'w4', 'w5'], 'all records shown');
           assert.equal(await p.locator('[data-wrong-filter-empty]').count(), 0);
