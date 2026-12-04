@@ -1,7 +1,8 @@
 // 记一笔“读这道题”（AC13）：错题本主页同一短录入，选图→框出一道→家长明确点“读这道题”才读一次→题面/孩子原答两栏就地改→原手记保存→筛选重开。
 // 全虚构：程序生成的色块小图，另有页面画布编码、写入 Exif 方向 6 的竖存 JPEG。后台照常在本机按显示方向裁出这一框；
-// 只把既有模型传输换成固定假回执（按裁片左上角像素给 5＋2/3、5－2/8、5□2 待核、失败、7－4/3、8□3 待核），每次调用记一行并留下收到的图，
+// 只把既有模型传输换成固定假回执（按裁片左上角像素给 5＋2/3、5－2/8、5□2 待核、失败、7－4/3、8□3 待核、先失败再读到 6＋1/9），每次调用记一行并留下收到的图，
 // 不配置、不调用任何实际产品模型。无头 Chromium，不开窗口。可选 PLAYWRIGHT_MODULE、PLAYWRIGHT_CHANNEL、FAMILY_TEST_PYTHON、MANUAL_UI_PROOF_DIR。
+// I–K 用真实按键与浏览器拼音合成（CDP Input.imeSetComposition），在扣住的上传/读回之间核同一个输入框的焦点、光标和合成不被读图更新拆掉。
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const {once} = require('node:events');
@@ -36,7 +37,7 @@ import family_llm
 counter = sys.argv[2]
 RECEIPTS = {0x40: (('5＋2', ''), ('3', ''), '算式旁有红叉'), 0x44: (('5－2', ''), ('8', ''), ''),
             0x48: (('5□2', '运算符被笔画盖住，看不清是＋还是－'), ('3', ''), ''), 0x50: (('7－4', ''), ('3', ''), ''),
-            0xff: (('8□3', '竖画很淡，看不清是＋还是－'), ('5', ''), '')}
+            0x54: (('6＋1', ''), ('9', ''), ''), 0xff: (('8□3', '竖画很淡，看不清是＋还是－'), ('5', ''), '')}
 def chat_json(messages, schema, name, timeout=60, **kw):
     images = [p for p in messages[1]['content'] if p['type'] == 'image_url']
     data = base64.b64decode(images[0]['image_url']['url'].split(',', 1)[1])
@@ -49,9 +50,10 @@ def chat_json(messages, schema, name, timeout=60, **kw):
     left = zlib.decompress(idat)[1]
     with open(counter, 'a+') as f:
         f.write('%s %d %d %d %d %d %s\\n' % (name, len(images), left, *struct.unpack('>II', data[16:24]), len(data), ','.join(sorted(set(kinds)))))
-        f.seek(0); index = len(f.read().splitlines())
+        f.seek(0); seen = [int(line.split()[2]) for line in f.read().splitlines()]; index = len(seen)
     with open('%s.%d.png' % (counter, index), 'wb') as f: f.write(data)
-    if left == 0x4c: raise family_llm.LLMDraftError('模型服务连接失败或超时；原件未改动，请重试或手动记录')
+    # 0x4c 每次都失败；0x54 只有第一次失败，家长再点一次就读到（核失败后的一次重试）
+    if left == 0x4c or left == 0x54 and seen.count(0x54) == 1: raise family_llm.LLMDraftError('模型服务连接失败或超时；原件未改动，请重试或手动记录')
     (q, qu), (a, au), marks = RECEIPTS[0xff if left > 200 else left]
     return dict(question=dict(text=q, unclear=qu), answer=dict(text=a, unclear=au), marks=marks)
 family_llm._chat_json = chat_json
@@ -80,7 +82,7 @@ runpy.run_path('demo.py', run_name='__main__')`;
 }
 
 // 每张虚构图左半的灰度不同（假模型据此认图）；240 宽那张仍是 0x40，放大图逐点核对不变。
-const LEFT = {240: 0x40, 260: 0x44, 280: 0x48, 300: 0x4c, 220: 0x50};
+const LEFT = {240: 0x40, 250: 0x40, 260: 0x44, 280: 0x48, 300: 0x4c, 220: 0x50, 270: 0x54};
 function pngOf(w, h, left = LEFT[w] ?? 0x40) {
   const crc = buf => zlib.crc32(buf) >>> 0;
   const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const body = Buffer.concat([Buffer.from(type), data]);
@@ -206,6 +208,8 @@ async function proof(p, name) {
         };
         const status = async () => (await now('[data-manual-read-status]', el => el.innerText())) || '';
         const clearPhoto = async () => { await panel.locator('[data-manual-photo-clear]').click(); await stage.waitFor({state: 'detached'}); };
+        // 同一个输入框（按元素句柄，不重新查找）此刻是否仍在页面上、仍是焦点，以及值和光标
+        const focusOf = el => el.evaluate(e => ({connected: e.isConnected, focused: e === document.activeElement, value: e.value, caret: [e.selectionStart, e.selectionEnd]}));
 
         // A. 原图 5−2、孩子写 3；假回执读成 5＋2/3。选图、拖框、放大都不读；明确点一次才读一次。只改题面，原答 3 与原图、范围原样。
         const photoA = await pick(240, '虚构减法.png');
@@ -362,12 +366,18 @@ async function proof(p, name) {
         // 主页顶部“当前孩子”切换（原入口）；录入区随之换成另一孩子自己的草稿
         await p.locator('[data-child-filter="child-2"]').first().click();
         await eventually(async () => await panel.locator('[data-wrong-child]').inputValue() === '示例小宇' && await panel.locator('[data-manual-stage]').count() === 0, 'switched child');
+        // 小宇这边正用键盘填科目：星星迟到的读回既不写进小宇的栏，也不拆掉这个输入框、不抢焦点
+        await field('subject').click();
+        await p.keyboard.type('科学');
+        const otherChild = await field('subject').elementHandle();
         release();
         await eventually(async () => (await modelCalls()).length === before + 1, 'held read reached the fake once');
         await delay(300);
         assert.equal(await field('text').inputValue(), '');
         assert.equal(await field('answer').inputValue(), '');
         assert.equal(await panel.locator('[data-manual-stage]').count(), 0, 'no photo crossed to the other child');
+        assert.deepEqual(await focusOf(otherChild), {connected: true, focused: true, value: '科学', caret: [2, 2]}, 'the other child keeps its field, focus and text');
+        await field('subject').fill('');
         await p.locator('[data-child-filter="child-1"]').first().click();
         await eventually(async () => await field('text').inputValue() === '7－4', 'the original child keeps its own read draft');
         assert.equal(await field('answer').inputValue(), '3');
@@ -423,6 +433,123 @@ async function proof(p, name) {
         assert.equal(sha(await (await p.request.get(new URL(turnedSrc, host.url).href)).body()), sha(rotated), 'the rotated original bytes are kept');
         await turnedCard.locator('[data-manual-fix-cancel]').click();
         assert.equal((await modelCalls()).length, before + 1, 'saving and reopening never read');
+
+        // I. 真实键盘与焦点（读图两次异步更新）：点“读这道题”后原图上传被扣住，家长已在题面用键盘打出 5-，焦点就在题面；
+        //    放行上传：页面进入“正在读”，读图请求也已送到后台（假模型已读完），只扣住给页面的读回——还是原来那个输入框、仍有焦点，
+        //    不重新点、不等重绘，直接再按 2；放行读回：题面精确是 5-2（读到的 5＋2 只放进“用读到的替换”），空着的原答自动填 3，
+        //    焦点与光标仍在原处；保存后列表里就是 5-2 / 3。
+        const latch = () => { let open; const shut = new Promise(r => open = r); return {shut, open}; };
+        let upGate = latch(), upSeen = latch(), backGate = latch(), backSeen = latch(), uploads = 0;
+        await p.route('**/api/upload', async route => { uploads++; upSeen.open(); await upGate.shut; return route.continue(); });
+        await p.route('**/api/wrong/read', async route => { const resp = await route.fetch(); backSeen.open(); await backGate.shut; return route.fulfill({response: resp}); });
+        before = (await modelCalls()).length;
+        let asks = requests.length;
+        await pick(250, '虚构键盘.png');
+        await frame([0.1, 0.2], [0.6, 0.7]);
+        await panel.locator('[data-manual-read]').click();
+        await upSeen.shut;  // 原图上传已发出、被扣住：确定处在“正在保存原图”这一段
+        assert.match(await status(), /正在保存原图/);
+        await field('text').click();
+        await p.keyboard.type('5-');
+        const typed = await field('text').elementHandle();
+        assert.deepEqual(await focusOf(typed), {connected: true, focused: true, value: '5-', caret: [2, 2]});
+        upGate.open();
+        await backSeen.shut;  // 上传已送达、页面已改成“正在读”，读图请求已在后台读完；读回仍扣着
+        assert.match(await status(), /正在读这道题/);
+        assert.deepEqual([requests.length, (await modelCalls()).length], [asks + 1, before + 1]);
+        assert.deepEqual(await focusOf(typed), {connected: true, focused: true, value: '5-', caret: [2, 2]}, 'the upload finishing keeps the same field, focus and caret');
+        assert.equal(await panel.locator('[data-manual-save][disabled]').count(), 1, 'this box is being read: no save yet');
+        await p.keyboard.press('2');
+        assert.equal((await focusOf(typed)).value, '5-2', 'the next key lands in the same field without refocusing');
+        backGate.open();
+        await eventually(async () => await field('answer').inputValue() === '3', 'the empty answer is filled by the receipt');
+        assert.deepEqual(await focusOf(typed), {connected: true, focused: true, value: '5-2', caret: [3, 3]}, 'the receipt keeps the same field, focus and caret');
+        assert.equal(await field('text').inputValue(), '5-2', 'the typed question is not replaced by the read 5＋2');
+        assert.match(await status(), /没有被覆盖/);
+        assert.equal(await panel.locator('[data-manual-read-apply]').count(), 1);
+        assert.match(await panel.locator('[data-manual-read-marks]').innerText(), /红叉/);
+        await p.keyboard.type('=');  // 读回之后接着打字仍进同一个输入框（读回当刻已核为精确 5-2）
+        assert.equal((await focusOf(typed)).value, '5-2=');
+        await p.keyboard.press('Backspace');
+        assert.equal(uploads, 1);
+        await panel.locator('[data-manual-save]').click();
+        await panel.locator('[data-manual-msg]', {hasText: '已保存'}).waitFor();
+        const keyed = p.locator('[data-wrong-record]', {hasText: '题面：5-2'});
+        await keyed.waitFor();
+        assert.equal(await keyed.count(), 1);
+        assert.match(await keyed.innerText(), /学生原答：3/);
+
+        // J. 读图失败后的一次重试（同一张照片、同一框）：第一次读回扣住时，家长在题面用键盘打 61、把光标移到中间，用拼音合成 jian；
+        //    失败回执到达只改提示和按钮：还是同一个输入框、焦点、光标，拼音仍在合成，选字后是 6减1。再点一次“读这道题”
+        //    （原图不重传：同一原件、同一框），这次读回扣住时家长在原答里写 4；读回到达，两栏都是家长写的，都不被覆盖
+        //    （读到的 6＋1/9 另放“用读到的替换”），焦点与光标留在原答。假模型正好两次：失败不自动重试。
+        backGate = latch(); backSeen = latch();
+        before = (await modelCalls()).length; asks = requests.length;
+        const uploadsBefore = uploads;
+        await pick(270, '虚构重试.png');
+        await frame([0.1, 0.1], [0.5, 0.5]);
+        await panel.locator('[data-manual-read]').click();
+        await backSeen.shut;  // 第一次读：后台已失败，页面还没收到
+        await field('text').click();
+        await p.keyboard.type('61');
+        await p.keyboard.press('ArrowLeft');
+        const composing = await field('text').elementHandle();
+        await composing.evaluate(el => { window.composition = []; for (const k of ['compositionstart', 'compositionend']) el.addEventListener(k, e => window.composition.push(k + ':' + e.data)); });
+        const ime = await p.context().newCDPSession(p);
+        await ime.send('Input.imeSetComposition', {text: 'jian', selectionStart: 4, selectionEnd: 4});
+        assert.deepEqual(await focusOf(composing), {connected: true, focused: true, value: '6jian1', caret: [5, 5]});
+        backGate.open();
+        await eventually(async () => /不会自动重试/.test(await status()), 'the failure is shown');
+        assert.equal(await panel.locator('[data-manual-read]:not([disabled])').count(), 1, 'the same box can be read again');
+        assert.deepEqual(await focusOf(composing), {connected: true, focused: true, value: '6jian1', caret: [5, 5]}, 'the failure keeps the same field, focus, caret and the pinyin being composed');
+        await ime.send('Input.insertText', {text: '减'});
+        assert.deepEqual(await focusOf(composing), {connected: true, focused: true, value: '6减1', caret: [2, 2]});
+        assert.deepEqual(await p.evaluate(() => window.composition), ['compositionstart:', 'compositionend:减'], 'one uninterrupted composition');
+        backGate = latch(); backSeen = latch();
+        await panel.locator('[data-manual-read]').click();
+        await backSeen.shut;
+        await field('answer').click();
+        await p.keyboard.type('4');
+        const answered = await field('answer').elementHandle();
+        backGate.open();
+        await eventually(async () => /没有被覆盖/.test(await status()), 'the retried read arrived');
+        assert.deepEqual(await focusOf(answered), {connected: true, focused: true, value: '4', caret: [1, 1]}, 'the retry receipt keeps the answer field, focus and caret');
+        assert.equal(await field('text').inputValue(), '6减1', 'the typed question is not replaced by the read 6＋1');
+        assert.equal(await panel.locator('[data-manual-read-apply]').count(), 1);
+        assert.equal((await modelCalls()).length, before + 2, 'one failure and one explicit retry, never an automatic one');
+        assert.equal(requests.length, asks + 2);
+        assert.deepEqual(requests[asks + 1], requests[asks], 'the retry reads the same uploaded original and the same box');
+        assert.equal(uploads, uploadsBefore + 1, 'the original is uploaded once for both reads');
+        await ime.detach();
+        await panel.locator('[data-manual-save]').click();
+        await panel.locator('[data-manual-msg]', {hasText: '已保存'}).waitFor();
+        const retried = p.locator('[data-wrong-record]', {hasText: '题面：6减1'});
+        await retried.waitFor();
+        assert.match(await retried.innerText(), /学生原答：4/);
+
+        // K. 读取中把同一张照片重新选一次、在同一位置重新框（原来那份照片与框都已失效）：旧读回作废，空着的原答也不被它填；
+        //    家长此时在新框的题面用键盘打字，旧读回到达不拆这个输入框、不抢焦点，新框可以另读。
+        backGate = latch(); backSeen = latch();
+        before = (await modelCalls()).length;
+        const samePhoto = await pick(220, '虚构同图.png');
+        await frame([0.1, 0.1], [0.5, 0.5]);
+        await panel.locator('[data-manual-read]').click();
+        await backSeen.shut;
+        await pick(220, '虚构同图.png', false, {bytes: samePhoto, mimeType: 'image/png', natural: [220, 160]});
+        await frame([0.1, 0.1], [0.5, 0.5]);
+        await field('text').click();
+        await p.keyboard.type('7-4');
+        const reframed = await field('text').elementHandle();
+        backGate.open();
+        await eventually(async () => /没有采用/.test(await status()), 'the receipt for the earlier pick is dropped');
+        assert.deepEqual(await focusOf(reframed), {connected: true, focused: true, value: '7-4', caret: [3, 3]}, 'the dropped receipt keeps the field, focus and caret');
+        assert.equal(await field('answer').inputValue(), '', 'a receipt for the photo as first picked never fills the re-picked one');
+        assert.equal(await panel.locator('[data-manual-read]:not([disabled])').count(), 1, 'the new box can be read');
+        assert.equal((await modelCalls()).length, before + 1);
+        await p.unroute('**/api/upload');
+        await p.unroute('**/api/wrong/read');
+        await clearPhoto();
+        await field('text').fill('');
 
         await proof(p, `region-read-${width}-list`);
         assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'no horizontal overflow');
