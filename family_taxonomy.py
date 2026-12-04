@@ -9,7 +9,7 @@ summarize/replay），本模块不选题、不判题、不推断掌握：只核�
 每道题显示前先登记“已出示”；同孩历次诊断的出示/作答/说明/再试痕迹跨诊断、跨更正保留，独立新题只认从没见过的题。
 原错题更正后，旧诊断里DeepTutor已判定的作答经原repair_question(void)作废（组件不可用时记“待作废”）。
 家庭SQLite是唯一主数据；上游“掌握/推断掌握”只作本轮线索原样留存，不写成孩子掌握事实。"""
-import hashlib, json, os, re, sqlite3, time, unicodedata
+import datetime, hashlib, json, os, re, sqlite3, time, unicodedata
 from pathlib import Path
 
 import family_deeptutor
@@ -68,6 +68,107 @@ def pending_reason(note):
 def topics_stale(note):
     """识别更正过：旧题面下的知识点提示与AI结论只作历史，核定仍错也不复用。"""
     return any(line.startswith(CORRECTED_PREFIX) for line in str(note or '').split('\n'))
+
+
+# 订正/复测与原错题的当前依据（AC08/AC13）：错题本（family_agenda.day_view）与学习进展（app.learning_view）同一派生。
+# 识别更正真正改了题面/原答之后，之前保存的订正/复测只作历史、不算当前完成；家长核定（仍错/不算错/保留待核）和日期、标题、
+# 关联等管理性修改不改依据。依据只读原 revisions 与跟进记录本身，不新增列、表或迁移，不调模型或 DeepTutor，不推断掌握。
+FOLLOWUP_STATES = {'订正': '已订正', '复测': '已复测', '独立复测': '已复测'}
+_MARKS = (PENDING_PREFIX, VERDICT_PREFIX, CORRECTED_PREFIX)
+
+
+def basis_text(note):
+    """原错题正文本身（题面、原答等）：去掉待核、家长核定、识别已更正这些管理标注行和空白；只有它变了才是改了原题或原作答。"""
+    return '\n'.join(s for s in (line.strip() for line in str(note or '').split('\n')) if s and not s.startswith(_MARKS))
+
+
+def _moment(value, end=False):
+    """保存时间（ISO）；只有日期的旧值无法定到时刻，end=True 时按当天最晚算；读不出为 None（不能证明先后）。"""
+    text = value.strip() if isinstance(value, str) else ''
+    try:
+        moment = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return moment + datetime.timedelta(days=1, microseconds=-1) if end and len(text) == 10 else moment
+
+
+def _after(saved, since):
+    """跟进最初保存的时间能证明晚于原错题当前依据开始的时间；任一读不出或无法比较即不能证明。"""
+    a, b = _moment(saved), _moment(since, end=True)
+    return a is not None and b is not None and (a.tzinfo is None) == (b.tzinfo is None) and a > b
+
+
+def _versions(kept):
+    return [v if isinstance(v, dict) else None for v in (_loads(previous) for previous, _ in kept)]
+
+
+def _loads(text):
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _basis_since(record, kept):
+    """这条原错题当前题面/原答依据开始的时间（原值）；从未改过依据为 None。kept 是它的 revisions（previous, changed）按先后。
+    相邻两版正文本身不同（或旧版读不出）即改了依据，取那次修订的时间；最早可见的一版已是识别更正后的，取它的保存时间。"""
+    chain = _versions(kept) + [record]
+    since = (chain[0].get('created') or '') if chain[0] is not None and topics_stale(chain[0].get('note')) else None
+    for i, (_, changed) in enumerate(kept):
+        before, after = chain[i], chain[i + 1]
+        if before is None or after is None or basis_text(before.get('note')) != basis_text(after.get('note')):
+            since = changed or ''
+    return since
+
+
+def followup_history(conn, records):
+    """只读：识别更正过的原错题（topics_stale）在当前题面/原答依据开始之前保存的订正/复测编号，只作历史。跟进按它自己最早
+    一版的保存时间（改过的记录 created 会变，最初的在第一条修订的旧版里）；时间或旧版读不出即不能证明在更正之后。
+    更正之后新保存的订正或独立复测照常算当前；从未识别更正的错题不读修订、照旧。不建表、不写。"""
+    follow = {}
+    for r in records:
+        if r.get('followup_kind') in FOLLOWUP_STATES and r.get('related_record_id') is not None:
+            follow.setdefault(r['related_record_id'], []).append(r)
+    corrected = [r for r in records if r['id'] in follow and r.get('source') == WRONG_SOURCE and topics_stale(r.get('note'))]
+    if not corrected:
+        return set()
+    ids = [r['id'] for r in corrected] + [f['id'] for r in corrected for f in follow[r['id']]]
+    kept = {}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='revisions'").fetchone():
+        for start in range(0, len(ids), 500):
+            part = ids[start:start + 500]
+            for row in conn.execute('SELECT record_id,previous,changed FROM revisions WHERE record_id IN (%s) ORDER BY id'
+                                    % ','.join('?' * len(part)), part):
+                kept.setdefault(row[0], []).append((row[1], row[2]))
+    out = set()
+    for r in corrected:
+        since = _basis_since(r, kept.get(r['id'], []))
+        if since is None:
+            continue
+        for f in follow[r['id']]:
+            first = _versions(kept[f['id']][:1])[0] if kept.get(f['id']) else f
+            if not _after((first or {}).get('created'), since):
+                out.add(f['id'])
+    return out
+
+
+def mark_followup_basis(conn, records):
+    """同一批记录上把 followup_history 的订正/复测标 followup_basis='history'（只读视图，网页与 Mac 同一读法）；原记录不改。"""
+    history = followup_history(conn, records)
+    for r in records:
+        if r['id'] in history:
+            r['followup_basis'] = 'history'
+    return history
+
+
+def followup_state(note, followups):
+    """一条原错题的唯一当前状态：待核/家长核定不算错优先；否则当前依据下（不是 followup_basis='history'）按保存先后最后一条
+    订正/复测；没有就是待订正。followups 已按 (created, id) 排好；旧尝试仍留在历史里，只是不当当前完成或掌握。"""
+    now = [f for f in followups if f.get('followup_basis') != 'history']
+    state = FOLLOWUP_STATES[now[-1]['followup_kind']] if now else '待订正'
+    return {'pending': '待核', 'not_wrong': '不算错'}.get(basis_state(note), state)
+
+
 RETRY_SOURCE = '知识点诊断·新题再试'
 DIAG_LIMIT = 8  # createSession的limit；confirm用上游DEFAULT_CONFIRM=3（连续答对3题）
 ANSWER_MAX = 500  # 原答字数上限：超长整笔400拒收，不截断后再保存、比对或交判定
