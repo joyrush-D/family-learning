@@ -925,7 +925,7 @@ def _school_separate_lessons(proposals, evidence, pending=(), tasks=()):
     return out,marks
 
 
-def _school_separate_outcomes(proposals, evidence, native_refs=(), source_later=None):
+def _school_separate_outcomes(proposals, evidence, native_refs=(), source_later=None, recall_blocked=()):
     """An explicit independent outcome in an item's own original gets its own action, from the original's words.
 
     The outcome is a run of the item's home original (the cited text message holding its verified quote) starting at a part
@@ -950,6 +950,8 @@ def _school_separate_outcomes(proposals, evidence, native_refs=(), source_later=
     withdrawal or new version), or a later one of the same publisher cannot be read whole (recalled, unread, not text). Those
     are read in the batch and in source_later: the source's own stored messages after the batch, which a claimed retry no longer
     regroups (a correction four minutes later is another batch); an omitted run is compiled only when the caller gave them.
+    Nor is a home in recall_blocked: the caller's refs of originals whose own native sender later recalled an opaque message
+    (_school_recall_blocked), a service-only uncertainty that cancels nothing and is never shown to the model.
     Returns the proposals and marks: index -> dict(receipt, split) for a cleaned one, dict(formed) for a formed one.
     """
     from family_agenda import deadlines,sent_day
@@ -958,6 +960,7 @@ def _school_separate_outcomes(proposals, evidence, native_refs=(), source_later=
     plain=lambda value:_school_plain(value or '')
     def unsplit(reason):return AgentError(reason+'，整批保留重试',code='school_action_coverage')
     def unsettled(home,forms):  # Another original names the object, or a later one of the same publisher is not read whole.
+        if home.get('ref') in (recall_blocked or ()):return True  # its own native sender later recalled an opaque message
         inner={plain(f.strip('《》')) for f in forms}-{''}
         publisher=home.get('publisher') if isinstance(home.get('publisher'),str) and home['publisher'].strip() else None
         for e in list(evidence)+list(source_later or ()):
@@ -2752,6 +2755,12 @@ class Store:
                     raise AgentError('原学校记录或家长决定已变化，补漏结果未保存；原记录保留。',409,'school_history_stale')
             if school_context:
                 source,values=school_context
+                # A compiled independent split is not saved once its original's own native sender recalled an opaque message
+                # after it, even one arriving during the model call: the same bounded retry, before anything is written.
+                split_refs={f['ref'] for f in ((item.get('plan') or {}).get('school_split_from') for item in items)
+                            if isinstance(f,dict) and isinstance(f.get('ref'),str)}
+                if split_refs and split_refs&_school_recall_blocked(c,source['id'],values):
+                    raise AgentError('原消息的发送人随后撤回了一条消息，拆出的独立事项未保存，整批保留重试',code='school_action_coverage')
                 originals=[dict(ref='message:'+source['id']+':'+v['id'],text=v['text'],time=v['time'],
                     publisher=_publisher_cross_channel(self, source, v, c),kind=v['kind'],content_incomplete=v['unread'],message_order=v.get('message_order','')) for v in values]
                 for original,v in zip(originals,values):
@@ -8051,6 +8060,34 @@ def _school_native_later_text(entry,later):
     return all(re.fullmatch(r'[0-9]{1,40}',o) for o in order) and int(order[1])>int(order[0])
 
 
+def _school_recall_blocked(c,source_id,values):
+    """Refs of the batch's originals whose own native sender withdrew an opaque message after them in the same source.
+
+    A recall (kind 'recalled', read or unread) does not say what it took back, so any earlier original of that sender may be
+    the withdrawn one: no independent outcome is compiled from it (the existing bounded retry), and nothing is cancelled.
+    Read from the batch's own raw values and the source's stored rows after the batch's first (at most 200, as source_later),
+    for the service only, never the model. One sender is the same non-empty native sender_id, never a publisher or alias;
+    both times must parse and the recall be later, within one stored second only by both digit message_orders, its greater.
+    """
+    ids=[v['id'] for v in values]
+    first=c.execute('SELECT MIN(rowid) FROM agent_messages WHERE source_id=? AND id IN ('+','.join('?'*len(ids))+')',
+                    (source_id,*ids)).fetchone()[0] or 0
+    sender=lambda m:m.get('sender_id') if type(m.get('sender_id')) in (str,int) and str(m.get('sender_id')).strip() else None
+    recalls=[m for m in list(values)+[json.loads(r['payload']) for r in c.execute(
+                 'SELECT payload FROM agent_messages WHERE source_id=? AND rowid>? ORDER BY rowid LIMIT 200',(source_id,first))]
+             if isinstance(m,dict) and m.get('kind')=='recalled' and sender(m) is not None]
+    blocked=set()
+    for v in values:
+        for r in recalls:
+            if sender(v) is None or sender(r)!=sender(v):continue
+            try:gap=(dt.datetime.fromisoformat(r['time'])-dt.datetime.fromisoformat(v['time'])).total_seconds()
+            except (KeyError,ValueError,TypeError):continue
+            order=[str(m.get('message_order') or '') for m in (v,r)]
+            if gap>0 or not gap and all(re.fullmatch(r'[0-9]{1,40}',o) for o in order) and int(order[1])>int(order[0]):
+                blocked.add('message:'+source_id+':'+v['id']);break
+    return blocked
+
+
 # Only orders a step after the pointed-back object (朗读完成后还要…, 练习做完以后也请…); it names no object of its own.
 _SCHOOL_NATIVE_AFTER=r'(?:完成|做完|读完|写完|背完)\s*(?:之|以)?后'
 
@@ -9048,7 +9085,7 @@ def _school_older_than_adopted(evidence,school_tasks):
     return False
 
 
-def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_goals=None, school_tasks=(),school_existing=None,school_rewrite=(),school_revisable=None,school_later=None,school_pending=(),school_saved_same=False):
+def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_goals=None, school_tasks=(),school_existing=None,school_rewrite=(),school_revisable=None,school_later=None,school_pending=(),school_saved_same=False,school_recall_blocked=()):
     original_pointers=[]
     if mode == 'school':
         original_pointers=[item for e in evidence if (item:=_school_ack_original(e))]
@@ -9097,8 +9134,10 @@ def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_
     split_marks={}
     if routing and not historical:
         # An explicit independent outcome the reply merged into another proposal is given its own action from the original.
-        # school_later (the source's own later stored messages) only guards that compile; the model never sees it.
-        result['proposals'],split_marks=_school_separate_outcomes(result['proposals'],evidence,{a['ref'] for a in native_actions},source_later=school_later)
+        # school_later (the source's own later stored messages) and school_recall_blocked (originals whose own native sender
+        # later recalled an opaque message) only guard that compile; the model never sees them.
+        result['proposals'],split_marks=_school_separate_outcomes(result['proposals'],evidence,{a['ref'] for a in native_actions},
+                                                                  source_later=school_later,recall_blocked=school_recall_blocked)
         # So is a lesson assessment its own original sets on its own day (周五课堂听写), whatever item the reply put it in.
         result['proposals'],lesson_marks=_school_separate_lessons(result['proposals'],evidence,school_pending,school_tasks)
         for key,mark in lesson_marks.items():split_marks.setdefault(key,mark)
@@ -11851,8 +11890,9 @@ def run_once(app, now=None):
                         related_messages=related[row['id']], attachments=view['attachments'],
                         kind=row['kind'], content_incomplete=row['unread'], message_order=row.get('message_order', '')) for row, view in zip(values, views)]
                     # The source's own stored messages after this batch's first (at most 200), never sent to the model: a
-                    # claimed retry keeps its grouping, so a later correction, recall or version is read here before the program
-                    # compiles an outcome from these originals (_school_separate_outcomes).
+                    # claimed retry keeps its grouping, so a later correction or version is read here before the program
+                    # compiles an outcome from these originals (_school_separate_outcomes). An opaque recall is matched only by
+                    # its own native sender (_school_recall_blocked), never by a shared publisher alias, and stays service-only.
                     ids = {row['id'] for row in values}
                     with store._db() as c:
                         first = c.execute('SELECT MIN(rowid) FROM agent_messages WHERE source_id=? AND id IN (' + ','.join('?' * len(ids)) + ')',
@@ -11861,13 +11901,14 @@ def run_once(app, now=None):
                                       publisher=_publisher_cross_channel(store, source, m), kind=m.get('kind', 'text'), content_incomplete=m.get('unread', False),
                                       attachments=[]) for m in (json.loads(r['payload']) for r in c.execute(
                                           'SELECT payload FROM agent_messages WHERE source_id=? AND rowid>? ORDER BY rowid LIMIT 200', (source['id'], first)))
-                                 if m['id'] not in ids]
+                                 if m['id'] not in ids and m.get('kind') != 'recalled']
+                        recall_blocked = _school_recall_blocked(c, source['id'], values)
                     budget -= 1
                     try:
                         pending_seen = school_pending_targets(store,source['child_id'])
                         proposals = _select('school', evidence, profiles[source['child_id']], as_of=now.date().isoformat(), data_path=store.data,
                                             school_goals=goals.school_candidates(source['child_id']),school_tasks=school_targets(app,store,source['child_id'],shared=True,evidence=[e['text'] for e in evidence]),
-                                            school_later=later,school_pending=pending_seen)
+                                            school_later=later,school_recall_blocked=recall_blocked,school_pending=pending_seen)
                         _stamp_pending_seen(proposals,pending_seen)
                         anchors = {entry['ref']: entry for entry in evidence}
                         for item in proposals:
