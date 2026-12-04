@@ -10793,6 +10793,8 @@ def _fold_school_follows(app, store, now):
 
 
 _SCHOOL_DOCUMENT_LINE='内容待补：附件原件尚未读取'
+_SCHOOL_DOCUMENT_DEFERRAL=re.compile(r'按(?:照)?附件(?:《[^》]{1,80}》)?(?:中|里)?的?要求完成[^，,；;。！!？?\n]{1,30}。?')
+_SCHOOL_DOCUMENT_UNREAD_STATUS=re.compile(r'附件(?:《[^》]{1,80}》)?(?:的)?(?:内容|原件)?(?:尚未读取|未读取|未读)[，,][^。；;！!？?\n]{0,60}未知。?')
 
 
 def _school_document_late(store,now):
@@ -10826,13 +10828,16 @@ def _school_document_late(store,now):
         # read; a gap without that provenance (older rows) or with a still-unread sibling keeps every line it has.
         uploads=[u for u in (gap.get('uploads') or []) if u]
         resolved={value.get('upload_id') for value in material if value.get('upload_id')}
-        stems=[re.sub(r'\.[A-Za-z0-9]+$','',str(name)) for name in (gap.get('names') or []) if str(name).strip()]
+        if uploads and not set(uploads)<=resolved: continue  # not the released document yet: no write, gap kept
+        teacher=[str(e.get('text') or '') for e in json.loads(row['evidence'] or '[]')]
         stale=set()
-        if uploads and set(uploads)<=resolved:
-            # Only lines generated while the document was unread and still verbatim (no parent edit), and only those
-            # that speak about this attachment; any other generated or edited line is kept as it is.
+        if uploads:
+            # Only verbatim generated placeholders with no distinct action of their own: a sole "do it per the
+            # attachment" deferral or a one-sentence "attachment unread ... unknown" status. Literal teacher lines,
+            # mixed instructions, dates, actors, negations and parent edits never match and are kept.
             stale={line for line in (gap.get('generated') or [])
-                   if '附件' in line or any(stem and stem in line for stem in stems)}
+                   if not any(line in text for text in teacher)
+                   and (_SCHOOL_DOCUMENT_DEFERRAL.fullmatch(line) or _SCHOOL_DOCUMENT_UNREAD_STATUS.fullmatch(line))}
         with store._db() as c:
             c.execute('BEGIN IMMEDIATE')
             live=c.execute('SELECT * FROM agent_items WHERE id=?',(row['id'],)).fetchone()
