@@ -547,7 +547,7 @@ function manualHTML() {
   return `<div class="wrong-manual-layout"><section class="card wrong-manual" data-manual>
 <div class="wrong-manual-head"><h2>记一笔</h2><select data-wrong-child required aria-label="孩子">${(ctx.children || []).map(c => `<option value="${esc(c.name)}" ${state.child === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><div class="wrong-manual-kinds" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}" ${lockAll}>错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}" ${lockAll}>学习进展</button></div></div>
 <div class="wrong-manual-row"><input data-manual-field="subject" value="${esc(m.subject)}" maxlength="80" placeholder="科目（可不填）" aria-label="科目" ${lockAll}><input type="date" data-manual-field="day" value="${esc(m.day || m.today)}" aria-label="发生日" ${lockAll}></div>
-${m.photoURL && !wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图"><figcaption class="small muted">原图随这条进展原样保存。</figcaption></figure>` : ''}${m.photoURL && wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><div class="task-wrong-stage" data-manual-stage><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图（可拖动框出这一道题）" draggable="false">${m.region ? `<span class="task-wrong-box new" data-manual-region style="left:${m.region.x * 100}%;top:${m.region.y * 100}%;width:${m.region.width * 100}%;height:${m.region.height * 100}%"></span>` : ''}</div><figcaption class="small muted" data-manual-region-status>${esc(m.regionMsg || (m.region ? '已框出这道题；保存时记原图和范围，原图不变。可点“读这道题”得到可改草稿，也可直接手填。' : '可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。'))}</figcaption>${m.region ? `<div class="wrong-manual-actions"><button type="button" data-manual-region-clear>清除框</button><button type="button" data-manual-read ${reading || m.busy || m.transcribing ? 'disabled' : ''}>${reading ? '正在读这道题…' : '读这道题'}</button></div>` : ''}</figure>${m.region ? focusHTML('data-manual-crop', 'new') : ''}${readHTML(m)}` : ''}${wrong ? questionFields : area('observation', '看到的进展或观察', 3)}
+${m.photoURL && !wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图"><figcaption class="small muted">原图随这条进展原样保存。</figcaption></figure>` : ''}${m.photoURL && wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><div class="task-wrong-stage" data-manual-stage><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图（可拖动框出这一道题）" draggable="false">${m.region ? `<span class="task-wrong-box new" data-manual-region style="left:${m.region.x * 100}%;top:${m.region.y * 100}%;width:${m.region.width * 100}%;height:${m.region.height * 100}%"></span>` : ''}</div><figcaption class="small muted" data-manual-region-status>${esc(m.regionMsg || (m.region ? '已框出这道题；保存时记原图和范围，原图不变。可点“读这道题”得到可改草稿，也可直接手填。' : '可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。'))}</figcaption>${m.region ? `<div class="wrong-manual-actions"><button type="button" data-manual-region-clear>清除框</button><button type="button" data-manual-read ${reading || m.busy || m.transcribing ? 'disabled' : ''}>${reading ? '正在读这道题…' : '读这道题'}</button></div>` : ''}</figure>${m.region ? focusHTML('data-manual-crop', 'new') : ''}<div data-manual-read-area>${readHTML(m)}</div>` : ''}${wrong ? questionFields : area('observation', '看到的进展或观察', 3)}
 ${wrong && more ? area('correction', '订正 / 正确做法（可不填）', 1) + area('unknown', '看不清或拿不准时写原因：先存为待核，不算答错', 1) : ''}
 ${m.draft || m.late ? `<div class="wrong-manual-draft">${area('draft', '转写草稿（可改）', 3)}${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}
 ${m.photo ? `<p class="small muted" data-manual-photo-name>照片（原图原样保留）：${esc(m.photo.name)} <button type="button" data-manual-photo-clear>不用这张</button></p>` : ''}${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
@@ -663,6 +663,29 @@ function pickInto(m, owner, input) {
   if (here()) manualPaint();
 }
 function manualPaint() { if (mstate().dragStart) return; const old = root.querySelector('[data-manual-root]'); if (old) { old.innerHTML = manualHTML(); wireManualStage(); wireManualFiles(old); } }
+// 读这道题的几次更新（点读、原图存好开始读、读回或失败）只改读图提示、读/保存按钮和这次确实填入的空栏：读的时候两栏照常可写，
+// 整块重绘会换掉家长正在用的输入框，焦点、光标和拼音合成都会丢，下一个键也落空。新内容仍取自同一份 manualHTML（惰性 template，不加载图片）。
+function readPaint(put = []) {
+  const host = root?.querySelector('[data-manual-root]');
+  if (!host) return;
+  const next = document.createElement('template');
+  next.innerHTML = manualHTML();
+  for (const sel of ['[data-manual-read]', '[data-manual-save]']) {
+    const el = host.querySelector(sel), want = next.content.querySelector(sel);
+    if (el && want) { el.disabled = want.disabled; if (el.textContent !== want.textContent) el.textContent = want.textContent; }
+  }
+  const area = host.querySelector('[data-manual-read-area]'), fresh = next.content.querySelector('[data-manual-read-area]');
+  if (area && fresh && area.innerHTML !== fresh.innerHTML) area.replaceChildren(...fresh.childNodes);  // 提示/替换/批改说明，里面没有输入框
+  for (const k of put) {
+    // 看不清原因填进了还没展开的栏：按原位置补上“订正/看不清”两栏（新栏，没有人在里面输入）
+    if (k === 'unknown' && !host.querySelector('[data-manual-field="unknown"]')) {
+      const add = next.content.querySelectorAll('[data-manual-field="correction"],[data-manual-field="unknown"]'), pair = host.querySelector('.wrong-manual-pair');
+      if (pair && add.length === 2) { pair.after(...add); host.querySelector('[data-manual-more]')?.remove(); }
+    }
+    const el = host.querySelector(`[data-manual-field="${k}"]`);
+    if (el && !el.value.trim()) el.value = mstate()[k];  // 页面上这一栏也空着才写：已打的字、正在合成的拼音都不动
+  }
+}
 async function manualJSON(path, body, timeout = 25000) {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
   try {
@@ -702,37 +725,39 @@ async function manualUpload(m, kind = 'audio') {
 // 点选、拖框、换孩、重开、失败都不调用模型，失败不自动重试。结果只回到当初那份草稿（原孩子、同一张照片、同一个框），
 // 照片或框已换就作废；空栏直接填入，家长已写的栏不覆盖、读到的另放“用读到的替换”；看不清的原因只在“看不清原因”
 // 空着时填入（这样保存即待核，不算答错）；批改痕迹只作说明，不进题面或原答。都只是草稿，保存仍走原手记规则。
+// 读的过程中两栏照常可写：开始、原图存好、读回或失败都只经 readPaint 局部更新，不整块重绘。
 async function manualRead() {
   const m = mstate(), owner = childID, child = state.child, asked = {photo: m.photo, region: m.region};
   if (!asked.photo || !asked.region || readingNow(m) || m.busy || m.transcribing) return;
   const here = () => owner === childID && mstate() === m, same = () => m.photo === asked.photo && m.region === asked.region;
-  Object.assign(m, READ_RESET, {reading: asked, readMsg: '正在保存原图…'}); manualPaint();
-  let id = '', got = null, failed = '';
+  Object.assign(m, READ_RESET, {reading: asked, readMsg: '正在保存原图…'}); readPaint();
+  let id = '', got = null, failed = '', put = [];
   try { id = await manualUpload(m, 'photo'); } catch (error) { failed = error.message; }
   if (id && same()) {
-    m.readMsg = '正在读这道题（通常半分钟左右）…'; if (here()) manualPaint();
+    m.readMsg = '正在读这道题（通常半分钟左右）…'; if (here()) readPaint();
     got = await manualJSON('/api/wrong/read', {child, attachment: id, region: asked.region}, 175000);
   }
   if (m.reading === asked) m.reading = null;
   if (!same()) { if (got && !readingNow(m)) m.readMsg = '照片或框已改，这次读到的没有采用；可再点“读这道题”。'; }
   else if (failed) m.readMsg = failed + '；没有读取。可再点“读这道题”，或直接手填。';
-  else if (got.ok && got.out.attachment === id && got.out.question && got.out.answer) applyRead(m, got.out);
+  else if (got.ok && got.out.attachment === id && got.out.question && got.out.answer) put = applyRead(m, got.out);
   else m.readMsg = (got.lost ? '没有收到读取结果' : got.out.error || '没有读出（' + got.status + '）') + '；不会自动重试。原图和框都在，可再点“读这道题”，或直接手填。';
-  if (here()) manualPaint();
+  if (here()) readPaint(put);
 }
+// 返回这次真正填入的栏（原来是空的），只有这些栏在页面上跟着改。
 function applyRead(m, out) {
-  const filled = v => String(v || '').trim(), hold = {};
-  let applied = false;
+  const filled = v => String(v || '').trim(), hold = {}, put = [];
   for (const [k, v] of [['text', out.question.text], ['answer', out.answer.text]]) {
     if (!v) continue;
-    if (!filled(m[k])) { m[k] = v; applied = true; } else if (m[k].trim() !== v) hold[k] = v;
+    if (!filled(m[k])) { m[k] = v; put.push(k); } else if (m[k].trim() !== v) hold[k] = v;
   }
   const unclear = [out.question.unclear && '题面：' + out.question.unclear, out.answer.unclear && '原答：' + out.answer.unclear].filter(Boolean).join('；');
-  if (unclear && !filled(m.unknown)) { m.unknown = unclear; m.more = true; applied = true; }
-  Object.assign(m, {readHold: Object.keys(hold).length ? hold : null, readMarks: out.marks || '', readUsed: m.readUsed || applied, rev: (m.rev || 0) + 1});
+  if (unclear && !filled(m.unknown)) { m.unknown = unclear; m.more = true; put.push('unknown'); }
+  Object.assign(m, {readHold: Object.keys(hold).length ? hold : null, readMarks: out.marks || '', readUsed: m.readUsed || put.length > 0, rev: (m.rev || 0) + 1});
   m.readMsg = m.readHold ? '读到了，但你已写的栏没有被覆盖；需要时点“用读到的替换”。'
     : unclear ? '已读出草稿；看不清的地方已写进“看不清原因”，这样保存会先存为待核，不算答错。请对照放大图改好再保存。'
-    : applied ? '已读出草稿：请对照放大图核对题面和孩子原答，改好再保存。' : '这一框没有读出文字；可以直接手填，或换个框再读。';
+    : put.length ? '已读出草稿：请对照放大图核对题面和孩子原答，改好再保存。' : '这一框没有读出文字；可以直接手填，或换个框再读。';
+  return put;
 }
 async function manualTranscribe() {
   const m = mstate(), asked = m.audio;
