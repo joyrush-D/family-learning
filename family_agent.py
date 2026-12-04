@@ -10660,11 +10660,14 @@ def _school_document_wait(store,row,evidence):
     reading that can still arrive waits: a worker that already gave up, a document the page path does not own, or a
     candidate whose complete original action is already saved never blocks the notice."""
     plan=json.loads(row['plan'] or '{}')
-    if plan.get('school_original_action'): return None
+    # An action saved while this notice already waited keeps that wait: only the documents themselves, read whole without
+    # the action's own scope, say whether a reading can still arrive (never the action, its adopted marker or a filename).
+    if plan.get('school_original_action') and not plan.get('school_document_wait'): return None
     with store._db() as c:
         files=_school_document_files(c,row)
         if not files: return None
-        complete={value.get('upload_id') for value in _school_pdf(store,c,row) if value.get('upload_id')}
+        unscoped=dict(row,plan=_json({k:v for k,v in plan.items() if k!='school_original_action'}))
+        complete={value.get('upload_id') for value in _school_pdf(store,c,unscoped) if value.get('upload_id')}
         waiting=[]
         for value in files:
             if value['upload_id'] in complete: continue
@@ -10672,6 +10675,33 @@ def _school_document_wait(store,row,evidence):
             if job is not None and job['done'] and str(job['error'] or ''): continue  # the page worker gave up; do not stall
             waiting.append(value)
         return waiting or None
+
+
+def _school_document_read(store,row):
+    """Sorted upload IDs (possibly [] for a text-only action) proving that an original action saved while its notice still
+    waited was read from the current same originals, else None. All of: the cited messages are unchanged (origin basis);
+    every document now attached to them is read whole (current file hash, every page), so no unread sibling or same-name
+    replacement; the action's own anchored uploads are among them; the recorded original reading is the current one with
+    no reading progress in its requirements. Never a filename, a marker or one readable sibling; database and hash only."""
+    plan=json.loads(row['plan'] or '{}');action=plan.get('school_original_action');brief=plan.get('school_task') or {}
+    if not isinstance(action,dict) or not isinstance(action.get('anchors'),list) or not action['anchors']: return None
+    if not all(isinstance(a,dict) and isinstance(a.get('upload_ids'),list) for a in action['anchors']): return None
+    required={i for a in action['anchors'] for i in a['upload_ids']}
+    basis=brief.get('origin_basis');recorded=brief.get('pdf_evidence')
+    if not isinstance(basis,dict) or not basis or required and not (recorded or {}).get('fingerprint'): return None
+    try:
+        with store._db() as c:
+            current=_school_message_basis(_school_material(store,c,row)[0])
+            if any(current.get(ref)!=value for ref,value in basis.items()): return None
+            files={value['upload_id'] for value in _school_document_files(c,row)}
+            unscoped=dict(row,plan=_json({k:v for k,v in plan.items() if k!='school_original_action'}))
+            if not files or not files<={value.get('upload_id') for value in _school_pdf(store,c,unscoped)}: return None
+            scoped=_school_pdf(store,c,row);reading=_pdf_evidence(scoped) or {}
+            if not required<={value.get('upload_id') for value in scoped}: return None
+            if recorded is not None and reading.get('fingerprint')!=recorded.get('fingerprint'): return None
+            if reading.get('reading_progress_in_requirements') or reading.get('reading_progress_in_uncertainties'): return None
+    except (AgentError,ValueError,KeyError,TypeError): return None
+    return sorted(required)
 
 
 def _accept_school_reading(app,store,row,evidence,now,*,original=False):
@@ -10683,6 +10713,24 @@ def _accept_school_reading(app,store,row,evidence,now,*,original=False):
             c.execute("UPDATE agent_items SET title=?,body=?,plan=? WHERE id=? AND state='pending' AND updated=?",
                       (brief.get('title') or row['title'],_school_folded_body(plan,brief.get('goal') or row['body']),_json(plan),row['id'],row['updated']))
         row['title']=brief.get('title') or row['title'];row['body']=_school_folded_body(plan,brief.get('goal') or row['body']);row['plan']=_json(plan)
+    action=plan.get('school_original_action');wait_record=plan.get('school_document_wait') or {}
+    if wait_record and action is not None:
+        # The page receipt mapped this action after the notice began waiting and kept the old plan with its marker. Only the
+        # exact current reading retires that wait, kept as history; the action's own current state then decides (no earlier
+        # state restored, no generic unread gap). A file-backed action short of that proof (same-name replacement, unread
+        # sibling, changed message or reading) writes nothing: it stays for review and the manual accept keeps its refusal.
+        read=_school_document_read(store,row)
+        if read is not None:
+            retired=dict(plan);retired.pop('school_document_wait',None)
+            retired['school_document_wait_retired']=dict(wait_record,retired=now.isoformat(),uploads=read)
+            with store._db() as c:
+                changed=c.execute("UPDATE agent_items SET plan=? WHERE id=? AND state='pending' AND updated=? AND plan=?",
+                                  (_json(retired),row['id'],row['updated'],row['plan'])).rowcount
+            if not changed: return created,failed
+            plan=retired;row['plan']=_json(plan)
+        elif not isinstance(action,dict) or any(not isinstance(a,dict) or a.get('upload_ids') for a in action.get('anchors') or [None]):
+            return created,failed
+        # Otherwise a text-proven partial action whose document is still unread: the real bounded wait below decides.
     if not original:
         waiting=_school_document_wait(store,row,evidence)
         wait_record=plan.get('school_document_wait') or {}
