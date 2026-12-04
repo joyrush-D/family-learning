@@ -5496,10 +5496,121 @@ struct CorrectionSheet: View {
     }
 }
 
-/// 读这道题（AC13）的一次读取：哪张照片、哪个框。回执只回到同一张照片、同一个框；换图或换框后旧读取作废。
-struct RegionAsk: Equatable {
-    let photo: URL
-    let region: CGRect
+/// 读这道题（AC13，原生）的选择与读取身份，并管这一次选图的原件上传编号。不依赖界面：无窗口检查直接运行同一份代码。
+/// - 每次实际选图（picked，即使同一路径）或松开鼠标提交框（framed，即使几何与之前某个框相同）都是一次新选择，选择号只增不减；
+///   新选择当场让活跃读取作废，不靠界面观察回调比较终值（A→B→A 不会因终值相同被当成没变）。
+/// - 每次明确点“读这道题”开一张新票，票号只增不减，记下开票时的选择号与孩子轮次：WorkspaceStore.photoContext（真换孩子才进下一轮，
+///   切走再切回也是新一轮）和孩子编号。选图也记下这一轮，换过孩子后这次选图不再读。回执只在“这张票仍是活跃票、选择号与孩子轮次
+///   都没变”时并入；旧票只清它自己的等待，不清新票，也不改栏里已有的文字。
+/// - 原件按“这一次选图”定上传标识，上传选图时读到的同一份字节：同一次选图的读取重试与保存复用同一编号（服务端按同一标识读回同一原件）；
+///   另一次选图（即使同一路径）是另一份原件。过期选图的上传结果不写进当前选图，不覆盖已记下的编号，也不动活跃票。
+/// - 上传或读取失败只给提示、清自己的等待，不自动重试；换图、换框、重开都不自动读。
+@MainActor
+final class RegionReader: ObservableObject {
+    struct Ticket: Equatable {
+        let id: Int
+        let selection: Int
+        let pick: Int
+        let context: Int
+        let child: String
+    }
+    /// 一次选图的原件：第几次选图、文件、选图时读到的字节（显示、框与上传都按它）、选图时的孩子轮次，及这次选图的上传标识与已存编号。
+    struct Original: Equatable {
+        let pick: Int
+        let url: URL
+        let data: Data?
+        let context: Int
+        let child: String
+        var key: String
+        var id: String?
+    }
+    @Published private(set) var active: Ticket?
+    @Published var note = ""
+    @Published var hold: [String: String] = [:]
+    @Published var marks = ""
+    private(set) var selection = 0
+    private(set) var picks = 0
+    private(set) var issued = 0
+    private(set) var original: Original?
+
+    /// 一次实际选图（即使同一路径）：新的原件身份与上传标识；上一选择的活跃读取、提示与待替换结果作废。
+    func picked(_ url: URL, data: Data?, store: WorkspaceStore, key: String = requestKey()) {
+        picks += 1
+        original = Original(pick: picks, url: url, data: data, context: store.photoContext, child: store.childID, key: key, id: nil)
+        framed()
+    }
+
+    /// 一次实际提交框（即使几何与之前某个框相同）：新选择；上一框的活跃读取、提示与待替换结果作废，栏里已有的文字不动。
+    func framed() {
+        selection += 1
+        active = nil; note = ""; hold = [:]; marks = ""
+    }
+
+    /// 这次选图仍属于当前孩子的这一轮（换过孩子，即使又切回来，也不再用它读）。
+    func owns(_ store: WorkspaceStore) -> Bool { original.map { $0.context == store.photoContext && $0.child == store.childID } ?? false }
+
+    /// 当前选择正在读：同一选择号、同一孩子轮次；换图、换框、换孩子后当场为假。
+    func reading(_ store: WorkspaceStore) -> Bool {
+        guard let a = active else { return false }
+        return a.selection == selection && a.context == store.photoContext && a.child == store.childID
+    }
+
+    func current(_ ticket: Ticket, _ store: WorkspaceStore) -> Bool { active?.id == ticket.id && reading(store) }
+
+    /// 家长明确点“读这道题”：开一张新票，先存（或复用）这次选图的原件，再对这张照片、这个框发一次读取；回执按票核对后才并入。
+    /// fields 取并入时栏里现有的文字，apply 写回并入结果（空栏填入、已写的不覆盖，见 RegionReadMerge）。
+    func read(store: WorkspaceStore, photo: URL, region: CGRect, pixels: CGSize,
+              fields: () -> (text: String, answer: String, unknown: String), apply: (RegionReadMerge) -> Void) async {
+        guard !reading(store), owns(store), let picked = original, picked.url == photo, pixels.width > 0, pixels.height > 0 else { return }
+        issued += 1
+        let ticket = Ticket(id: issued, selection: selection, pick: picked.pick, context: store.photoContext, child: store.childID)
+        let child = store.childName, body = WrongAddSheet.regionBody(region, pixels)
+        active = ticket; note = "正在保存原图…"; hold = [:]; marks = ""
+        let id = await upload(pick: ticket.pick, client: store.client).id
+        var out: PostOutcome?
+        if let id, current(ticket, store) {
+            note = "正在读这道题（通常半分钟左右）…"
+            out = await store.client.readRegion(child: child, attachment: id, region: body)
+        }
+        let ok = current(ticket, store)
+        if active?.id == ticket.id { active = nil }
+        guard ok else {
+            // 旧票：不并入、不改栏里的文字；只有它仍是最近一次明确读取、又读到了结果时才提示一句，不盖住之后那次读取的提示。
+            if out != nil && issued == ticket.id { note = "照片、框或孩子已换，这次读到的没有采用；可再点“读这道题”。" }
+            return
+        }
+        guard let id, let out else { note = "原图没有保存成功，没有读取；可再点“读这道题”，或直接手填。"; return }
+        switch out {
+        case .saved(let object):
+            let now = fields()
+            guard object["attachment"] as? String == id,
+                  let merged = RegionReadMerge.merge(object, text: now.text, answer: now.answer, unknown: now.unknown) else {
+                note = "读到的结果无法核对，没有采用；可再点“读这道题”，或直接手填。"; return
+            }
+            apply(merged); hold = merged.hold; marks = merged.marks; note = merged.note
+        case .refused(_, let message, _):
+            note = message + "；不会自动重试。原图和框都在，可再点“读这道题”，或直接手填。"
+        case .unknown:
+            note = "没有收到读取结果；不会自动重试。原图和框都在，可再点“读这道题”，或直接手填。"
+        }
+    }
+
+    /// 这次选图的原件：已存过就用同一编号；否则用这次选图的上传标识上传选图时读到的那份字节（读不到时才按路径读）。结果只写回同一次
+    /// 选图，不覆盖已记下的编号，也不动活跃票；标识冲突时这次选图下次换新标识。读不到或没存成就停下，不自动重试。
+    func upload(pick: Int, client: WorkspaceClient) async -> (id: String?, stop: WorkspaceStore.PhotoStop?) {
+        guard let o = original, o.pick == pick else { return (nil, .noID) }
+        if let id = o.id { return (id, nil) }
+        let path = o.url.path
+        let sent = await WorkspaceStore.uploadPhotos([o.url], cached: [:], keys: [path: o.key], read: { url in o.data ?? WorkspaceStore.readPicked(url) }) {
+            await client.upload($0, name: $1, key: $2)
+        }
+        if var now = original, now.pick == pick {
+            if now.id == nil, sent.stop == nil, let id = sent.ids.first { now.id = id }
+            if now.key == o.key, sent.keys[path] == nil { now.key = requestKey() }
+            original = now
+        }
+        return (sent.stop == nil ? sent.ids.first : nil, sent.stop)
+    }
 }
 
 /// 读这道题的回执并入草稿（与网页同一规则）：空栏填入；家长已写的栏不覆盖，读到的另放“用读到的替换”；看不清的原因只在
@@ -5573,18 +5684,14 @@ struct WrongAddSheet: View {
     @State var transcribing = false
     @State var voiceNote = ""
     @StateObject var voice = VoiceCapture()
-    /// 读这道题（只在错题本“记一笔”、已框出一道题时）：正在读的那一框、提示、没覆盖的读到结果、批改说明，
-    /// 以及题面/原答/看不清原因里是否用了读到的草稿（保存时如实写来源，不再写“未经模型”）。
-    @State var reading: RegionAsk?
-    @State var readNote = ""
-    @State var readHold: [String: String] = [:]
-    @State var readMarks = ""
+    /// 读这道题（只在错题本“记一笔”、已框出一道题时）：选择与读取身份、这次选图的原件、提示、没覆盖的读到结果与批改说明都在
+    /// RegionReader；readUsed 记题面/原答/看不清原因里是否用了读到的草稿（保存时如实写来源，不再写“未经模型”）。
+    @StateObject var reader = RegionReader()
     @State var readUsed = false
 
     var progress: Bool { item == nil && kind == "progress" }
     func filled(_ v: String) -> Bool { !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    var currentAsk: RegionAsk? { photos.first.flatMap { p in region.map { RegionAsk(photo: p, region: $0) } } }
-    var readingNow: Bool { reading != nil && reading == currentAsk }
+    var readingNow: Bool { reader.reading(store) }
     static func regionBody(_ r: CGRect, _ pixels: CGSize) -> [String: Any] {
         ["x": Double(r.minX), "y": Double(r.minY), "width": Double(r.width), "height": Double(r.height),
          "natural_width": Int(pixels.width), "natural_height": Int(pixels.height)]
@@ -5636,7 +5743,8 @@ struct WrongAddSheet: View {
                     // 视图与探针都正好是原图的实际显示矩形（fitted，靠左上），归一化不含空白边；外层高度仍是220。
                     GeometryReader { g in
                         let size = fitted(img.size, in: g.size)
-                        PhotoFrameStage(image: img, pixels: pixels, region: $region)
+                        // 只在松开鼠标提交有效框时写回（PhotoFrameStage 的提交动作）：在这一动作里推进选择，不靠观察回调比较终值。
+                        PhotoFrameStage(image: img, pixels: pixels, region: Binding(get: { region }, set: { committed($0) }))
                             .frame(width: size.width, height: size.height).probe("wrong-add-photo-stage")
                     }.frame(height: 220)
                     Text(region == nil ? "可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。"
@@ -5649,15 +5757,15 @@ struct WrongAddSheet: View {
                         FlowRow(spacing: 8, lineSpacing: 6) {
                             Button(readingNow ? "正在读这道题…" : "读这道题") { readQuestion() }
                                 .buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(readingNow || save.busy || transcribing).probe("wrong-add-read", text: readingNow ? "reading" : "ready")
-                            if !readHold.isEmpty { Button("用读到的替换") { applyHold() }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-read-apply") }
+                            if !reader.hold.isEmpty { Button("用读到的替换") { applyHold() }.buttonStyle(GroveButtonStyle(kind: .quiet)).probe("wrong-add-read-apply") }
                         }
                     }
-                    if !readNote.isEmpty {
-                        Text(readNote).font(.caption).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).probe("wrong-add-read-note", text: readNote)
+                    if !reader.note.isEmpty {
+                        Text(reader.note).font(.caption).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true).probe("wrong-add-read-note", text: reader.note)
                     }
-                    if !readMarks.isEmpty {
-                        Text("照片上的批改/订正痕迹（只供对照，未填入）：" + readMarks).font(.caption).foregroundStyle(Palette.ink2)
-                            .fixedSize(horizontal: false, vertical: true).probe("wrong-add-read-marks", text: readMarks)
+                    if !reader.marks.isEmpty {
+                        Text("照片上的批改/订正痕迹（只供对照，未填入）：" + reader.marks).font(.caption).foregroundStyle(Palette.ink2)
+                            .fixedSize(horizontal: false, vertical: true).probe("wrong-add-read-marks", text: reader.marks)
                     }
                 }
                 if let a = audio {
@@ -5685,53 +5793,30 @@ struct WrongAddSheet: View {
             if item != nil && recordDay.isEmpty { recordDay = store.view?.today ?? "" }
             voice.finished = { url in audio = url; audioRecorded = true; voiceNote = "" }
         }
-        // 换框或清框：上一框的读图提示、待替换结果与批改说明作废（已在栏里的文字是家长可见的输入，不擦）。
-        .onChange(of: region) { _ in readNote = ""; readHold = [:]; readMarks = "" }
     }
 
-    /// 读这道题：先按同一上传标识存原图（与保存共用这一份原件），再对这张照片、这个框发一次读取；失败不自动重试。
-    /// 回执只回到同一张照片、同一个框、同一个孩子；换了就作废。读到的只是草稿，保存仍走原手记规则。
+    /// 松开鼠标提交了一个有效框（PhotoFrameStage 只在这时写回）：一次实际的新选择，即使几何与之前某个框相同；
+    /// 上一框的活跃读取、提示与待替换结果当场作废，栏里已有的文字不动，也不自动读。
+    func committed(_ r: CGRect?) {
+        region = r
+        reader.framed()
+    }
+
+    /// 读这道题：交给 RegionReader 按这次选图、这个框开一张新票读一次（先存或复用这次选图的原件）；失败不自动重试。
+    /// 回执只并入仍是当前的那张票：换图、换框、换孩子后的旧回执不改栏里的文字。读到的只是草稿，保存仍走原手记规则。
     func readQuestion() {
-        guard item == nil, let ask = currentAsk, pixels.width > 0, pixels.height > 0, !readingNow, !save.busy, !transcribing else { return }
-        let child = store.childName, body = WrongAddSheet.regionBody(ask.region, pixels)
-        reading = ask; readNote = "正在保存原图…"; readHold = [:]; readMarks = ""
+        guard item == nil, let photo = photos.first, let box = region, !save.busy, !transcribing else { return }
         Task {
-            let sent = await WorkspaceStore.uploadPhotos([ask.photo], cached: uploaded, keys: uploadKeys, read: WorkspaceStore.readPicked) {
-                await store.client.upload($0, name: $1, key: $2)
-            }
-            uploaded = sent.cached; uploadKeys = sent.keys
-            let id = sent.stop == nil ? sent.ids.first : nil
-            var out: PostOutcome?
-            if let id, currentAsk == ask {
-                readNote = "正在读这道题（通常半分钟左右）…"
-                out = await store.client.readRegion(child: child, attachment: id, region: body)
-            }
-            if reading == ask { reading = nil }
-            guard currentAsk == ask, store.childName == child else {
-                if out != nil && !readingNow { readNote = "照片或框已改，这次读到的没有采用；可再点“读这道题”。" }
-                return
-            }
-            guard let id, let out else { readNote = "原图没有保存成功，没有读取；可再点“读这道题”，或直接手填。"; return }
-            switch out {
-            case .saved(let object):
-                guard object["attachment"] as? String == id,
-                      let merged = RegionReadMerge.merge(object, text: text, answer: answer, unknown: unknown) else {
-                    readNote = "读到的结果无法核对，没有采用；可再点“读这道题”，或直接手填。"; return
-                }
-                text = merged.text; answer = merged.answer; unknown = merged.unknown
-                readHold = merged.hold; readMarks = merged.marks; readUsed = readUsed || merged.applied; readNote = merged.note
-            case .refused(_, let message, _):
-                readNote = message + "；不会自动重试。原图和框都在，可再点“读这道题”，或直接手填。"
-            case .unknown:
-                readNote = "没有收到读取结果；不会自动重试。原图和框都在，可再点“读这道题”，或直接手填。"
-            }
+            await reader.read(store: store, photo: photo, region: box, pixels: pixels,
+                              fields: { (text: text, answer: answer, unknown: unknown) },
+                              apply: { text = $0.text; answer = $0.answer; unknown = $0.unknown; readUsed = readUsed || $0.applied })
         }
     }
 
     func applyHold() {
-        if let v = readHold["text"] { text = v }
-        if let v = readHold["answer"] { answer = v }
-        readHold = [:]; readUsed = true; readNote = "已换成读到的草稿：请对照放大图核对后再保存。"
+        if let v = reader.hold["text"] { text = v }
+        if let v = reader.hold["answer"] { answer = v }
+        reader.hold = [:]; readUsed = true; reader.note = "已换成读到的草稿：请对照放大图核对后再保存。"
     }
 
     func pick() {
@@ -5754,11 +5839,13 @@ struct WrongAddSheet: View {
 
     func picked(_ result: Result<[URL], Error>) {
         guard case .success(let urls) = result, let first = urls.first else { return }
-        photos = [first]; region = nil; photoImage = nil; pixels = .zero
-        readNote = ""; readHold = [:]; readMarks = ""; readUsed = false
-        if let data = WorkspaceStore.readPicked(first), let rep = NSBitmapImageRep(data: data) {
+        photos = [first]; region = nil; photoImage = nil; pixels = .zero; readUsed = false
+        let data = WorkspaceStore.readPicked(first)
+        if let data, let rep = NSBitmapImageRep(data: data) {
             photoImage = NSImage(data: data); pixels = CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
         }
+        // 一次实际选图（即使同一路径）：新的原件身份与上传标识，显示、框和上传都用这同一份字节；上一选择的读取当场作废。
+        reader.picked(first, data: data, store: store)
     }
     func fitted(_ image: CGSize, in box: CGSize) -> CGSize {
         guard image.width > 0, image.height > 0, box.width > 0, box.height > 0 else { return .zero }
@@ -5809,22 +5896,21 @@ struct WrongAddSheet: View {
     func submit() {
         save.busy = true; save.message = ""; save.conflict = false; save.login = false
         Task {
-            var ids: [String] = []
-            for url in [photos.first, audio].compactMap({ $0 }) {
+            // 照片用这次选图的原件（读这道题已存过就是同一编号）；原音仍按原来的路径缓存。没存成就停下，输入与提交标识原样保留。
+            var photoID = "", audioID = ""
+            if !photos.isEmpty {
+                let sent = await reader.upload(pick: reader.picks, client: store.client)
+                if let stop = sent.stop { return await stopped(stop) }
+                photoID = sent.id ?? ""
+            }
+            if let url = audio {
                 let sent = await WorkspaceStore.uploadPhotos([url], cached: uploaded, keys: uploadKeys, read: WorkspaceStore.readPicked) {
                     await store.client.upload($0, name: $1, key: $2)
                 }
                 uploaded = sent.cached; uploadKeys = sent.keys
-                switch sent.stop {
-                case .unreadable?: save.busy = false; save.message = "读不到所选文件，未保存；输入已保留。"; return
-                case .noID?: save.busy = false; save.message = "原件没有保存成功，未保存；输入已保留，可以重试。"; return
-                case .outcome(let other)?: await store.finish(other, save, done: ""); return
-                case nil: break
-                }
-                ids.append(sent.ids.first ?? "")
+                if let stop = sent.stop { return await stopped(stop) }
+                audioID = sent.ids.first ?? ""
             }
-            let photoID = photos.isEmpty ? "" : ids.first ?? ""
-            let audioID = audio == nil ? "" : ids.last ?? ""
             let today = store.view?.today ?? store.day
             let day = item != nil ? recordDay : store.day.isEmpty || store.day > today ? today : store.day
             let cleanSubject = subject.trimmingCharacters(in: .whitespaces)
@@ -5848,6 +5934,15 @@ struct WrongAddSheet: View {
                 body["task_id"] = item.task_id
             }
             await store.finish(await store.client.post("/api/wrong/save", body), save, done: item == nil ? "错题已记进错题本。" : "错题已记在这份作业下。")
+        }
+    }
+
+    /// 原件没存成：与原来同样的提示（读不到文件 / 没存成可重试 / 服务端回执），输入与提交标识原样保留。
+    func stopped(_ stop: WorkspaceStore.PhotoStop) async {
+        switch stop {
+        case .unreadable: save.busy = false; save.message = "读不到所选文件，未保存；输入已保留。"
+        case .noID: save.busy = false; save.message = "原件没有保存成功，未保存；输入已保留，可以重试。"
+        case .outcome(let other): await store.finish(other, save, done: "")
         }
     }
 }
