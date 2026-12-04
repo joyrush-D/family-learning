@@ -271,11 +271,16 @@ function groveScheduleHTML(v){
   +(s.cancelled?`<p class="small muted">另有 ${s.cancelled} 项安排已取消，未列出。</p>`:'')+'</section>';
 }
 let groveWrongFilter={subject:'',day:'',state:''};
+// 学习进展的科目、记录日筛选只属于当时显示的那个孩子：换了孩子就从“全部”开始，另一个孩子选过的值不带过来。
+let groveLearningFilter={child:'',subject:'',day:''};
+function groveLearningFilterNow(){const id=currentChild()?.id||'';if(groveLearningFilter.child!==id)groveLearningFilter={child:id,subject:'',day:''};return groveLearningFilter}
 // 主卡只显示家长内容（题面、原答、订正、备注、核定）；来源与系统标注不铺在卡片上，待核时给出原因。原文与历史仍可在更正里回看。
 const GROVE_SYSTEM_LINE=/^(家长人工选图记录|家长人工记录|家长从原作业直接记录|家长对照原作答记录|由照片标注生成|判断来源：|原图：|识别已更正（家长）|待核（未判定)/;
 function groveWrongLines(w){const lines=String(w.note||'').split('\n'),body=lines.filter(l=>l.trim()&&!GROVE_SYSTEM_LINE.test(l)).join('\n'),pending=lines.find(l=>l.startsWith('待核（未判定，不计答错或掌握）：'));
  return (body?`<p class="grove-lines">${esc(body)}${w.note_truncated?'…':''}</p>`:'')+(w.state==='待核'&&pending?`<p class="grove-lines" data-wrong-pending>待核：${esc(pending.slice('待核（未判定，不计答错或掌握）：'.length))}（核对前不算答错）</p>`:'')}
-document.addEventListener('change',e=>{const f=e.target.closest('[data-grove-wrong-filter]');if(f){groveWrongFilter[f.dataset.groveWrongFilter]=f.value;render()}});
+document.addEventListener('change',e=>{const f=e.target.closest('[data-grove-wrong-filter]');if(f){groveWrongFilter[f.dataset.groveWrongFilter]=f.value;render();return}
+ // 只改当时显示的那个孩子的筛选；显示的已不是当前孩子（如录入区刚换了孩子、页面还没重绘）时只按当前孩子重绘，所选值不带过去。
+ const l=e.target.closest('[data-grove-learning-filter]');if(l){if(groveLearningFilter.child===(currentChild()?.id||''))groveLearningFilter[l.dataset.groveLearningFilter]=l.value;render()}});
 function groveWrongHTML(v){
  const all=v.wrong||[];if(!all.length)return '<p class="grove-empty-list" data-wrong-empty>还没有记下的错题。</p>';
  // 同一列表按科目、记录日（day）与服务端同一规则得出的状态筛选；每条原记录只显示一次。
@@ -295,13 +300,30 @@ const GROVE_TOPIC_STATES=['待订正','已订正','已复测'];
 function groveWrongTopicHTML(v,w){const cid=currentChild()?.id;
  return cid&&!w.task_id&&v.learning?.pack?.installed===true&&String(w.subject||'').includes('数学')&&GROVE_TOPIC_STATES.includes(w.state)?`<button type="button" data-review-open="${esc(w.id)}" data-review-child="${esc(cid)}" data-grove-wrong-topic="${esc(w.id)}">知识点与练习</button>`:''}
 function groveLearningHTML(v){
- const l=v.learning;
- const focus=groveLearningFocus;
- const bar=focus?`<div class="grove-learning-focus" data-learning-focus-bar><span>只看：<strong>${esc(focus.task_title||'这份作业')}</strong></span><button type="button" data-learning-focus-clear>全部</button></div>`:'';
+ const l=v.learning,cid=currentChild()?.id||'';
+ // 只看这份作业（原作业“核对与进展”→看学习进展）：只对点它时的那个孩子生效，换了孩子不带过去；只列这份作业自己的原错题——
+ // 普通进展和课程记录都不挂在哪份作业上，不列。这时不显示科目/记录日筛选，点“全部”回到完整列表。
+ const focus=groveLearningFocus&&groveLearningFocus.child_id===cid?groveLearningFocus:null;
+ let bar=focus?`<div class="grove-learning-focus" data-learning-focus-bar><span>只看：<strong>${esc(focus.task_title||'这份作业')}</strong></span><button type="button" data-learning-focus-clear>全部</button></div>`:'';
  if(!l)return bar+'<p class="small muted">这一版后台还没有提供学习进展；原错题仍在错题本。</p>';
  const pack=l.pack?.installed?'':'<p class="small muted" data-learning-pack="missing">数学知识包未安装或版本不符：原错题、订正和清单照常可用，暂不能做知识点诊断。</p>';
- const subjects=focus?l.subjects.map(s=>({...s,evidence:(s.evidence||[]).filter(e=>String(e.task_id||'')===String(focus.task_id)),course:[]})).filter(s=>s.evidence.length):l.subjects;
- if(focus&&!subjects.length)return bar+pack+'<p class="grove-empty-list" data-learning-focus-empty>这份作业还没有核对记录。</p>';
+ let subjects=l.subjects;
+ if(focus){
+  subjects=subjects.map(s=>({...s,evidence:(s.evidence||[]).filter(e=>String(e.task_id||'')===String(focus.task_id)),progress:[],course:[]})).filter(s=>s.evidence.length);
+  if(!subjects.length)return bar+pack+'<p class="grove-empty-list" data-learning-focus-empty>这份作业还没有核对记录。</p>';
+ }else if(subjects.length){
+  // 科目、记录日：与错题本同一行简洁下拉，两项可同时选，各自首项“全部…”单独清除。记录日只认原记录已存的 day（卡片上写的那天），
+  // 不是修改时间、照片日期或上方日历选的日子；选项只取当前孩子这次读到的原错题、进展和课程记录，三类同一规则；不在选项里的旧值不再生效。
+  const f=groveLearningFilterNow(),entries=subjects.flatMap(s=>[...(s.evidence||[]),...(s.progress||[]),...(s.course||[])]);
+  const names=subjects.map(s=>s.subject),days=[...new Set(entries.map(e=>e.day).filter(Boolean))].sort().reverse();
+  if(!names.includes(f.subject))f.subject='';if(!days.includes(f.day))f.day='';
+  const opt=(k,list,label,all)=>`<select data-grove-learning-filter="${k}" aria-label="${label}"><option value="">${all}</option>${list.map(x=>`<option value="${esc(x)}"${x===f[k]?' selected':''}>${esc(x)}</option>`).join('')}</select>`;
+  bar=`<div class="grove-filter-row" data-grove-learning-filters>${opt('subject',names,'科目','全部科目')}${opt('day',days,'记录日','全部日期')}</div>`;
+  const keep=e=>!f.day||e.day===f.day;
+  subjects=subjects.filter(s=>!f.subject||s.subject===f.subject).map(s=>({...s,evidence:(s.evidence||[]).filter(keep),progress:(s.progress||[]).filter(keep),course:(s.course||[]).filter(keep)}))
+   .filter(s=>s.evidence.length||s.progress.length||s.course.length);
+  if(!subjects.length)return bar+pack+'<p class="grove-empty-list" data-learning-filter-empty>没有符合筛选的学习记录；换一个科目或日期。</p>';
+ }
  if(!subjects.length)return bar+pack+'<p class="grove-empty-list" data-learning-empty>还没有可核对的学习记录。记下错题或课程记录后，这里按科目列出原记录与知识点线索。</p>';
  return bar+pack+subjects.map(s=>`<section class="grove-subject" data-learning-subject="${esc(s.subject)}"><h2 class="grove-tag">${esc(s.subject)}${s.evidence.length?`<span>${s.evidence.length} 道原错题</span>`:''}</h2>`
   +s.evidence.map(e=>`<article class="grove-card grove-learning" data-learning-record="${esc(e.record_id)}"><div class="grove-learning-head"><strong>${esc(e.title)}</strong><span class="grove-chip${e.state==='待订正'?' is-coral':' is-leaf'}">${esc(e.state||'')}</span></div>`
@@ -986,7 +1008,8 @@ document.addEventListener('click',e=>{
  // Switching the part only shows another list: no re-render, so the selected row's detail and any unsaved input there stay.
  const part=e.target.closest('[data-grove-scope]');if(part){const next=part.dataset.groveScope;if(next!==groveScope){groveScope=next;render()}return}
  const goto=e.target.closest('[data-progress-goto]');
- if(goto){const sec=e.target.closest('[data-detail-progress]'),taskId=sec?.dataset.progressTask||'',taskTitle=sec?.dataset.progressTaskTitle||'';groveLearningFocus=goto.dataset.progressGoto==='learning'&&taskId?{task_id:taskId,task_title:taskTitle}:null;groveTab=goto.dataset.progressGoto;groveDetailOpen=false;render();return}
+ // 从原作业进学习进展只看这份作业：记下是哪个孩子的作业；之前的科目/记录日筛选清掉，这份作业的原错题不会被它挡住，点“全部”就是完整列表。
+ if(goto){const sec=e.target.closest('[data-detail-progress]'),taskId=sec?.dataset.progressTask||'',taskTitle=sec?.dataset.progressTaskTitle||'',cid=currentChild()?.id||'';groveLearningFocus=goto.dataset.progressGoto==='learning'&&taskId?{task_id:taskId,task_title:taskTitle,child_id:cid}:null;if(groveLearningFocus)groveLearningFilter={child:cid,subject:'',day:''};groveTab=goto.dataset.progressGoto;groveDetailOpen=false;render();return}
  if(e.target.closest('[data-learning-focus-clear]')){groveLearningFocus=null;render();return}
  const tab=e.target.closest('[data-grove-tab]');if(tab){groveLearningFocus=null;groveTab=tab.dataset.groveTab;groveDetailOpen=false;render();return}
  const recog=e.target.closest('[data-grove-recognize]');if(recog){const card=recog.closest('[data-wrong-record]'),host=card?.querySelector('[data-grove-fix-host]');if(host)window.FamilyWrongReview?.openFixInline?.(host,Number(recog.dataset.groveRecognize),card.dataset.wrongState||'');return}
