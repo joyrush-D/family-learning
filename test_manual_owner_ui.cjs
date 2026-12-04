@@ -12,6 +12,9 @@
 //    录音中不能换孩子、文字手记。麦克风与 MediaRecorder 用页面内模拟（何时授权、何时交回原音由测试决定），不碰真实麦克风；
 //    原音是虚构的 EBML/webm 文件头字节。本机可能没有 ffprobe：测试服务只对带“ fictional ”标记的虚构录音跳过外部 ffprobe 容器核验，
 //    扩展名与 EBML/webm 文件头仍按原上传规则核对。
+//    录音出错一类（C8–C11，模拟照规范 error → 残段 dataavailable → stop；残段不是可用录音）：明说录音失败，不贴残段、不上传不转写，
+//    不换掉这一条原来已选或录好的原音，麦克风只放开一次；已写文字经原“保存”照常保存、重开仍在，也可再点“口述”重录；什么都没录到的
+//    空段同样。一段只收尾一次：旧录音迟到的事件清不掉下一段的标记、换不掉原音，同一段重复的 stop 不再交回，出错后没再发 stop 也照样放开。
 // 每节单独记通过与否（输出目录 RESULT.json），任一节失败退出码为 1。
 // Usage: FAMILY_TEST_PYTHON=python3.12 PLAYWRIGHT_MODULE=/path/to/playwright [PLAYWRIGHT_CHANNEL=chrome] node test_manual_owner_ui.cjs [out-dir]
 'use strict';
@@ -95,12 +98,13 @@ const key = () => crypto.randomBytes(12).toString('hex');
 
 // 页面内模拟麦克风（在页面脚本之前装好）：getUserMedia 何时回、是否拒绝，录音何时交回原音（ondataavailable/onstop）都由测试决定。
 function MIC() {
-  const mic = window.__mic = {asks: 0, deny: false, gate: null, recorders: []};
+  const mic = window.__mic = {asks: 0, deny: false, gate: null, recorders: [], tracks: []};
   navigator.mediaDevices.getUserMedia = async () => {
     mic.asks++;
     if (mic.gate) await mic.gate;
     if (mic.deny) throw new DOMException('虚构：没有麦克风权限', 'NotAllowedError');
-    const track = {live: true, stop() { this.live = false; }};
+    const track = {live: true, stops: 0, stop() { this.live = false; this.stops++; }};
+    mic.tracks.push(track);
     return {getTracks: () => [track]};
   };
   window.MediaRecorder = class {
@@ -110,7 +114,18 @@ function MIC() {
     stop() { this.stops++; this.state = 'inactive'; }  // 原音不在这里交回：等测试调用 deliver（真实浏览器里 onstop 也在之后才到）
   };
   mic.hold = () => { let open; mic.gate = new Promise(r => open = r); return () => { mic.gate = null; open(); }; };
-  mic.deliver = bytes => { const r = mic.recorders[mic.recorders.length - 1]; r.ondataavailable && r.ondataavailable({data: new Blob([new Uint8Array(bytes)], {type: 'audio/webm'})}); r.onstop && r.onstop(); };
+  const data = (r, bytes) => bytes && r.ondataavailable && r.ondataavailable({data: new Blob([new Uint8Array(bytes)], {type: 'audio/webm'})});
+  // 交回原音：dataavailable 再 stop（[] 是一段什么都没录到的空数据）；at 指定第几台录音机，默认最近一台——指向旧的那台就是迟到的旧事件
+  mic.deliver = (bytes, at = mic.recorders.length - 1) => { const r = mic.recorders[at]; data(r, bytes); r.onstop && r.onstop(); };
+  // 录音出错，照规范的次序：变为 inactive、error、已录的残段（dataavailable）、stop。残段不是可用的录音。
+  // stop:false：出错后浏览器再没发 stop；recording:true：出错后仍停在 recording 的浏览器（要由页面自己停下）。
+  mic.fail = (bytes, {at = mic.recorders.length - 1, stop = true, recording = false} = {}) => {
+    const r = mic.recorders[at];
+    if (!recording) r.state = 'inactive';
+    r.onerror && r.onerror({error: new DOMException('虚构：编码失败', 'UnknownError')});
+    data(r, bytes);
+    if (stop) r.onstop && r.onstop();
+  };
 }
 
 async function seed(url) {
@@ -650,12 +665,177 @@ async function seed(url) {
           const r = await recordWith(`虚构C7-${width}：换孩回来后保存`);
           assert.equal(r.child, '示例星星'); assert.equal(sha(await bytesOf(atts(r)[0])), sha(audio));
         });
+
+        // ---------- 录音出错一类：残段不是录音，失败不写成功 ----------
+        const FAILED = '录音失败，这段没有保留；已写的内容都在，可直接保存，或再点“口述”重录。';
+        const FAILED_KEPT = '录音失败，这段没有保留，原来的音频仍在；已写的内容都在，可直接保存，或再点“口述”重录。';
+        const voiceText = async p => (await panel(p).locator('[data-manual-voice]').innerText()).trim();
+        const tracks = p => mic(p, () => window.__mic.tracks.map(t => t.stops));
+        const recordState = async p => { const b = panel(p).locator('[data-manual-record]'); return [(await b.innerText()).trim(), await b.isDisabled()]; };
+
+        await section('C8 学习进展：录音中编码出错（error → 残段 → stop）：明说录音失败，不贴残段、不转写，麦克风只放开一次；已写的短文字经原“保存”只记这条进展，重开仍在、没有附件；可换孩，也可再点“口述”照常重录', async p => {
+          const post = posted(p);
+          await open(p, 'learning');
+          const note = `虚构C8-${width}：录音出错后仍要保存这句观察`, again = `虚构C8-${width}：出错后重录的一条`;
+          await field(p, 'observation').fill(note);
+          await panel(p).locator('[data-manual-record]').click();
+          await voice(p, '正在录音');
+          await mic(p, b => window.__mic.fail(b), [...webm('C8-residue-' + width)]);
+          await voice(p, '录音失败');
+          const seen = {voice: await voiceText(p), audio: await panel(p).locator('[data-manual-audio-name]').count(), transcribe: await panel(p).locator('[data-manual-transcribe]').count(),
+            record: await recordState(p), savable: !(await panel(p).locator('[data-manual-save]').isDisabled()), text: await field(p, 'observation').inputValue(),
+            tracks: await tracks(p), writes: post.saves() + post.count('/api/transcribe')};
+          assert.deepEqual(seen, {voice: FAILED, audio: 0, transcribe: 0, record: ['口述', false], savable: true, text: note, tracks: [1], writes: 0},
+            'the failed segment is not kept as a recording, the text is, and the microphone is released once');
+          await proof(p, 'C8-voice-failed');
+          // 录音已经收尾：可以换到另一个孩子（那边没有这段、也没有这条提示），换回来文字与提示仍在
+          await toChild(p, 'child-2');
+          await eventually(async () => await panel(p).locator('[data-wrong-child]').inputValue() === '示例小宇', 'switched after the failed recording');
+          assert.deepEqual([await panel(p).locator('[data-manual-audio-name]').count(), await panel(p).locator('[data-manual-voice]').count()], [0, 0], 'the other child\'s entry is untouched');
+          await toChild(p, 'child-1');
+          await eventually(async () => await field(p, 'observation').inputValue() === note, 'the text is still in the first child\'s entry');
+          assert.equal(await voiceText(p), FAILED);
+          await saveAndWait(p, note);
+          assert.deepEqual([post.count('/api/record'), post.count('/api/upload'), post.count('/api/transcribe')], [1, 0, 0], 'only the progress itself is written');
+          const r = await recordWith(note);
+          assert.deepEqual([r.child, atts(r).length], ['示例星星', 0]);
+          // 出错后在同一页再点“口述”：照常录，这一条带上新录的原音
+          await field(p, 'observation').fill(again);
+          await panel(p).locator('[data-manual-record]').click();
+          await voice(p, '正在录音');
+          await panel(p).locator('[data-manual-record]').click();
+          const audio = webm('C8-' + width);
+          await mic(p, b => window.__mic.deliver(b), [...audio]);
+          await panel(p).locator('[data-manual-audio-name]', {hasText: '本次录音'}).waitFor();
+          await saveAndWait(p, again);
+          const r2 = await recordWith(again);
+          assert.equal(atts(r2).length, 1); assert.equal(sha(await bytesOf(atts(r2)[0])), sha(audio), 'the re-recorded original byte for byte');
+          assert.deepEqual([post.count('/api/upload'), post.count('/api/transcribe'), await tracks(p)], [1, 0, [1, 1]], 'only the good recording was uploaded');
+          // 重开：两条进展都在列表里，出错那条没有原件，重录那条有
+          await open(p, 'learning');
+          const card = p.locator(`[data-progress-record="${r.id}"]`), card2 = p.locator(`[data-progress-record="${r2.id}"]`);
+          await card.waitFor(); await card2.waitFor();
+          assert.ok((await card.innerText()).includes(note), 'the saved text after reopening');
+          assert.deepEqual([await card.locator('[data-progress-originals]').count(), await card2.locator('[data-progress-originals]').count()], [0, 1]);
+        });
+
+        await section('C9 错题本：先选好的已有音频、框好的原图不被出错的一段换掉；保存只带原来所选的音频（字节一致）和原图、原框，残段不上传、不转写', async p => {
+          const post = posted(p);
+          await open(p, 'wrong');
+          const text = `虚构C9-${width}：框好的题，口述出错`;
+          await panel(p).locator('[data-manual-audio]').setInputFiles({name: '虚构C9.wav', mimeType: 'audio/wav', buffer: wav});
+          await panel(p).locator('[data-manual-audio-name]', {hasText: '所选音频（未经本页录音）'}).waitFor();
+          const photo = pngOf(240, 160);
+          await panel(p).locator('[data-manual-photo]').setInputFiles({name: '虚构C9.png', mimeType: 'image/png', buffer: photo});
+          const stage = panel(p).locator('[data-manual-stage]');
+          await eventually(async () => (await stage.locator('img').count()) === 1 && (await stage.locator('img').evaluate(i => i.naturalWidth)) === 240, 'photo decoded');
+          await stage.locator('img').scrollIntoViewIfNeeded();
+          const bb = await stage.locator('img').boundingBox();
+          await p.mouse.move(bb.x + bb.width * 0.1, bb.y + bb.height * 0.2);
+          await p.mouse.down();
+          await p.mouse.move(bb.x + bb.width * 0.6, bb.y + bb.height * 0.7, {steps: 4});
+          await p.mouse.up();
+          await panel(p).locator('[data-manual-region]').waitFor();
+          const box = await panel(p).locator('[data-manual-region]').getAttribute('style');
+          await field(p, 'text').fill(text); await field(p, 'answer').fill('5');
+          await panel(p).locator('[data-manual-record]').click();
+          await voice(p, '正在录音');
+          await mic(p, b => window.__mic.fail(b), [...webm('C9-residue-' + width)]);
+          await voice(p, '录音失败');
+          const seen = {voice: await voiceText(p), audio: (await panel(p).locator('[data-manual-audio-name]').innerText()).trim(),
+            box: await panel(p).locator('[data-manual-region]').getAttribute('style'), photo: await panel(p).locator('[data-manual-photo-name]').count(),
+            text: [await field(p, 'text').inputValue(), await field(p, 'answer').inputValue()], record: await recordState(p), tracks: await tracks(p),
+            writes: post.saves() + post.count('/api/transcribe')};
+          assert.deepEqual(seen, {voice: FAILED_KEPT, audio: '所选音频（未经本页录音）：虚构C9.wav', box, photo: 1, text: [text, '5'], record: ['口述', false], tracks: [1], writes: 0},
+            'the chosen audio, photo and box stay; the failed segment replaces nothing');
+          await proof(p, 'C9-kept-chosen-audio');
+          await saveAndWait(p, text);
+          const r = await recordWith(text);
+          assert.equal(atts(r).length, 2, 'the photo and the chosen audio');
+          assert.deepEqual([sha(await bytesOf(atts(r)[0])), sha(await bytesOf(atts(r)[1]))], [sha(photo), sha(wav)], 'the original photo and the chosen audio, byte for byte');
+          assert.deepEqual([post.count('/api/upload'), post.count('/api/transcribe')], [2, 0], 'no failed fragment uploaded');
+          const card = p.locator('[data-wrong-record]', {hasText: text});
+          await card.locator('[data-grove-recognize]').click();
+          await card.locator('[data-inline-region]').waitFor();
+          const src = await card.locator('[data-inline-stage] img').getAttribute('src');
+          assert.equal(sha(Buffer.from(await (await fetch(new URL(src, host.url))).arrayBuffer())), sha(photo), 'reopened with the original photo and its box');
+        });
+
+        await section('C10 空段与旧事件：录好的一段之后，停止时什么都没录到不换掉它；下一段录音中，前面几段迟到的 stop、残段、error 清不掉它的标记（仍不能保存）、换不掉原音；保存只带最后录好的这段', async p => {
+          const post = posted(p);
+          await open(p, 'learning');
+          const record = panel(p).locator('[data-manual-record]'), save = panel(p).locator('[data-manual-save]');
+          const note = `虚构C10-${width}：几段录音之后保存`;
+          await field(p, 'observation').fill(note);
+          await record.click(); await voice(p, '正在录音'); await record.click();
+          await mic(p, b => window.__mic.deliver(b), [...webm('C10-A-' + width)]);
+          await panel(p).locator('[data-manual-audio-name]', {hasText: '本次录音'}).waitFor();
+          await record.click(); await voice(p, '正在录音'); await record.click();
+          await mic(p, () => window.__mic.deliver([]));
+          await voice(p, '没有录到声音');
+          const seen = {empty: await voiceText(p), kept: (await panel(p).locator('[data-manual-audio-name]').innerText()).trim(), emptyRecord: await recordState(p)};
+          await record.click(); await voice(p, '正在录音');
+          await mic(p, b => { const m = window.__mic; m.deliver(b, 0); m.fail(b, {at: 1}); m.deliver(b, 1); m.fail(b, {at: 0, stop: false}); }, [...webm('C10-stale-' + width)]);
+          await delay(300);
+          Object.assign(seen, {whileRecording: [await recordState(p), await save.isDisabled(), await voiceText(p)]});
+          await force(save); await delay(300);
+          seen.writesWhileRecording = post.saves();
+          await record.click();
+          const last = webm('C10-C-' + width);
+          await mic(p, b => window.__mic.deliver(b), [...last]);
+          await voice(p, '已录好');
+          seen.tracks = await tracks(p);
+          assert.deepEqual(seen, {empty: '没有录到声音，这段没有保留，原来的音频仍在；已写的内容都在，可直接保存，或再点“口述”重录。', kept: '本次录音：口述.webm', emptyRecord: ['口述', false],
+            whileRecording: [['停止录音', false], true, '正在录音（最长3分钟），再点一次停止；录好后再保存。'], writesWhileRecording: 0, tracks: [1, 1, 1]},
+            'an empty segment keeps the earlier recording; stale events of earlier segments neither unlock nor replace the running one');
+          await saveAndWait(p, note);
+          const r = await recordWith(note);
+          assert.equal(atts(r).length, 1); assert.equal(sha(await bytesOf(atts(r)[0])), sha(last), 'only the last good recording, byte for byte');
+          assert.equal(post.count('/api/upload'), 1);
+        });
+
+        await section('C11 一段只交回一次：录好并已存原音（转写失败）后，同一段重复的 stop 不再交回、不重传；再录一段出错后浏览器没再发 stop 且仍在录：页面自己停下、放开麦克风，原来的音频仍在；保存只上传一次，重开仍在', async p => {
+          const post = posted(p);
+          await open(p, 'learning');
+          await p.route('**/api/transcribe', route => route.fulfill({status: 503, json: {error: '虚构：转写暂不可用'}}));
+          const record = panel(p).locator('[data-manual-record]');
+          const note = `虚构C11-${width}：一段只交回一次`;
+          await field(p, 'observation').fill(note);
+          await record.click(); await voice(p, '正在录音'); await record.click();
+          const audio = webm('C11-' + width);
+          await mic(p, b => window.__mic.deliver(b), [...audio]);
+          await panel(p).locator('[data-manual-audio-name]', {hasText: '本次录音'}).waitFor();
+          await panel(p).locator('[data-manual-transcribe]').click();
+          await voice(p, '不会自动重试');
+          const afterTranscribe = await voiceText(p);
+          await mic(p, b => window.__mic.deliver(b, 0), [...webm('C11-duplicate-' + width)]);
+          await delay(300);
+          const seen = {duplicate: (await voiceText(p)) === afterTranscribe, uploads: post.count('/api/upload')};
+          await record.click(); await voice(p, '正在录音');
+          await mic(p, b => window.__mic.fail(b, {stop: false, recording: true}), [...webm('C11-residue-' + width)]);
+          await voice(p, '录音失败');
+          Object.assign(seen, {failed: await voiceText(p), record: await recordState(p), savable: !(await panel(p).locator('[data-manual-save]').isDisabled()),
+            stopped: await mic(p, () => window.__mic.recorders.map(r => [r.state, r.stops])), tracks: await tracks(p)});
+          await mic(p, b => window.__mic.deliver(b, 1), [...webm('C11-late-' + width)]);
+          await delay(300);
+          Object.assign(seen, {afterLate: [await voiceText(p), (await panel(p).locator('[data-manual-audio-name]').innerText()).trim()]});
+          assert.deepEqual(seen, {duplicate: true, uploads: 1, failed: FAILED_KEPT, record: ['口述', false], savable: true,
+            stopped: [['inactive', 1], ['inactive', 1]], tracks: [1, 1], afterLate: [FAILED_KEPT, '本次录音：口述.webm']},
+            'a repeated stop delivers nothing again; an error without stop still ends the segment once and keeps the earlier audio');
+          await saveAndWait(p, note);
+          await p.unroute('**/api/transcribe');
+          const r = await recordWith(note);
+          assert.equal(atts(r).length, 1); assert.equal(sha(await bytesOf(atts(r)[0])), sha(audio), 'the one good recording, byte for byte');
+          assert.deepEqual([post.count('/api/upload'), post.count('/api/transcribe')], [1, 1], 'uploaded once (kept from the transcription), transcribed only when asked');
+          await open(p, 'learning');
+          await p.locator(`[data-progress-record="${r.id}"] [data-progress-originals]`).waitFor();
+        });
       } finally { await host.stop(); }
     }
   } catch (e) { report.error = String(e.stack || e).slice(0, 3000); }
   finally {
     await browser?.close();
-    report.passed = !report.error && report.sections.length === 38 && report.sections.every(s => s.ok);
+    report.passed = !report.error && report.sections.length === 46 && report.sections.every(s => s.ok);
     fs.writeFileSync(path.join(out, 'RESULT.json'), JSON.stringify(report, null, 1));
     for (const s of report.sections) console.log((s.ok ? 'PASS' : 'FAIL') + ' ' + s.width + ' ' + s.name + (s.ok ? '' : '\n  ' + s.error.split('\n').slice(0, 4).join('\n  ')));
     if (report.error) console.log('ERROR ' + report.error);

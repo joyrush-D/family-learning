@@ -527,7 +527,8 @@ const MANUAL_EMPTY = () => ({kind: 'wrong', subject: '', day: '', text: '', answ
 // 换图、换框或清框：上一框的读图提示、待替换结果与批改说明都作废（已填进两栏的文字是家长可见的输入，不擦）。
 const READ_RESET = {readMsg: '', readHold: null, readMarks: ''};
 const manualDrafts = new Map();
-// 本条口述从点“口述”等麦克风（{state:'asking'}）、录音中，到停止后 onstop 把原音交回草稿为止都不为空：这期间不能保存、换孩子或另起录音。
+// 本条口述从点“口述”等麦克风（{state:'asking'}）、录音中，到这一段收尾（停止后 onstop 把原音交回草稿，或出错、开不起来）为止都不为空：
+// 这期间不能保存、换孩子或另起录音。
 let recorder = null;
 function mstate() { if (!manualDrafts.has(childID)) manualDrafts.set(childID, MANUAL_EMPTY()); return manualDrafts.get(childID); }
 // 正在读的那一框：只有同一张照片、同一个框的读取挡住再读和保存；换图/换框后旧读取作废，新框可以另读。
@@ -792,25 +793,39 @@ async function manualRecord() {
   if (m.busy || m.transcribing) return;  // 保存或转写进行中不另起录音：这时录下的原音不属于已发出的这一条，保存后清表单也会把它清掉
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { m.voice = '这个浏览器不能录音；可选已有音频或直接手填。'; return manualPaint(); }
   // 从等麦克风起就算本条在录：授权回来前也不能保存这一条或换孩子，原音只归点“口述”的这一条。
-  recorder = {state: 'asking'}; m.voice = '正在打开麦克风…'; manualPaint();
+  const asking = {state: 'asking'};
+  recorder = asking; m.voice = '正在打开麦克风…'; manualPaint();
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
   catch { recorder = null; m.voice = '没有麦克风权限；可选已有音频或直接手填。'; return manualPaint(); }
   const type = ['audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
-  const quit = () => { stream.getTracks().forEach(t => t.stop()); recorder = null; m.voice = '没能开始录音；可选已有音频或直接手填。'; manualPaint(); };
   const chunks = [], owner = m;
-  let rec;
-  try { rec = new MediaRecorder(stream, type ? {mimeType: type} : undefined); } catch { return quit(); }
-  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
-  rec.onstop = () => {
-    stream.getTracks().forEach(t => t.stop()); recorder = null;
-    const ext = (rec.mimeType || type).includes('mp4') ? 'm4a' : (rec.mimeType || type).includes('ogg') ? 'ogg' : 'webm';
-    Object.assign(owner, {audio: new File(chunks, '口述.' + ext, {type: rec.mimeType || type}), audioKey: uid(), audioID: '', audioRecorded: true, voice: '已录好；点“转写”得到可改草稿。'});
+  let rec, timer, ended = false;
+  // 这一段只收尾一次：开不起来、录音出错（浏览器随后照规范还会送来残段和 stop）或正常停止，先到的那个收尾，这一段之后的事件都不再算。
+  // 收尾时放开麦克风，只清这一段自己的录音标记：迟到的旧事件清不掉下一段的标记，也换不掉它的原音。
+  // 出错或一点没录到：不贴残段、不换掉这一条原来已选或录好的原音，明说没录成；已写的内容照常可存，也可再点“口述”重录。
+  const end = how => {
+    if (ended) return;
+    ended = true; clearTimeout(timer);
+    stream.getTracks().forEach(t => t.stop());
+    try { if (rec && rec.state !== 'inactive') rec.stop(); } catch {}
+    if (recorder === asking || recorder === rec) recorder = null;
+    if (how === 'start') owner.voice = '没能开始录音；可选已有音频或直接手填。';
+    else if (how === 'error' || !chunks.length) owner.voice = (how === 'error' ? '录音失败' : '没有录到声音') + '，这段没有保留' + (owner.audio ? '，原来的音频仍在' : '') + '；已写的内容都在，可直接保存，或再点“口述”重录。';
+    else {
+      const kind = rec.mimeType || type, ext = kind.includes('mp4') ? 'm4a' : kind.includes('ogg') ? 'ogg' : 'webm';
+      Object.assign(owner, {audio: new File(chunks, '口述.' + ext, {type: kind}), audioKey: uid(), audioID: '', audioRecorded: true, voice: '已录好；点“转写”得到可改草稿。'});
+    }
     manualPaint();
   };
+  try { rec = new MediaRecorder(stream, type ? {mimeType: type} : undefined); } catch { return end('start'); }
+  rec.ondataavailable = e => { if (!ended && e.data?.size) chunks.push(e.data); };
+  rec.onerror = () => end('error');
+  rec.onstop = () => end('stop');
   recorder = rec;
-  try { rec.start(); } catch { return quit(); }
-  setTimeout(() => rec.state === 'recording' && rec.stop(), 180000);
+  try { rec.start(); } catch { return end('start'); }
+  if (ended) return;
+  timer = setTimeout(() => rec.state === 'recording' && rec.stop(), 180000);
   m.voice = '正在录音（最长3分钟），再点一次停止；录好后再保存。'; manualPaint();
 }
 async function manualSave() {
