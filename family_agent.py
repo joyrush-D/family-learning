@@ -5203,15 +5203,23 @@ def _school_open_days(text,published):
     which days the text mentions; only the readers that accept or fill one item's day use this narrower one.
     """
     from family_agenda import _titles_read_as_objects,deadlines
-    text=text or '';read=_titles_read_as_objects(text);spans=[];due_open=False
+    text=text or '';read=_titles_read_as_objects(text);spans=[];open_back=stated_back=False
     for sentence in re.finditer(r'[^。；;！!？?\n]+',read):
-        conditioned=False
-        for part in re.finditer(r'[^，,]+',sentence[0]):
+        conditioned=False;parts=list(re.finditer(r'[^，,]+',sentence[0]))
+        # A question mark asks the clause it directly ends (学生明早交给老师吗？), as a closing 吗 does: that day is asked, not
+        # stated, while the sentence's earlier affirmative clauses (今晚…签字，) keep their own.
+        asked=read[sentence.end():sentence.end()+1] in ('？','?')
+        for k,part in enumerate(parts):
             chosen=_school_choices_read(part[0]);words=part[0] if chosen is None else chosen
             conditioned=conditioned or bool(re.search(_SCHOOL_DAY_CONDITION,words))
-            if not re.search(_SCHOOL_ANY_DAY,words) or not (conditioned or re.search(_SCHOOL_DAY_OR,words)):continue
-            start=sentence.start()+part.start();end=sentence.start()+part.end();spans.append((start,end))
-            due_open=due_open or bool(_school_clause_roles(text[start:end])-{'finish'} or re.search(r'交(?!流|通|换|谈)|检查|抽查|带',part[0]))
+            start=sentence.start()+part.start();end=sentence.start()+part.end()
+            back=bool(_school_clause_roles(text[start:end])-{'finish'} or re.search(r'交(?!流|通|换|谈)|检查|抽查|带',part[0]))
+            if not re.search(_SCHOOL_ANY_DAY,words):continue
+            if not (conditioned or asked and k==len(parts)-1 or re.search(r'吗\s*$',words) or re.search(_SCHOOL_DAY_OR,words)):
+                stated_back=stated_back or back;continue
+            spans.append((start,end));open_back=open_back or back
+    # Its handback or check is open only while no affirmative clause of the text states one (a later answer or clarification).
+    due_open=open_back and not stated_back
     if not spans:return set(),False
     free=''.join(text[a:b] for a,b in zip([0]+[e for _,e in spans],[s for s,_ in spans]+[len(text)]))
     return set().union(*(deadlines(text[a:b],published) for a,b in spans))-deadlines(free,published),due_open
