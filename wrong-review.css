@@ -85,3 +85,5 @@
 .wrong-fix-draft { border-left: 3px solid #e0b961; padding: 2px 0 2px 10px; }
 .wrong-fix-original pre { margin: 2px 0 0; padding: 6px 8px; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; border: 1px dashed var(--line, #607777); border-radius: 8px; }
 .wrong-manual-fix textarea { display: block; box-sizing: border-box; width: 100%; max-width: 100%; }
+/* 主卡就地更正表在宽屏卡片右栏：限定宽度，长提示与整段正文在栏内换行，不把左侧题目挤成一字一行 */
+.wrong-manual-fix[data-inline-fix] { max-width: min(100%, 26rem); }
