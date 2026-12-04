@@ -97,6 +97,23 @@ var quietActivations = 0
 
     func items(_ id: String) -> [String] { control(id, NSPopUpButton.self)?.itemTitles ?? [] }
 
+    /// 清单所在的系统表格（错题本、学习进展各只有这一张）。
+    func table() -> NSTableView? {
+        var found: NSTableView?
+        func walk(_ v: NSView) { if found != nil { return }; if let t = v as? NSTableView { found = t; return }; v.subviews.forEach(walk) }
+        if let content = window.contentView { walk(content) }
+        return found
+    }
+
+    /// 换孩子会按孩子重建清单：键盘焦点原在清单上时，换完仍在新清单的表格上（上下键照旧选行），不落回窗口。
+    func switchKeepingFocus(_ what: String, to child: String) async {
+        let before = table()
+        expect(before.map { window.makeFirstResponder($0) } == true && window.firstResponder === before, what + "：换前键盘焦点在清单上")
+        await settle(what) { store.change(child: child) }
+        let after = table()
+        expect(after != nil && window.firstResponder === after, what + "：换后键盘焦点在新清单的表格上（\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")）")
+    }
+
     /// 弹出菜单此刻显示的值（显示“全部…”即空）；同时核对探针读到的就是它。
     func shown(_ name: String, _ id: String, all: String) -> String {
         guard let b = control(id, NSPopUpButton.self) else { expect(text(id) == nil, name + "：\(id) 没有弹出菜单时也没有探针"); return "" }
@@ -205,7 +222,7 @@ var quietActivations = 0
             h.wrong("甲选数学、记录日与待订正", rows: [9101], filters: ["数学", d1, "待订正"])
 
             // 2 换到乙（同顶栏按钮所调 change(child:)）：乙原有的语文错题初见就在，三项都是“全部”，选项只有乙自己的。
-            await h.settle("换到乙") { h.store.change(child: "child-b") }
+            await h.switchKeepingFocus("换到乙", to: "child-b")
             h.childShown("换到乙", "child-b", "示例乙")
             h.wrong("乙初见（不沿用甲的条件）", rows: [9201, 9202], filters: ["", "", ""])
             h.expect(h.items("wrong-filter-subject") == ["全部科目", "语文"] && h.items("wrong-filter-day") == ["全部日期", d2, d3],
@@ -290,7 +307,7 @@ var quietActivations = 0
             h.learning("乙科学与 D3 互斥", evidence: [], progress: [], filters: ["科学", d3, "all"])
             await h.segment("learning-filter", "进展")
             h.learning("乙只看进展", evidence: [], progress: [], filters: ["科学", d3, "progress"])
-            await h.settle("学习进展换到甲") { h.store.change(child: "child-a") }
+            await h.switchKeepingFocus("学习进展换到甲", to: "child-a")
             h.childShown("学习进展换到甲", "child-a", "示例甲")
             h.learning("甲学习进展初见（不沿用乙的三项）", evidence: [9101, 9102, 9103], progress: [9151], filters: ["", "", "all"])
             h.expect(h.items("learning-filter-subject") == ["全部科目", "数学", "英语"] && h.items("learning-day-filter") == ["全部日期", d2, d1],
