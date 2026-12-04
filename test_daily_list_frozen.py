@@ -2268,7 +2268,8 @@ class OpenHandbackDayVariantTests(unittest.TestCase):
         for n, text in enumerate(('今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；孩子明早或后天交给班主任。',
                                   '今晚请家长在《研学活动回执》签字；孩子明天交或后天交给班主任。',
                                   '今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；如果参加，孩子明早交给班主任。',
-                                  '今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；如需参加，明早交给班主任。')):
+                                  '今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；如需参加，明早交给班主任。',
+                                  '今晚请家长在《湖畔参观回执》选填同意或不同意，然后签字；孩子明早交给班主任吗？')):
             for due in ('2026-11-05', ''):
                 with self.subTest(text=text, due=due):
                     item, rows = self._slip('V-open-%d-%s' % (n, due or 'omitted'), text, due)
@@ -2313,6 +2314,10 @@ class OpenHandbackDayVariantTests(unittest.TestCase):
             self.assertEqual(family_agenda.deadline(text, '2026-11-04'), '', text)
         self.assertEqual(family_agenda.deadline('如果参加，今晚请家长签字；孩子后天交给班主任', '2026-11-04'), '2026-11-06',
                          'a condition on the signing leaves the explicit handback day')
+        self.assertEqual(family_agenda.deadline('孩子明早交给班主任吗？', '2026-11-04'), '', 'an asked day is not stated')
+        self.assertEqual(family_agenda.deadline('孩子明早交给班主任，有疑问吗？', '2026-11-04'), '2026-11-05', 'an earlier affirmative clause keeps its day')
+        self.assertEqual(family_agenda.deadline('家长问：孩子明早交给班主任吗？老师答：明早交给班主任。', '2026-11-04'), '2026-11-05',
+                         "the teacher's answer states the day")
 
 
 def serve_t02(port):
