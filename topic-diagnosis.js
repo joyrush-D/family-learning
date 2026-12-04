@@ -42,15 +42,21 @@ function restore(E,graph,diag){const run=held=>{const answers=diag.items.map(i=>
  async function open(box){const id=box.dataset.topicChild+':'+box.dataset.topicDiagnosis;const p=panels[id]??={child_id:box.dataset.topicChild,record_id:Number(box.dataset.topicDiagnosis),pending:null,search:null,message:'',draft:{},keys:{}};p.box=box;
   // 每次打开（含同一页面里关掉再开的暖重开）都只读、重新读取：上次读到的状态不先画也不沿用（读回前只显示“正在读取…”），不沿用显式继续/自动出题状态；
   // 回执不明的请求仍在p.pending，可原样重试；没提交的原答草稿照旧保留。
-  p.live=null;p.autoShow=null;p.resume=false;p.state=null;p.view=null;p.rejected=false;p.message=p.pending?p.message:'正在读取…';draw(p);await load(p);draw(p)}
- async function apply(p,v){p.state=v;if(!v.graph){p.graph=null;p.raw=null;p.target='';return}if(p.target!==v.graph.target||!p.graph){p.E=await engine();p.raw=v.graph;p.graph=p.E.buildGraph(v.graph.topics,v.graph.dependencies,v.graph.questions);p.target=v.graph.target}}
+  p.opened=(p.opened||0)+1;p.live=null;p.autoShow=null;p.resume=false;p.state=null;p.view=null;p.rejected=false;p.message=p.pending?p.message:'正在读取…';draw(p);if(await load(p))draw(p)}
+ // 每次读取取一个新序号（p.seq）：读回、等引擎建图后、出错或被拒时都先核对它仍是最新，否则丢弃、不画——
+ // 关掉再开或之后又读过时，较早发出、较晚到达的读取不能改写或盖过最新一次的结果（包括它的拒绝）。
+ async function apply(p,v,n=p.seq){p.state=v;if(!v.graph){p.graph=null;p.raw=null;p.target='';return}if(p.target!==v.graph.target||!p.graph){const E=await engine();if(p.seq!==n)return;p.E=E;p.raw=v.graph;p.graph=E.buildGraph(v.graph.topics,v.graph.dependencies,v.graph.questions);p.target=v.graph.target}}
  // 服务端明确拒绝读取（待核含刚改过识别的、家长核定不算错、不属于这个孩子、读不到）以它为准：不再显示上次读到的知识点、作答、候选、操作或安排，
- // 只写原因并说明本页原题要刷新；回执不明的提交和原答草稿不清掉。网络或服务暂不可用照旧只报错。
- async function load(p){try{await apply(p,await post('/api/topic/state',{child_id:p.child_id,record_id:p.record_id}));p.rejected=false;if(p.message==='正在读取…')p.message=''}catch(e){if(e.status&&e.status<500){p.state=null;p.view=null;p.search=null;p.rejected=true}p.message=e.message}}
+ // 只写原因并说明本页原题要刷新；回执不明的提交和原答草稿不清掉。网络或服务暂不可用照旧只报错。返回这次读取是否仍是最新。
+ async function load(p){const n=p.seq=(p.seq||0)+1;
+  try{const v=await post('/api/topic/state',{child_id:p.child_id,record_id:p.record_id});if(p.seq!==n)return false;await apply(p,v,n);if(p.seq!==n)return false;p.rejected=false;if(p.message==='正在读取…')p.message=''}
+  catch(e){if(p.seq!==n)return false;if(e.status&&e.status<500){p.state=null;p.view=null;p.search=null;p.rejected=true}p.message=e.message}
+  return true}
  // 每个写操作都回完整状态；万一缺字段就整体重读，不拿半截回执替换面板。失败或丢回执：保留同一请求体，
  // “重试保存”原样再发（服务端按编号与内容去重）；409冲突或不属于/读不到（403/404）时重读已保存内容（读取被拒就不再显示旧状态），输入框里的原答保留。
- async function send(p,path,body,done){if(p.busy)return;p.busy=true;p.pending={path,body,done};p.message='正在保存…';draw(p);
-  try{const v=await post(path,body);p.pending=null;if(v&&v.pack&&Array.isArray(v.diagnoses)&&Array.isArray(v.links))await apply(p,v);else await load(p);p.message=done(v)||''}
+ // 保存期间又打开或读取过：不拿这份回执盖过更新的结果，改为重读；回调照常执行，但不把关掉再开后的面板变回“继续出题”。
+ async function send(p,path,body,done){if(p.busy)return;p.busy=true;p.pending={path,body,done};p.message='正在保存…';draw(p);const n=p.seq,o=p.opened;
+  try{const v=await post(path,body);p.pending=null;if(p.seq===n&&v&&v.pack&&Array.isArray(v.diagnoses)&&Array.isArray(v.links)){p.seq=(p.seq||0)+1;await apply(p,v,p.seq)}else await load(p);const m=done(v)||'';if(p.opened!==o){p.live=null;p.resume=false;p.autoShow=null}if(!p.rejected)p.message=m}
   catch(e){if(e.status&&e.status<500&&e.code!=='deeptutor_unavailable')p.pending=null;const msg=e.message+(p.pending?'。点“重试保存”会原样再发，不会重复保存':'');if([403,404,409].includes(e.status))await load(p);p.message=msg}
   p.busy=false;draw(p)}
  const field=(p,k,ph,max)=>`<input form="topic-diagnosis-none" data-topic-input="${esc(k)}" autocomplete="off"${max?` maxlength="${max}"`:''} placeholder="${esc(ph)}" value="${esc(p.draft[k]||'')}">`;
@@ -128,7 +134,7 @@ function restore(E,graph,diag){const run=held=>{const answers=diag.items.map(i=>
    send(p,'/api/calendar/save',{id:r.id,version:0,child_ids:[p.child_id],title:reviewTitle(st.record.title),category:'study',day:r.day,start_time:'',end_time:'',location:'',note:topic?'知识点：'+st.topics[topic].name:'',status:'confirmed',repeat:'none',until:'',
     review:{child_id:p.child_id,record_id:p.record_id,topic_id:topic,task_id:st.task?.id||'',basis:st.record.basis}},()=>{p.review={};return '家庭复习已放进日历（家长安排，不是老师作业）'})});
   // 查找用输入框里的新词（不带年级）；点年级沿用上次的词，只看那一年级（“全部”取消）。只读，不链接。
-  const find=async grade=>{const query=grade===undefined?String(p.draft.search||'').trim():p.search?.query;if(!query)return;try{p.search={query,...await post('/api/topic/search',{...base,query,...(grade==null?{}:{grade})})};p.message=''}catch(x){p.message=x.message}draw(p)};
+  const find=async grade=>{const query=grade===undefined?String(p.draft.search||'').trim():p.search?.query;if(!query)return;const n=p.seq;try{const r=await post('/api/topic/search',{...base,query,...(grade==null?{}:{grade})});if(p.seq!==n)return;p.search={query,...r};p.message=''}catch(x){if(p.seq!==n)return;p.message=x.message}draw(p)};
   b.querySelector('[data-topic-search]')?.addEventListener('click',()=>find());
   b.querySelectorAll('[data-topic-grade]').forEach(x=>x.onclick=()=>find(x.dataset.topicGrade===''?null:Number(x.dataset.topicGrade)));
   b.querySelectorAll('[data-topic-confirm]').forEach(x=>x.onclick=()=>send(p,'/api/topic/link',{...base,topic_id:x.dataset.topicConfirm,state:'confirmed',request_id:key()},()=>{p.search=null;return '知识点已确认；可以开始诊断'}));
