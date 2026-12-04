@@ -444,6 +444,54 @@ class DocumentOriginalWaitTest(unittest.TestCase):
         self.assertNotIn('内容待补：附件原件尚未读取', saved[0]['action'])
         self.assertEqual(self.load()['state'], 'accepted')
 
+    def test_a_late_fold_supersedes_only_untouched_unread_era_lines_of_the_resolved_attachment(self):
+        """Negative controls: an edited line and a distinct actionable line stay; an unresolved upload keeps all."""
+        cite, unknown, keep = '按附件《英语每日练习》完成练习。', '附件内容尚未读取，具体题目未知。', '做完放进英语夹里，明天带来。'
+        edited = '附件已打印，孩子先做第1题。'  # the parent's own saved wording replaces the generated unknown line
+        requirement_lines = ['一、看图选词第1—3题。']
+
+        def released():
+            brief = dict(policy=agent.SCHOOL_TASK_POLICY, state='ready', change='new', purpose='homework',
+                         title='英语《每日练习》', goal='\n'.join((cite, unknown, keep)), reason='虚构：附件未读时的候选。')
+            row = self.item({'school_task': brief})
+            for _ in range(agent._SCHOOL_DOCUMENT_WAIT_TICKS + 1):
+                agent._accept_school_reading(self.app, self.store, row, json.loads(row['evidence']), NOW)
+                row = self.load()
+            gap = json.loads(row['plan'])['school_document_gap']
+            self.assertEqual((gap['uploads'], gap['generated']), ([self.upload_id], [cite, unknown, keep]))
+            return row
+
+        def material(upload_id):
+            return [dict(ref=self.ref, fingerprint='fictional-read-later', name='英语每日练习.pdf', upload_id=upload_id,
+                         original='pdf', mime='application/pdf', conversion=None, page_count=1,
+                         batches=[dict(pages=[1], updated='2026-11-04T20:07:00+08:00', draft=dict(
+                             title='英语《每日练习》', note='', uncertainties=[],
+                             originals=[dict(upload_id=upload_id, title='英语《每日练习》', note='', uncertainties=[],
+                                             requirements=requirement_lines, deferred_contexts=[])]))])]
+
+        released()
+        with self.store._db() as c:
+            task = self.tasks()[0]
+            c.execute('UPDATE manual_tasks SET action=? WHERE id=?', (task['action'].replace(unknown, edited), task['id']))
+        with mock.patch.object(agent, '_school_pdf', return_value=material(self.upload_id)):
+            self.assertEqual(agent._school_document_late(self.store, NOW), 1)
+            self.assertEqual(agent._school_document_late(self.store, NOW), 0)  # idempotent repeat
+        action, plan = self.tasks()[0]['action'], json.loads(self.load()['plan'])
+        self.assertEqual(action.splitlines(), [edited, keep, '附件要求：' + requirement_lines[0]])
+        self.assertEqual(plan['school_task']['goal'].splitlines(), [keep, '附件要求：' + requirement_lines[0]])
+        self.assertNotIn('material_gap', plan['school_task'])
+        self.assertEqual((len(self.tasks()), self.load()['state']), (1, 'accepted'))
+
+        with self.store._db() as c:
+            c.execute('DELETE FROM manual_tasks')
+        released()
+        with mock.patch.object(agent, '_school_pdf', return_value=material('upload-of-another-file')):
+            agent._school_document_late(self.store, NOW)
+        action, plan = self.tasks()[0]['action'], json.loads(self.load()['plan'])
+        for line in (cite, unknown, keep):
+            self.assertIn(line, action); self.assertIn(line, plan['school_task']['goal'])
+        self.assertTrue(plan['school_task']['material_gap']['unread'])
+
     def test_an_image_attachment_is_not_a_document_wait(self):
         import io
         import urllib.parse
