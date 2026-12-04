@@ -374,6 +374,35 @@ const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buff
         await fix.locator('[data-inline-verdict="wrong"]:not([disabled])').click();
         await p.locator(`[data-wrong-record="${legacyID}"][data-wrong-state="待订正"]`).waitFor();
         assert.equal(corrects, 3);
+        // 草稿开着时同一条在别处有了新版本（另一会话核定）：本页另一条保存触发的重读把就地表拆掉；重开读回原草稿并说明有新版本，
+        // 保存仍按打开时的版本核对 → 409 零写、不覆盖；家长确认放弃后再开，按新版本。
+        await legacyCard.locator('[data-grove-recognize]').click();
+        await fix.locator('[data-manual-fixfield="answer"]').fill('4');
+        const opened = await readRecord(legacyID), stateToken = (await (await fetch(host.url + 'api/state')).json()).token;
+        const verdictElsewhere = await fetch(host.url + 'api/wrong/correct', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Family-Token': stateToken},
+          body: JSON.stringify({record_id: legacyID, child: opened.child, expected_created: opened.created, verdict: 'not_wrong'})});
+        assert.equal(verdictElsewhere.status, 200, await verdictElsewhere.text());
+        await panel.locator('[data-manual-field="text"]').fill('6÷2');
+        await panel.locator('[data-manual-save]').click();
+        await p.locator('[data-wrong-record]', {hasText: '6÷2'}).waitFor();
+        await eventually(async () => await fix.count() === 0, 'the reload after another save dropped the inline form');
+        await legacyCard.locator('[data-grove-recognize]').click();
+        await fix.locator('[role="alert"]', {hasText: '有了新版本'}).waitFor();
+        assert.equal(await fix.locator('[data-manual-fixfield="answer"]').inputValue(), '4', 'the unsaved draft is read back');
+        await fix.locator('[data-manual-fix-save]').click();
+        await fix.locator('[role="alert"]', {hasText: '已被改过'}).waitFor();
+        assert.equal(corrects, 4);
+        const elsewhereNote = (await readRecord(legacyID)).note;
+        assert.match(elsewhereNote, /学生原答：3\n/, 'the newer version elsewhere is not overwritten');
+        assert.match(elsewhereNote, /识别误差，不算错题/);
+        p.once('dialog', d => d.accept());
+        await fix.locator('[data-manual-fix-cancel]').click();
+        await eventually(async () => await fix.count() === 0, 'dropped only after confirming');
+        await legacyCard.locator('[data-grove-recognize]').click();
+        assert.equal(await fix.locator('[data-manual-fixfield="answer"]').inputValue(), '3', 'reopens on the newer version');
+        assert.equal(await fix.locator('[role="alert"]').innerText(), '');
+        await fix.locator('[data-manual-fix-cancel]').click();  // 干净的表：不问，直接收起
+        await eventually(async () => await fix.count() === 0, 'a clean form closes without asking');
         await p.unroute('**/api/wrong/correct');
         // 同一规则在“更多→试卷错题集”的错题列表更正表：只改孩子原答被服务端以 400 whole_note_required 拒绝（新值多行的同一零写守卫；
         // 网页单行栏打不出多行，这一次回执由测试接管），原答草稿仍在、原正文原样、整段不改不发；换开另一条和取消都先确认、默认留下；
