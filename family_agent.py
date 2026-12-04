@@ -4746,7 +4746,11 @@ def _school_goal_dates(goal,cited,others=frozenset()):
                     and not days&(deadlines(rest,published)|_school_own_dates(rest,published,True))):continue
             kept.append(part)
         return ''.join(kept)
-    return set().union(*(_school_own_dates(apart(day),day,True) for day in {sent_day(e.get('time','')) for e in cited} if day))
+    def declared(day):
+        # A day the summary itself leaves open (11月5日或6日交、如果参加，11月5日交) declares none (_school_open_days).
+        text=apart(day);unproven,due_open=_school_open_days(text,day)
+        return set() if due_open else _school_own_dates(text,day,True)-unproven
+    return set().union(*(declared(day) for day in {sent_day(e.get('time','')) for e in cited} if day))
 
 
 # Only a subject label and the work's own completion limit may stand before a short anchor in its clause (语文：2026年10月18日20:00前).
@@ -4807,7 +4811,13 @@ def _school_own_clause_dates(quote,cited,others):
     published=sent_day(homes[0].get('time',''))
     # A clause of this range relating it to another occurrence (…第4段，和周三的复述分开安排) dates that occurrence, as the
     # ledger reads the same words (_school_native_dates): this item's own days are read without it.
-    return _school_own_dates(_school_apart_free(_school_corrected_quote(quote,homes[0],cited)),published)-later_dropped_days(quote,text[start:],published)
+    own=_school_apart_free(_school_corrected_quote(quote,homes[0],cited))
+    # A day its own words leave open (明早或后天交、如果参加，…明早交) is none of its own; an open handback or check leaves its due
+    # open, so its completion day alone is no own day either (_school_open_days). One teacher's later correction applied above
+    # (_school_corrected_quote) is read as the range now stands.
+    unproven,due_open=_school_open_days(own,published)
+    if due_open:return set()
+    return _school_own_dates(own,published)-unproven-later_dropped_days(quote,text[start:],published)
 
 
 def _school_sibling_scopes(proposals,evidence,skip=(),native=()):
@@ -4974,7 +4984,7 @@ def _school_role_days(quote,cited,others,words=False,handbacks=None):
     # 左右 inside a counted exercise's own method (按照…左右交替方法踢毽子24下) is its way of doing it, not an approximation.
     from family_agenda import counted_method_read
     if span is None or re.search(_SCHOOL_DEFERRED+r'|取消|改为|改到|改成|推迟|延期|顺延|更正|待定|另行通知|'+_SCHOOL_DAY_OR
-                                 +r'|或许|也许|如果|若|可能|大概|[？?]',span) or '左右' in counted_method_read(span):return None
+                                 +r'|或许|也许|如果|若|可能|大概|[？?]|'+_SCHOOL_DAY_CONDITION,span) or '左右' in counted_method_read(span):return None
     if re.search(_SCHOOL_BRACKET_DAY,text[head:end]):return None  # its relative word and its bracket name two days
     for other in others:  # Another proposal quoting any of this range makes it shared, not this item's own.
         at=0
@@ -5178,6 +5188,47 @@ _SCHOOL_ANY_DAY=r'\d{1,2}\s*[日号]|今天|今日|今晚|明天|明日|明早|�
 # two answers, people, receivers or ways (参加或不参加, 家长或孩子, 班主任或课代表) names no day of its own.
 _SCHOOL_DAY_OR=(r'(?:'+_SCHOOL_ANY_DAY+r')\s*(?:早上|早晨|上午|中午|下午|晚上|早读|课前|放学前?|到校后?|之前|以前|前)?\s*[’”」』]?\s*'
                 r'(?:或者|或是|或(?!许))|(?:或者|或是|或(?!许))\s*[‘“「『]?\s*(?:在|于)?\s*(?:'+_SCHOOL_ANY_DAY+r')')
+# A condition governing the rest of its own sentence (如果参加，孩子明早交给班主任、如需参加，明早交给班主任).
+_SCHOOL_DAY_CONDITION=r'如果|假如|要是|若(?!干)|除非|如需'
+
+
+def _school_open_days(text,published):
+    """(unproven days, due open) of text: the days deadlines reads only from clauses whose own day the original leaves open,
+    and whether one of those clauses hands back or is checked, so the due of its work is open as well.
+
+    A clause leaves its day open when a 或 borders that day (_SCHOOL_DAY_OR: 明早或后天交、明天交或后天交、今晚或明晚签字) outside
+    the options a parent picks (勾选‘明天出发’或‘后天出发’ names the trip's day), or when a condition earlier in its own sentence
+    governs it (如果参加，孩子明早交给班主任). A 或 between answers, people or receivers (交给班主任或课代表) names no day, and a
+    day another clause states explicitly stays credible (今晚或明晚签字；后天交回 keeps 后天). The raw reading still tells
+    which days the text mentions; only the readers that accept or fill one item's day use this narrower one.
+    """
+    from family_agenda import _titles_read_as_objects,deadlines
+    text=text or '';read=_titles_read_as_objects(text);spans=[];due_open=False
+    for sentence in re.finditer(r'[^。；;！!？?\n]+',read):
+        conditioned=False
+        for part in re.finditer(r'[^，,]+',sentence[0]):
+            chosen=_school_choices_read(part[0]);words=part[0] if chosen is None else chosen
+            conditioned=conditioned or bool(re.search(_SCHOOL_DAY_CONDITION,words))
+            if not re.search(_SCHOOL_ANY_DAY,words) or not (conditioned or re.search(_SCHOOL_DAY_OR,words)):continue
+            start=sentence.start()+part.start();end=sentence.start()+part.end();spans.append((start,end))
+            due_open=due_open or bool(_school_clause_roles(text[start:end])-{'finish'} or re.search(r'交(?!流|通|换|谈)|检查|抽查|带',part[0]))
+    if not spans:return set(),False
+    free=''.join(text[a:b] for a,b in zip([0]+[e for _,e in spans],[s for s,_ in spans]+[len(text)]))
+    return set().union(*(deadlines(text[a:b],published) for a,b in spans))-deadlines(free,published),due_open
+
+
+def _school_own_due_open(quote,cited):
+    """Whether the sentences holding this item's own quote leave the day of its handback or check open (_school_open_days):
+    then neither a day of those words nor its completion day alone is its due; another sentence's or item's day is untouched."""
+    from family_agenda import sent_day
+    marks='。；;！!？?\n';body=(quote or '').rstrip(marks+' ')
+    for e in cited:
+        text=str(e.get('text') or '');at=text.find(body) if body else -1
+        if at<0:continue
+        head=max(text.rfind(m,0,at) for m in marks)+1
+        tail=min([i for i in (text.find(m,at+len(body)) for m in marks) if i!=-1] or [len(text)])
+        if _school_open_days(text[head:tail],sent_day(e.get('time','')))[1]:return True
+    return False
 
 
 def _school_list_heading_day(quote,cited,others=()):
@@ -5891,9 +5942,11 @@ def _school_explicit_action_due(brief, evidence):
         for clause in re.split(r'[。；;\n]',entry['text']):
             found=re.search(dated+r'\s*(?:前|之前|以前|内)?\s*((?:完成|核对|打印|签字|盖章|交回|提交)[^。；;\n]{3,180})$',clause)
             if not found or found[1] not in brief.get('goal',''):continue
-            values=deadlines(clause,published)
+            # A day the clause leaves open (明天或后天提交、如需参加，明天提交) is never recovered (_school_open_days).
+            unproven,due_open=_school_open_days(clause,published)
+            values=deadlines(clause,published)-unproven
             stated=deadlines(brief['goal'],published)
-            if len(values)!=1 or stated and stated!=values:return ''
+            if due_open or len(values)!=1 or stated and stated!=values:return ''
             matches.append(next(iter(values)))
     return matches[0] if len(matches)==1 else ''
 
@@ -9120,6 +9173,10 @@ def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_
                 quote,[e],d,str(proposal.get('task_goal','')),str(proposal.get('task_title','')))}
         relative=(_school_native_dates(native_action)
             if native_action else set().union(*(anchored(e) if historical else deadlines(e['text'],sent_day(e.get('time',''))) for e in cited_evidence))) if mode=='school' else set()
+        # The days this reply may accept or fill: a day only clauses leaving it open state (明早或后天交、如果参加，…明早交) is no
+        # credible day, while another clause's explicit one stays (今晚或明晚签字；后天交回). relative keeps every day mentioned.
+        credible=(relative-set().union(*(_school_open_days(e['text'],sent_day(e.get('time','')))[0] for e in cited_evidence))
+                  if mode=='school' and not historical and not native_action else relative)
         def borrowed(day):
             # Every path reads one rule: a day that another action's clause states never becomes this item's own.
             return bool(routing and day and dated_quote and not historical and not native_action
@@ -9130,12 +9187,15 @@ def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_
             # (_school_role_days), never the model's paraphrase, so its completion day is still the teacher's own.
             quoted=_school_role_quote(dated_quote,cited_evidence,title_quotes[:index]+title_quotes[index+1:],due)
             if quoted and quoted!=dated_quote: dated_quote=quoted
-        if (routing and not due and len(result['proposals'])==1 and len(cited_evidence)==1 and len(relative)==1
-                and not borrowed(next(iter(relative)))):
+        # This item's own sentences leave the day of its handback or check open (孩子明早或后天交给班主任、如需参加，明早交给班主任):
+        # no day is its due, accepted or filled; its words, other roles' days and other items' days stay as they are.
+        open_due=bool(routing and not historical and not native_action and dated_quote and _school_own_due_open(dated_quote,cited_evidence))
+        if (routing and not due and not open_due and len(result['proposals'])==1 and len(cited_evidence)==1 and len(relative)==1
+                and relative==credible and not borrowed(next(iter(relative)))):
             # The model may omit a date that the single original notice states explicitly.
             due=next(iter(relative))
         recovered=False
-        if (routing and not due and not historical and not native_action and dated_quote
+        if (routing and not due and not open_due and not historical and not native_action and dated_quote
                 and proposal['task_state']!='reference' and proposal['task_change']=='new'):
             # In a whole day's batch too, the reply may leave out the day this item's own words state: it is read from those
             # words alone (_school_own_due) and kept only where every guard below a reply's own day meets accepts it.
@@ -9165,15 +9225,16 @@ def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_
             owned=clause<=own_days and _school_goal_dates(str(proposal.get('task_goal','')),cited_evidence,apart_days)<=own_days
         if due:
             # One notice may carry several dated requirements; the model's date must be one the sending day grounds.
-            grounded=due in relative if mode=='school' else any(due in item['text'] for item in cited)
+            grounded=due in credible if mode=='school' else any(due in item['text'] for item in cited)
             # Owned already holds the own clause's days within this item's own roles (今晚…朗读 then 明天早读检查).
             if owned:grounded=True
             elif clause and due not in clause:grounded=False
             elif borrowed(due):grounded=False
+            if open_due:grounded=False
             if not date(due) or not grounded:
                 if not routing: raise AgentError('模型日期缺少原文依据')
                 due='';uncertain_due=True
-            elif len(relative)>1 and not owned:
+            elif len(credible)>1 and not owned:
                 if not routing: raise AgentError('原文含多个日期，需家长核对')
                 ambiguous_due=True
         if recovered and (uncertain_due or ambiguous_due):
@@ -9227,7 +9288,7 @@ def _select(mode, evidence, profile=None, *, as_of=None, data_path=None, school_
                     item.setdefault('plan',{})['school_pending_of']=link
                     if brief['state']=='ready':brief['state']='review'
                     brief['reason']=str(brief.get('reason') or '')[:300]+' 本条是尚待核对的同一事项由同一发布者发出的后续通知，同卡待核，两条原文都保留；原文未写明的范围和日期仍未知。'
-            if not due and not proposed_due and not historical and not native_action and not void:
+            if not due and not proposed_due and not historical and not native_action and not void and not open_due:
                 due=_school_explicit_action_due(brief,cited_evidence)
                 # Nor one another cited original changes, defers or cancels (another teacher, 另行通知, 不用交).
                 if borrowed(due) or due and len(cited_evidence)>1 and dated_quote and not _school_others_settled(dated_quote,cited_evidence):due=''

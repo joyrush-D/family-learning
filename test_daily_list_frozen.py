@@ -2244,6 +2244,77 @@ class RootRoleHoldoutTests(unittest.TestCase):
         self.assertEqual(family_agenda.deadline('孩子后天交给班主任或课代表', sent), '2026-11-06', 'a receiver choice names no day')
 
 
+class OpenHandbackDayVariantTests(unittest.TestCase):
+    """Developer variants of the same shared cause (not Root's holdouts), on the same run_once→Store→calendar path: a handback
+    whose day the original leaves to choose or puts under a condition keeps no day whether the reply gave one or left it out
+    (saved, listed and read again), while another role's open day, a receiver choice and a sibling's day keep their own."""
+    setUp, _use_replies, _day, _proposal = (DailyListFrozenTests.setUp, DailyListFrozenTests._use_replies,
+                                            DailyListFrozenTests._day, DailyListFrozenTests._proposal)
+    _report, _run, _replay_adds_nothing = DailyListFrozenTests._report, DailyListFrozenTests._run, DailyListFrozenTests._replay_adds_nothing
+
+    def _slip(self, case, text, due):
+        self.setUp()
+        payload, refs = self._day([('19:05', '虚构班主任', 'fiction-head-teacher', text)])
+        slip = self._proposal(text.rstrip('。'), refs, '', text, due=due, purpose='admin', submission=text.rsplit('；', 1)[-1].rstrip('。'))
+        result, rows, listed, _ = self._run(payload, [slip], case)
+        self.assertEqual((result['failed'], result['processed']), (0, 1))
+        again = [view(i) for i in self.app.calendar_snapshot('2026-11-04', '2026-11-06')['inbox'] if i['kind'] in ('task', 'school')]
+        self.assertEqual(again, listed, 'read again, the list shows the same item')
+        item, = listed
+        self.assertEqual(item['body'], text, 'the original wording, its signing time and its choice stay as written')
+        return item, rows
+
+    def test_an_open_or_conditional_handback_keeps_no_day_with_a_given_or_omitted_due(self):
+        for n, text in enumerate(('今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；孩子明早或后天交给班主任。',
+                                  '今晚请家长在《研学活动回执》签字；孩子明天交或后天交给班主任。',
+                                  '今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；如果参加，孩子明早交给班主任。',
+                                  '今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；如需参加，明早交给班主任。')):
+            for due in ('2026-11-05', ''):
+                with self.subTest(text=text, due=due):
+                    item, rows = self._slip('V-open-%d-%s' % (n, due or 'omitted'), text, due)
+                    self.assertEqual([r['due'] for r in rows], [''], 'no stored day')
+                    self.assertEqual((item['due_on'], item['due_kind'], item['complete_on']), ('', '', ''), 'no listed day')
+                    plan = json.loads(rows[0]['plan'])
+                    if due:  # the reply's day is kept for review only as the day not adopted, with its existing reason
+                        self.assertEqual((item['kind'], plan.get('school_unadopted_due')), ('school', due))
+                        self.assertTrue(plan['school_task']['reason'].endswith(agent.SCHOOL_UNADOPTED_NOTE))
+                    else:  # no day was proposed: none is filled in, and no review asks about a day nobody gave
+                        self.assertEqual((item['kind'], plan.get('school_unadopted_due')), ('task', None))
+                    self._replay_adds_nothing('V-open-%d' % n)
+                    self.doCleanups()
+
+    def test_another_roles_open_day_and_a_receiver_choice_keep_the_explicit_handback(self):
+        for text, done, due in (('今晚或明晚请家长在《研学活动回执》签字；孩子后天交给班主任。', '', '2026-11-06'),
+                                ('今晚请家长在《参观回执》勾选‘同意’或‘不同意’，然后签字；孩子明早交给班主任或课代表。', '2026-11-04', '2026-11-05')):
+            for given in (due, ''):
+                with self.subTest(text=text, due=given):
+                    item, rows = self._slip('V-kept-' + due + '-' + (given or 'omitted'), text, given)
+                    self.assertEqual([r['due'] for r in rows], [due])
+                    self.assertEqual((item['kind'], item['complete_on'], item['due_on'], item['due_kind']), ('task', done, due, 'handback'))
+                    self.doCleanups()
+
+    def test_an_open_handback_leaves_a_siblings_explicit_day(self):
+        text = '今晚请家长在《研学活动回执》签字，孩子明早或后天交给班主任；数学练习册明早交给数学老师。'
+        payload, refs = self._day([('19:05', '虚构班主任', 'fiction-head-teacher', text)])
+        slip = self._proposal('今晚请家长在《研学活动回执》签字，孩子明早或后天交给班主任', refs, '', '今晚请家长在《研学活动回执》签字，孩子明早或后天交给班主任。',
+                              due='2026-11-05', purpose='admin', submission='孩子明早或后天交给班主任')
+        book = self._proposal('数学练习册明早交给数学老师', refs, '数学', '数学练习册明早交给数学老师。', due='2026-11-05')
+        result, rows, listed, _ = self._run(payload, [slip, book], 'V-open-sibling')
+        receipt, = [i for i in listed if '回执' in i['body']]
+        workbook, = [i for i in listed if '练习册' in i['body']]
+        self.assertEqual((receipt['kind'], receipt['due_on'], receipt['due_kind']), ('school', '', ''))
+        self.assertEqual((workbook['kind'], workbook['due_on'], workbook['due_kind']), ('task', '2026-11-05', 'handback'))
+        self._replay_adds_nothing('V-open-sibling')
+
+    def test_the_readers_leave_an_if_needed_or_conditional_handback_open(self):
+        text = '今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；如需参加，明早交给班主任。'
+        self.assertIsNone(agent._school_role_days(text, [dict(ref='message:s:1', text=text, time='2026-11-04T19:05:00+08:00')], []))
+        for text in ('如需参加，明早交给班主任', '今晚请家长签字；如果参加，孩子明早交给班主任', '数学今晚完成练习册第3页，明天交或后天交'):
+            self.assertEqual(family_agenda.deadline(text, '2026-11-04'), '', text)
+        self.assertEqual(family_agenda.deadline('如果参加，今晚请家长签字；孩子后天交给班主任', '2026-11-04'), '2026-11-06',
+                         'a condition on the signing leaves the explicit handback day')
+
+
 def serve_t02(port):
     """Browser fixture: T02 saved by the real run_once into this disposable Store, read through the real app HTTP server
     as of 2026-11-04 20:00 Asia/Shanghai. Opening a page calls no model; no collector, device or household path is used."""

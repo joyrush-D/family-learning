@@ -679,9 +679,12 @@ def completion_words(quote,header,day,action):
 def deadline(text,published):
     """Only an unambiguous deadline phrase; several different dates need review, and so does a day the clause stating it
     leaves to choose (孩子明早或后天交给班主任, family_agent._SCHOOL_DAY_OR): the parse recognizes only one of its options.
-    Another clause's choice (今晚或明晚请家长签字) or one between receivers names no day, so an explicit single day is kept."""
-    candidates=deadlines(text,published)
-    if len(candidates)!=1:return ''
+    Another clause's choice (今晚或明晚请家长签字) or one between receivers names no day, so an explicit single day is kept;
+    a handback or check left open or under a condition (如果参加，孩子明早交给班主任) leaves the deadline unknown
+    (family_agent._school_open_days)."""
+    unproven,due_open=family_agent._school_open_days(text,published)
+    candidates=deadlines(text,published)-unproven
+    if due_open or len(candidates)!=1:return ''
     value=next(iter(candidates))
     if any(value in deadlines(clause,published) and re.search(family_agent._SCHOOL_DAY_OR,_titles_read_as_objects(clause))
            for clause in re.split(r'[，,。；;！!？?\n]',text or '')):return ''
