@@ -3459,6 +3459,13 @@ class Handler(BaseHTTPRequestHandler):
                 except family_llm.LLMDraftError as e: return self.reply(503,dict(error=str(e)))
                 except family_wrong_review.WrongReviewError as e: return self.reply(e.status,dict(error=str(e),code=e.code))
                 except ValueError as e: return self.reply(400,dict(error=str(e)))
+            if self.path=='/api/wrong/read':
+                # 记一笔框出的一道题：家长明确点“读这道题”才发一次请求，只回可改草稿，不写任何记录；失败不自动重试。
+                self.connection.settimeout(180)
+                try: return self.reply(200,wrong_review_store().read_region(obj))
+                except family_llm.LLMDraftError as e: return self.reply(503,dict(error=str(e),code='wrong_read_failed'))
+                except family_wrong_review.WrongReviewError as e: return self.reply(e.status,dict(error=str(e),code=e.code))
+                except ValueError as e: return self.reply(400,dict(error=str(e)))
             if self.path=='/api/wrong/correct':
                 try: return self.reply(200,wrong_review_store().correct(obj))
                 except family_wrong_review.WrongReviewError as e: return self.reply(e.status,dict(error=str(e),code=e.code))
