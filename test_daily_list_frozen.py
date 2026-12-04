@@ -2307,6 +2307,28 @@ class OpenHandbackDayVariantTests(unittest.TestCase):
         self.assertEqual((workbook['kind'], workbook['due_on'], workbook['due_kind']), ('task', '2026-11-05', 'handback'))
         self._replay_adds_nothing('V-open-sibling')
 
+    def test_a_legacy_machine_day_of_an_open_handback_reads_back_unknown_without_a_write(self):
+        text = '今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；孩子明早或后天交给班主任。'
+        listed = lambda: [view(i) for i in self.app.calendar_snapshot('2026-11-04', '2026-11-04')['inbox'] if i['kind'] in ('task', 'school')]
+        for due, kind in (('', 'task'), ('2026-11-05', 'school')):  # the Agent's own acceptance, and a pending candidate
+            with self.subTest(kind=kind):
+                item, rows = self._slip('V-legacy-' + kind, text, due)
+                with self.store._db() as c:  # the Nov 5 an earlier selection saved on such a row (no migration rewrites it)
+                    c.execute("UPDATE agent_items SET due='2026-11-05' WHERE kind='school'")
+                    c.execute("UPDATE manual_tasks SET due='2026-11-05' WHERE id=?", (rows[0]['task_id'] or '',))
+                shown, = listed()
+                self.assertEqual((shown['kind'], shown['due_on'], shown['due_kind'], shown['body']), (kind, '', '', text))
+                with self.store._db() as c:
+                    self.assertEqual([r[0] for r in c.execute("SELECT due FROM agent_items WHERE kind='school'")], ['2026-11-05'], 'nothing is rewritten')
+                if kind == 'task':
+                    with self.store._db() as c:  # a parent's own acceptance keeps the day it accepted
+                        plan = json.loads(c.execute("SELECT plan FROM agent_items WHERE kind='school'").fetchone()[0])
+                        plan['school_task']['auto_added'] = False
+                        c.execute("UPDATE agent_items SET plan=? WHERE kind='school'", (json.dumps(plan, ensure_ascii=False),))
+                    shown, = listed()
+                    self.assertEqual(shown['due_on'], '2026-11-05')
+                self.doCleanups()
+
     def test_the_readers_leave_an_if_needed_or_conditional_handback_open(self):
         text = '今晚请家长在《研学活动回执》勾选‘参加’或‘不参加’，然后签字；如需参加，明早交给班主任。'
         self.assertIsNone(agent._school_role_days(text, [dict(ref='message:s:1', text=text, time='2026-11-04T19:05:00+08:00')], []))
