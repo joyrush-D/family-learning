@@ -5330,6 +5330,9 @@ struct RecognitionSheet: View {
     /// 正文里完全没有题面/原答行（如零文字框题）：给两栏，保存时把家长填写的行放在完整原文前面整段提交；有重复等不可拆情况仍整段编辑。
     var compose: Bool { !fullNote.components(separatedBy: "\n").contains { $0.hasPrefix("题面：") || $0.hasPrefix("学生原答：") } }
     var changed: Bool { wholeMode ? whole != fullNote : (question != (origQ ?? "") || answer != (origA ?? "")) }
+    /// 核定只写核定（服务端与更正分开、同版本CAS）：表单已读入、题面/原答没有未保存的改动、也不在保存时才可核定，
+    /// 免得只存核定、悄悄丢掉家长的更正；改回原样即恢复。按钮与回调用同一条件。
+    var canVerdict: Bool { loaded && !wholeMode && !changed && !save.busy }
 
     var body: some View {
         SheetFrame(store: store, save: save, title: "改识别错处", context: "\(store.childName) · \(record.title)（不是订正；原图和修改历史保留）",
@@ -5346,8 +5349,11 @@ struct RecognitionSheet: View {
                     if fullNote.contains("待核（未判定") {
                         // 家长对待核题的明确核定：同一原记录、同一版本；不是孩子订正。
                         FlowRow(spacing: 8, lineSpacing: 6) {
-                            Button("核对：仍是错题") { verdict("wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(save.busy).probe("recognize-verdict-wrong")
-                            Button("识别误差，不算错") { verdict("not_wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(save.busy).probe("recognize-verdict-not-wrong")
+                            Button("核对：仍是错题") { verdict("wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(!canVerdict).probe("recognize-verdict-wrong")
+                            Button("识别误差，不算错") { verdict("not_wrong") }.buttonStyle(GroveButtonStyle(kind: .quiet)).disabled(!canVerdict).probe("recognize-verdict-not-wrong")
+                        }
+                        if loaded && changed {
+                            Text("有未保存的更正：请先点“保存更正”，再核对。").font(.caption).foregroundStyle(Palette.ink2).probe("recognize-verdict-held", text: "请先点“保存更正”")
                         }
                     }
                     TextField("题面", text: $question, axis: .vertical).lineLimit(1...4).probe("recognize-question")
@@ -5366,12 +5372,15 @@ struct RecognitionSheet: View {
     }
 
     func verdict(_ value: String) {
+        // 与按钮同一条件：过期或强制触发的点击也不能在有未保存更正、未读入或保存中时只发核定。
+        guard canVerdict else { return }
         save.busy = true; save.message = ""; save.conflict = false; save.login = false
         let body: [String: Any] = ["record_id": record.id, "child": store.childName, "expected_created": record.created, "verdict": value]
         Task { await store.finish(await store.client.post("/api/wrong/correct", body), save, done: value == "wrong" ? "已核定：仍是错题。" : "已核定：识别误差，不算错。") }
     }
 
     func submit() {
+        guard loaded, !save.busy else { return }  // 进行中不重复发；回执回来前表单已冻结
         save.busy = true; save.message = ""; save.conflict = false; save.login = false
         var body: [String: Any] = ["record_id": record.id, "child": store.childName, "expected_created": record.created]
         if wholeMode { body["whole_note"] = whole }
