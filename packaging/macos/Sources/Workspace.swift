@@ -1596,7 +1596,8 @@ struct FitProbe: ViewModifier {
 /// 错题本：左栏是可选中的错题（按编号），右栏是所选那一道；空本和有错题时都能直接记一道。
 /// 错题本/学习进展同一紧凑筛选：科目、记录日（day，不是更正时间）与服务端同一规则得出的状态；只过滤显示，不改记录。
 /// 照片框题（标准 AppKit 视图）：同一原图与红框，按自身 bounds 归一化（左上为原点）；真实 mouseDown/Dragged/Up 更新同一个范围，
-/// 松开时提交。接受首个鼠标（窗口未激活也可操作）。至少16源像素、反向拖、越界钳位；不改原图，换照片即清框。
+/// 松开时提交（两边都至少16源像素；反向拖、越界钳位）；单击或过小拖动只恢复按下时的原框，不提交、不清框。接受首个鼠标（窗口未激活也可操作）。
+/// 不改原图；换照片即清框并放弃未完成的拖动，其后的旧事件不能再画框、提交或恢复旧框。
 struct PhotoFrameStage: NSViewRepresentable {
     let image: NSImage
     let pixels: CGSize
@@ -1612,9 +1613,11 @@ struct PhotoFrameStage: NSViewRepresentable {
     }
     func updateNSView(_ v: PhotoFrameView, context: Context) {
         v.onCommit = { region = $0 }
-        if v.image !== image { v.image = image; v.region = nil }
+        // 换照片：先放弃未完成的拖动（旧事件不能再画框、提交或恢复旧框），再清框并按当前照片的绑定重载。
+        if v.image !== image { v.cancelDrag(); v.image = image; v.region = nil }
         v.pixels = pixels
-        if !v.dragging { v.region = region }
+        // 拖动中不覆盖正在画的框，只让松开无效时要恢复的原框跟随绑定。
+        if v.dragging { v.prior = region } else { v.region = region }
         v.needsDisplay = true
     }
 }
@@ -1626,7 +1629,9 @@ final class PhotoFrameView: NSView {
     var onCommit: ((CGRect?) -> Void)?
     var readOnly = false
     private var start: CGPoint?
-    private(set) var dragging = false
+    /// 按下时已显示的框（拖动中 region 是正在画的框）：单击或过小拖动松开时恢复它，不提交。
+    fileprivate var prior: CGRect?
+    var dragging: Bool { start != nil }
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { !readOnly }
     override func hitTest(_ point: NSPoint) -> NSView? { readOnly ? nil : super.hitTest(point) }
@@ -1652,18 +1657,26 @@ final class PhotoFrameView: NSView {
             let path = NSBezierPath(rect: frame.insetBy(dx: 1.5, dy: 1.5)); path.lineWidth = 3; path.stroke()
         }
     }
-    override func mouseDown(with event: NSEvent) { guard !readOnly else { return }; start = normalized(convert(event.locationInWindow, from: nil)); dragging = true }
+    /// 放弃未完成的拖动（换照片时）：其后的 mouseDragged/mouseUp 都被忽略；显示的框由调用方重置。
+    func cancelDrag() { start = nil; prior = nil }
+    override func mouseDown(with event: NSEvent) {
+        guard !readOnly else { return }
+        if !dragging { prior = region }
+        start = normalized(convert(event.locationInWindow, from: nil))
+    }
     override func mouseDragged(with event: NSEvent) {
         guard let a = start else { return }
         region = box(a, normalized(convert(event.locationInWindow, from: nil))); needsDisplay = true
     }
+    /// 有效（两边都至少16源像素）才提交实际归一化范围；单击或过小拖动恢复原框，不提交 nil（不清框、不清放大）。
     override func mouseUp(with event: NSEvent) {
         guard let a = start else { return }
-        start = nil; dragging = false
         let r = box(a, normalized(convert(event.locationInWindow, from: nil)))
-        region = r.width * pixels.width < 16 || r.height * pixels.height < 16 ? nil : r
+        let tooSmall = r.width * pixels.width < 16 || r.height * pixels.height < 16
+        region = tooSmall ? prior : r
+        start = nil; prior = nil
         needsDisplay = true
-        onCommit?(region)
+        if !tooSmall { onCommit?(r) }
     }
 }
 
