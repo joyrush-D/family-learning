@@ -442,6 +442,37 @@ def _school_doubt_view(value,parts):
     return dict(value,uncertainties=held,resource_uncertainties=resource)
 
 
+# A held reading doubt that the recorded unit itself is unclear (表格第二栏字迹模糊，记录单位不清), not its content, range or day.
+_SCHOOL_UNIT_DOUBT=re.compile(r'单位[^，。；;,\n]{0,6}?(?:不清|模糊|不明|难辨|无法辨|看不清|未读清|不确定|存疑|待核)'
+                              r'|(?:看不清|无法辨认|不确定)[^，。；;,\n]{0,6}?单位')
+# Measurement units a reading may have guessed (length, mass, volume, temperature); never days, counts or durations of a task.
+_SCHOOL_MEASURE_UNIT=r'(?:毫米|厘米|分米|千米|公里|米|毫克|千克|公斤|克|毫升|升|摄氏度|℃|mm|cm|dm|km|mg|kg|ml|mL|g|m|L)'
+_SCHOOL_UNIT_NOTE=re.compile(r'([（(])\s*(?:单位\s*[:：]?\s*)?'+_SCHOOL_MEASURE_UNIT+r'\s*([）)])')
+_SCHOOL_UNIT_VALUE=re.compile(r'(?:\d|[一二两三四五六七八九十百])\s*'+_SCHOOL_MEASURE_UNIT+r'(?![A-Za-z])')
+_SCHOOL_UNIT_MARK='（本行单位未读清，待核）'
+
+
+def _school_unit_doubts(*values):
+    """This action's held reading doubts (scoped by _school_doubt_view) that say its recorded unit could not be read."""
+    return [u for v in values if v for u in v.get('uncertainties') or [] if _SCHOOL_UNIT_DOUBT.search(str(u))]
+
+
+def _school_unit_pending(text):
+    """Draft text whose reader could not read the recorded unit: its one unit-only note becomes 单位待核 in place (芽长（毫米）
+    -> 芽长（单位待核）). When the doubt cannot be bound to exactly one such note, every line still showing a measurement unit
+    is visibly marked unconfirmed instead; no attribute or value is invented. Actions, quantities, other parentheses and
+    lines without a unit stay as read; already pending text is unchanged."""
+    lines=str(text or '').split('\n')
+    notes=[(i,m) for i,line in enumerate(lines) for m in _SCHOOL_UNIT_NOTE.finditer(line)]
+    valued={i for i,line in enumerate(lines) if _SCHOOL_UNIT_VALUE.search(line)}
+    if len(notes)==1 and not valued:
+        i,m=notes[0];lines[i]=lines[i][:m.start()]+m.group(1)+'单位待核'+m.group(2)+lines[i][m.end():]
+    else:
+        for i in sorted({i for i,_ in notes}|valued):
+            if _SCHOOL_UNIT_MARK not in lines[i]:lines[i]=lines[i].rstrip()+_SCHOOL_UNIT_MARK
+    return '\n'.join(lines)
+
+
 def _school_model_evidence(evidence, pdf=None, material=None):
     """Describe current reading coverage separately from immutable collection metadata; no family-read state."""
     complete_refs,_,_=_school_original_coverage(evidence,pdf,material)
@@ -1220,6 +1251,12 @@ def _school_brief(value, incomplete=False, evidence=(), school_tasks=(), pages=N
         if material.get('resource_uncertainties'):
             brief['resource_needed']=list(dict.fromkeys(brief.get('resource_needed',[])+material['resource_uncertainties']))
             brief['reason']+=(' 另缺执行所需资料：' if state=='review' else ' 本项要求已读全，所需资料待补充：')+'；'.join(material['resource_uncertainties'])[:350]
+    held_material=material if material and not any(e.get('kind')=='qq_window_fragment' for e in evidence) else None
+    if state!='reference' and isinstance(brief.get('goal'),str) and _school_unit_doubts(pdf,held_material):
+        # Its own reader could not read the recorded unit: the draft keeps every read action and quantity but never shows a
+        # unit for it as confirmed (first view and reopen read this same goal); other actions' doubts never reach here.
+        pending=_school_unit_pending(brief['goal'])
+        if pending!=brief['goal'] and len(pending)<=2000:brief['goal']=pending
     # A single complete native instruction can explicitly name the executor even when its summary omits it.
     # Keep that short role in the action; display names, quoted speech and unresolved shared scope do not prove it.
     if (purpose=='admin' and state=='ready' and len(evidence)==1 and evidence[0].get('kind')=='text'
@@ -10589,9 +10626,12 @@ def _school_original_actions(store,row,result,parts,known,evidence,pages,pdf,mat
                 title=old['title'],body=old['body'],due=old['due'],evidence=json.loads(old['evidence']),updated=old['updated'])
         # Same classification, same wording everywhere: read material kept for reference is not a todo awaiting its details.
         reference=brief['state']=='reference' and not (brief['title'] and brief['goal'])
+        body=brief['goal'] or (SCHOOL_REFERENCE_NOTE if reference else (old or row)['body'])
+        if not brief['goal'] and not reference and brief['state']!='reference' and _school_unit_doubts(cited_pdf,cited_material):
+            body=_school_unit_pending(body)  # an old draft shown for this action never presents its unread unit as confirmed
         output.append(dict(id=chosen or 'agent-'+identity[:32],old=old,child_id=row['child_id'],kind='school',
             title=brief['title'] or (_school_reference_title('\n'.join(a['quote'] for a in anchors)) if reference else (old or row)['title']),
-            body=brief['goal'] or (SCHOOL_REFERENCE_NOTE if reference else (old or row)['body']),due=due,
+            body=body,due=due,
             evidence=json.loads(item_row['evidence']),plan=plan,brief=brief,reading=cited))
     if row['id'] not in used: raise AgentError('原件清单未保留原候选，整组保留重试')
     if not legacy_owners.keys()<=used: raise AgentError('原件清单遗漏旧行动编号，原要求与决定保留')

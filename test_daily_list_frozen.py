@@ -540,7 +540,13 @@ class DailyListFrozenTests(unittest.TestCase):
 
     def test_u02_doubted_complete_page_requirement_still_waits(self):
         schools, _ = self._u02_held([self.U02_REQUIREMENT], uncertainties=['表格第二栏字迹模糊，记录单位不清。'], reason='')
-        self.assertEqual(json.loads(schools[0]['plan'])['school_task']['state'], 'review')
+        brief = json.loads(schools[0]['plan'])['school_task']
+        self.assertEqual(brief['state'], 'review')
+        # The unread unit is pending in the same field at first view (body) and reopen (goal); the read action and its
+        # quantities stay word for word, and no unit is shown as confirmed.
+        pending = self.U02_REQUIREMENT.replace('（毫米）', '（单位待核）')
+        for text in (schools[0]['body'], brief['goal']):
+            self.assertIn(pending, text); self.assertNotIn('毫米', text)
 
     def test_u02_teacher_words_alone_cannot_stand_for_the_unassigned_page_requirement(self):
         self._u02_held([self.U02_REQUIREMENT], cite='message')
