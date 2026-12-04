@@ -1,7 +1,8 @@
 """原生“记一笔·读这道题”（AC13）的无界面检查：读取请求与草稿并入规则和网页一致。
 
 用系统 swiftc 编译真实的 WorkspaceClient.readRegion、WrongAddSheet.regionBody 与 RegionReadMerge（不含 Sources/main.swift，
-不创建 NSApplication、窗口或浏览器），对本进程起的本机虚构后台发两次读取：一次固定假回执，一次拒绝。
+不创建 NSApplication、窗口或浏览器），对本进程起的本机虚构后台发两次读取：一次固定假回执，一次拒绝。另用一张 Exif 方向 6 竖存的
+虚构 JPEG 核对：照 WrongAddSheet.picked() 取 NSBitmapImageRep 像素宽高，框所记的是按方向显示的宽高（后台据此在本机转正裁片）。
 没有任何实际产品模型或家庭资料；可见界面（按钮、两栏、放大图）须另在独立测试 Mac 上验收，本检查不能代替。
 """
 import json
@@ -46,6 +47,13 @@ import Foundation
   let refused = await client.readRegion(child: "示例甲", attachment: "''' + SIDEWAYS + r'''", region: body)
   if case .refused(let status, let message, let code) = refused { checks["refused_kept"] = status == 409 && code == "wrong_read_unverified" && message.contains("方向") }
   else { checks["refused_kept"] = false }
+  // 竖存（文件 320×480、Exif 6）的虚构照片：与 WrongAddSheet.picked() 同取 NSBitmapImageRep 的像素宽高，显示的 NSImage 也是横向
+  let rotated = try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+  if let rep = NSBitmapImageRep(data: rotated), let image = NSImage(data: rotated) {
+    let turned = WrongAddSheet.regionBody(CGRect(x: 0.5, y: 0.25, width: 0.3, height: 0.4), CGSize(width: rep.pixelsWide, height: rep.pixelsHigh))
+    checks["rotated_display_size"] = (turned["natural_width"] as? Int) == 480 && (turned["natural_height"] as? Int) == 320
+      && image.size == CGSize(width: 480, height: 320)
+  } else { checks["rotated_display_size"] = false }
   let data = try! JSONSerialization.data(withJSONObject: checks, options: [.sortedKeys])
   print(String(data: data, encoding: .utf8)!)
   exit(checks.values.allSatisfy { $0 } ? 0 : 1)
@@ -86,16 +94,23 @@ class NativeRegionReadTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
+        import test_wrong_region_read as region
+        if not region.HAS_SIPS:
+            self.skipTest('需要 /usr/bin/sips 生成虚构 JPEG')
+        width, height, pixel = region.stored(region.phone, 480, 320, 6)
+        rotated = region.with_app1(region.sips_jpeg(region.png_rgb(width, height, pixel)), region.EXIF_APP1(6))
         with tempfile.TemporaryDirectory(prefix='synthetic-native-read-') as tmp:
             contract, binary = Path(tmp) / 'contract.swift', Path(tmp) / 'region-read'
             contract.write_text(CONTRACT)
+            (Path(tmp) / 'rotated.jpg').write_bytes(rotated)
             build = subprocess.run(
                 ['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library', '-target', arch + '-apple-macos13.0',
                  *(str(SOURCES / name) for name in ('DesktopPolicy.swift', 'WorkspaceAPI.swift', 'Workspace.swift')),
                  str(contract), '-o', str(binary)],
                 capture_output=True, text=True, timeout=600)
             self.assertEqual(build.returncode, 0, build.stderr[-4000:])
-            run = subprocess.run([str(binary), 'http://127.0.0.1:%d' % server.server_address[1]], capture_output=True, text=True, timeout=120)
+            run = subprocess.run([str(binary), 'http://127.0.0.1:%d' % server.server_address[1], str(Path(tmp) / 'rotated.jpg')],
+                                 capture_output=True, text=True, timeout=120)
         print(run.stdout)
         checks = json.loads(run.stdout) if run.stdout.strip().startswith('{') else {}
         self.assertTrue(checks and all(checks.values()), run.stdout[-4000:] + run.stderr[-2000:])

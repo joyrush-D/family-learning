@@ -10,9 +10,13 @@ import functools
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
+import tempfile
 import time
+import zlib
+from pathlib import Path
 
 import family_taxonomy
 import family_wrong_questions as fwq
@@ -131,7 +135,7 @@ def merge_note(note, question=None, answer=None, whole_note=None):
     return '\n'.join(lines)
 FEEDBACK_KEYS = ('feedback_record_id', 'feedback_created', 'feedback_linked_at')
 # 原图框题（wrong-notebook image-crop.ts 的 0–1 范围）只是原错题记录的窄元数据：原图、原作答版本与范围冻结在这里，
-# records 的来源、附件与诊断依据不变；裁片只在浏览器临时生成，不进 uploads/attachments。
+# records 的来源、附件与诊断依据不变；裁片只临时生成（浏览器放大图、“读这道题”时本机临时目录），不进 uploads/attachments。
 REGION_KEYS = {'x', 'y', 'width', 'height', 'natural_width', 'natural_height'}
 MIN_REGION_PX = 16
 REGION_TABLE = ('CREATE TABLE IF NOT EXISTS wrong_regions (record_id INTEGER PRIMARY KEY, child_id TEXT NOT NULL, '
@@ -216,13 +220,16 @@ def _exif_orientation(data, mime):
                 return value if number(entry + 2, 2) == 3 and number(entry + 4, 4) == 1 and 1 <= value <= 8 else None
         return 1
     if mime == 'image/png':
-        pos = 8
+        pos, pixels_seen = 8, False
         while pos + 12 <= len(data):
             size, kind = int.from_bytes(data[pos:pos + 4], 'big'), data[pos + 4:pos + 8]
             if kind == b'eXIf':
-                return tiff(data[pos + 8:pos + 8 + size])
+                value = tiff(data[pos + 8:pos + 8 + size])
+                # 图像数据之后的 eXIf：实测 Chromium 与 macOS 都不按它转向，与本机转正会不一致；不是 1 就无法核对
+                return value if not pixels_seen or value == 1 else None
             if kind == b'IEND':
                 return 1
+            pixels_seen = pixels_seen or kind == b'IDAT'
             pos += size + 12
         return None
     if mime == 'image/jpeg':
@@ -248,6 +255,194 @@ def _exif_orientation(data, mime):
             pos += length
         return None
     return None
+
+
+# “读这道题”的本机裁片（AC13）：模型只收家长在显示画面上框出的这一题像素。原像素按原件自己的方向标记（网页与 Mac 都按它显示）
+# 在本机逐步转正，再按同一框裁出，只留像素块存成新的 PNG；不带原照片的 Exif/XMP 或框外像素。用 macOS 自带 sips，
+# 在既有受限子进程（bounded_process：无 shell、只给 PATH、限时、输出有界、失败整组结束）里执行。任何一步不成立都不发请求，
+# 也绝不改发整张原图；原件字节、框和记录都不改，临时目录随用随删。
+SIPS = '/usr/bin/sips'
+CROP_SECONDS = 20  # 所有 sips 步骤合计；1200万像素照片实测约1秒
+CROP_MAX_PIXELS = 100_000_000  # 文件头声明的像素上限：20MiB 内的实际照片都在其下，挡住小文件声明巨幅、解码耗尽内存
+# Exif 方向 → 把原像素转成显示方向的逐步操作（旋转按顺时针）。每步单独调用一次 sips：同一条命令里同时给旋转与翻转时，
+# 实际执行先后与参数顺序不一致（实测“-r 90 -f horizontal”得到的是反向转置），不能合并。
+ORIENT_STEPS = {1: (), 2: (('-f', 'horizontal'),), 3: (('-r', '180'),), 4: (('-f', 'vertical'),),
+                5: (('-r', '90'), ('-f', 'horizontal')), 6: (('-r', '90'),),
+                7: (('-r', '90'), ('-f', 'vertical')), 8: (('-r', '270'),)}
+PIXEL_CHUNKS = frozenset((b'IHDR', b'PLTE', b'tRNS', b'IDAT', b'IEND'))
+TEXT_CHUNKS = frozenset((b'tEXt', b'zTXt', b'iTXt'))
+MAX_TEXT_CHUNK = 1 << 20
+_ORIENTATION_CLAIM = re.compile(rb'(?<!/)(?:tiff|exif):Orientation')  # 元素开头或属性；结束标签 </tiff:Orientation> 不算
+_ORIENTATION_VALUE = re.compile(rb'\s*(?:=\s*["\']\s*([0-9]{1,2})\s*["\']|>\s*([0-9]{1,2})\s*<)')
+READ_UNVERIFIED = '这张照片的显示方向或尺寸与框选对不上，按框读取可能读到别处，没有读取；请对照放大图手填，原图和框都保留'
+READ_CROP_FAILED = '这一框没能在本机按显示方向裁出，没有读取（整张原图也不会发出）；请对照放大图手填，原图和框都保留'
+
+
+def _png_chunks(data):
+    """PNG 各块的 (类型, 起, 止)，到 IEND 为止；结构读不懂返回 None。不解码像素。"""
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        return None
+    found, pos = [], 8
+    while pos + 12 <= len(data):
+        end = pos + 12 + int.from_bytes(data[pos:pos + 4], 'big')
+        if end > len(data):
+            return None
+        found.append((data[pos + 4:pos + 8], pos, end))
+        if found[-1][0] == b'IEND':
+            return found
+        pos = end
+    return None
+
+
+def _jpeg_segments(data):
+    """JPEG 图像数据之前的各段 (标记, 段起, 内容起, 止)：段起含 0xFF 与填充字节；SOS 为最后一项、止于文件末尾。读不懂返回 None。"""
+    if data[:2] != b'\xff\xd8':
+        return None
+    found, pos = [], 2
+    while pos < len(data):
+        if data[pos] != 0xFF:
+            return None
+        start = pos
+        while pos < len(data) and data[pos] == 0xFF:
+            pos += 1
+        if pos >= len(data):
+            return None
+        marker = data[pos]
+        pos += 1
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:
+            found.append((marker, start, pos, pos))
+            continue
+        if marker == 0xD9 or pos + 2 > len(data):
+            return None
+        length = int.from_bytes(data[pos:pos + 2], 'big')
+        if length < 2 or pos + length > len(data):
+            return None
+        if marker == 0xDA:
+            found.append((marker, start, pos + 2, len(data)))
+            return found
+        found.append((marker, start, pos + 2, pos + length))
+        pos += length
+    return None
+
+
+def _orientation_claims(data, mime):
+    """Exif 以外另记的方向（XMP 的 tiff:/exif:Orientation）。实测 macOS 系统解码（Mac 端显示）会按 PNG 里的 XMP 方向转，
+    Chromium 不会：与 Exif 方向不一致时两端家长看到的可能是不同的一面，调用方据此不读。返回声明过的全部方向值；读不懂返回 None。"""
+    texts = []
+    if mime == 'image/png':
+        chunks = _png_chunks(data)
+        if chunks is None:
+            return None
+        for kind, start, end in chunks:
+            if kind not in TEXT_CHUNKS:
+                continue
+            _, sep, rest = data[start + 8:end - 4].partition(b'\x00')
+            if not sep:
+                return None
+            compressed = kind == b'zTXt'
+            if kind == b'zTXt':
+                rest = rest[1:]
+            elif kind == b'iTXt':  # 压缩标记、压缩方法、语言\0、译名\0、正文
+                fields = rest[2:].split(b'\x00', 2)
+                if len(rest) < 2 or len(fields) != 3:
+                    return None
+                compressed, rest = rest[:1] == b'\x01', fields[2]
+            if compressed:
+                inflater = zlib.decompressobj()
+                try:
+                    rest = inflater.decompress(rest, MAX_TEXT_CHUNK)
+                except zlib.error:
+                    return None
+                if inflater.unconsumed_tail:
+                    return None
+            texts.append(rest)
+    elif mime == 'image/jpeg':
+        segments = _jpeg_segments(data)
+        if segments is None:
+            return None
+        texts = [data[body:end] for marker, start, body, end in segments
+                 if 0xE0 <= marker <= 0xEF and data[body:body + 6] != b'Exif\x00\x00']
+    else:
+        return None
+    claims = []
+    for text in texts:
+        for hit in _ORIENTATION_CLAIM.finditer(text):
+            value = _ORIENTATION_VALUE.match(text, hit.end())
+            if value is None:
+                return None
+            claims.append(int(value.group(1) or value.group(2)))
+    return tuple(claims)
+
+
+def _decode_copy(data, mime):
+    """交给 sips 解码的临时副本：去掉可能带方向的元数据（JPEG 全部 APP1 段即 Exif/XMP；PNG 的 eXIf 与文字块），其余字节原样。
+    方向只由已核对的标记决定、由本机逐步转正，sips 不会再按标记自己转一次。读不懂返回 None。"""
+    if mime == 'image/png':
+        chunks = _png_chunks(data)
+        return None if chunks is None else data[:8] + b''.join(
+            data[start:end] for kind, start, end in chunks if kind != b'eXIf' and kind not in TEXT_CHUNKS)
+    if mime == 'image/jpeg':
+        segments = _jpeg_segments(data)
+        return None if segments is None else data[:2] + b''.join(
+            data[start:end] for marker, start, body, end in segments if marker != 0xE1)
+    return None
+
+
+def _png_size(path):
+    with open(path, 'rb') as handle:
+        head = handle.read(24)
+    if len(head) != 24 or head[:8] != b'\x89PNG\r\n\x1a\n' or head[12:16] != b'IHDR':
+        return None
+    return int.from_bytes(head[16:20], 'big'), int.from_bytes(head[20:24], 'big')
+
+
+def _region_crop(data, mime, orientation, display, region):
+    """本机裁出家长框出的这一题：原像素按方向标记逐步转到显示方向（核对转正后正是显示宽高），再按同一框裁出
+    （显示坐标，框边向外取整：只会多含、不会少含框内内容，且一定在图内），只留像素块（IHDR/PLTE/tRNS/IDAT/IEND）。
+    返回 ``{'data','mime'}``；任何一步不成立就抛错不读，不改发整张原图。"""
+    from family_wechat_media import MediaError, bounded_process, validate_png
+    width, height = display
+
+    def edge(value, size, rounding):
+        return min(size, max(0, rounding(round(value * size, 6))))
+    left, top = edge(region['x'], width, math.floor), edge(region['y'], height, math.floor)
+    right, bottom = edge(region['x'] + region['width'], width, math.ceil), edge(region['y'] + region['height'], height, math.ceil)
+    source = _decode_copy(data, mime)
+    if (source is None or orientation not in ORIENT_STEPS or right - left < 1 or bottom - top < 1
+            or width * height > CROP_MAX_PIXELS):
+        raise WrongReviewError(READ_CROP_FAILED, 409, 'wrong_read_crop_failed')
+    deadline = time.monotonic() + CROP_SECONDS
+
+    def sips(args, source_path, target):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise MediaError('process_timeout')
+        bounded_process([SIPS, *args, str(source_path), '--out', str(target)], {'PATH': '/usr/bin:/bin'}, remaining, 4096)
+    png = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='family-wrong-read-') as directory:
+            folder = Path(directory)
+            current = folder / ('source.png' if mime == 'image/png' else 'source.jpg')
+            with os.fdopen(os.open(current, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as handle:
+                handle.write(source)
+            steps = list(ORIENT_STEPS[orientation]) or [()]
+            steps[0] = ('-s', 'format', 'png') + steps[0]
+            for index, step in enumerate(steps):
+                target = folder / ('display-%d.png' % index)
+                sips(step, current, target)
+                current = target
+            if _png_size(current) == (width, height):
+                sips(('-c', str(bottom - top), str(right - left), '--cropOffset', str(top), str(left)), current, folder / 'crop.png')
+                chunks = (folder / 'crop.png').read_bytes()
+                kept = _png_chunks(chunks)
+                if kept is not None:
+                    png = chunks[:8] + b''.join(chunks[start:end] for kind, start, end in kept if kind in PIXEL_CHUNKS)
+        size = validate_png(png) if png is not None else None
+    except (OSError, MediaError):
+        size = None
+    if size is None or (size['width'], size['height']) != (right - left, bottom - top):
+        raise WrongReviewError(READ_CROP_FAILED, 409, 'wrong_read_crop_failed')
+    return dict(data=png, mime='image/png')
 
 
 @functools.lru_cache(maxsize=64)
@@ -372,8 +567,9 @@ class Store:
     def read_region(self, obj):
         """记一笔框出的一道题（AC13）：家长明确点“读这道题”时读这一框，题面/孩子原答/批改分开成可改草稿。
         只读不写：不建记录、不另存原件或裁片、不判对错。先核同一组原件守卫——已上传的这张照片、同一框选规则、
-        还没归到任何记录（不读别的记录或别的孩子的照片）、原件尺寸与框所记相同且没有拍摄方向标记（显示与原像素同向，
-        框的位置才对得上）——都通过才发一次模型请求；失败不自动重试。"""
+        还没归到任何记录（不读别的记录或别的孩子的照片）、方向标记读得懂且 Exif 与 XMP 不矛盾、框所记尺寸正是按方向转正后的
+        显示宽高（网页与 Mac 都按显示画面记框）——再在本机按显示方向裁出这一框，只把裁片发一次模型请求；
+        裁不出就不读，不改发整张原图；失败不自动重试。"""
         if not isinstance(obj, dict) or set(obj) != {'child', 'attachment', 'region'}:
             raise WrongReviewError('请求格式不正确')
         child = _text(obj, 'child', 100, required=True, name='孩子')
@@ -392,16 +588,16 @@ class Store:
         size = _image_size(data, row['mime'])
         if size is None:
             raise WrongReviewError('这张照片的格式无法与原件核对位置，没有读取；请对照放大图手填，原图和框都保留', 409, 'wrong_read_unverified')
-        if (region['natural_width'], region['natural_height']) != size or _exif_orientation(data, row['mime']) != 1:
-            raise WrongReviewError('这张照片带拍摄方向标记，按框读取可能读到别处，没有读取；请对照放大图手填，原图和框都保留',
-                                   409, 'wrong_read_unverified')
-        # 同整页标注的 0..1000 坐标：框边向外取整（先去掉浮点尾差），只会多含不会少含框内内容。
-        def edge(value, rounding):
-            return min(1000, max(0, rounding(round(value * 1000, 6))))
-        x, y = edge(region['x'], math.floor), edge(region['y'], math.floor)
-        box = dict(x=x, y=y, w=max(1, edge(region['x'] + region['width'], math.ceil) - x),
-                   h=max(1, edge(region['y'] + region['height'], math.ceil) - y))
-        read = fwq.read_region(dict(data=data, mime=row['mime']), box, timeout=ANNOTATE_TIMEOUT)
+        orientation, claims = _exif_orientation(data, row['mime']), _orientation_claims(data, row['mime'])
+        display = None
+        if orientation is not None and claims is not None and all(claim == orientation for claim in claims):
+            display = size if orientation <= 4 else size[::-1]
+        # 网页（Chromium 实测）与 Mac（NSImage/NSBitmapImageRep 实测）都按方向标记显示、记的自然尺寸是转正后的宽高；
+        # 框所记尺寸必须正是它，否则无法确定家长框的是哪一面，不读。
+        if display is None or (region['natural_width'], region['natural_height']) != display:
+            raise WrongReviewError(READ_UNVERIFIED, 409, 'wrong_read_unverified')
+        crop = _region_crop(data, row['mime'], orientation, display, region)
+        read = fwq.read_region(crop, timeout=ANNOTATE_TIMEOUT)
         return dict(ok=True, attachment=row['id'], region=region, **read)
 
     def _window(self, days):
