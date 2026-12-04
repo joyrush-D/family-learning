@@ -1007,7 +1007,133 @@ class ManualEntryTest(unittest.TestCase):
         self.assertEqual(entry['lines'][0], ['原错题', '2026-12-03 · 不算错'])
         status, still = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=ok['created'], verdict='wrong'))
         self.assertEqual(status, 200, still)
+        # 题面已由5＋2改成5−2：旧订正是旧题面下的，核定仍错后也只作历史（仍在跟进历史里），当前要先订正；之后新记的订正照常算。
+        self.assertEqual(self.states('示例甲', ident), ('待订正', '待订正'))
+        row = next(r for g in self.day('示例甲')['wrong'] for r in g['items'] if r['id'] == ident)
+        self.assertEqual([f['id'] for f in row['followups']], [follow['record_id']])
+        entry = next(e for s in self.learning('示例甲') for e in s['evidence'] if e['record_id'] == ident)
+        self.assertEqual(entry['lines'][0], ['原错题', '2026-12-03 · 待订正'])
+        self.assertIn('之前的订正/复测只作历史', entry['next'])
+        status, again = self.request('/api/record', dict(child='示例甲', day='2026-12-03', category='学习进展', subject='数学',
+                                     title='虚构订正（更正后）', note='按5−2重新订正', related_record_id=ident, followup_kind='订正',
+                                     request_key=uuid.uuid4().hex))
+        self.assertEqual(status, 200, again)
         self.assertEqual(self.states('示例甲', ident), ('已订正', '已订正'))
+
+    def _save(self, name, **item):
+        status, out = self.request('/api/wrong/save', dict(child=name, day='2026-12-03', subject='数学', request_key=uuid.uuid4().hex, items=[item]))
+        self.assertEqual(status, 200, out)
+        return out['saved'][0]['id']
+
+    def _follow(self, name, ident, kind, note='虚构跟进'):
+        status, out = self.request('/api/record', dict(child=name, day='2026-12-03', category='学习进展', subject='数学', title='虚构' + kind,
+                                   note=note, related_record_id=ident, followup_kind=kind, request_key=uuid.uuid4().hex))
+        self.assertEqual(status, 200, out)
+        return out['record_id']
+
+    def _record(self, ident):
+        return next(r for r in self.request('/api/state')[1]['records'] if r['id'] == ident)
+
+    def _correct(self, ident, **edit):
+        status, out = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=self._record(ident)['created'], **edit))
+        self.assertEqual(status, 200, out)
+        return out
+
+    def _raw(self, ident):
+        import sqlite3
+        with sqlite3.connect(app.DB) as c:
+            return c.execute('SELECT * FROM records WHERE id=?', (ident,)).fetchone()
+
+    def test_recheck_before_an_original_correction_stays_history_after_still_wrong(self):
+        """AC08/AC13照片错题：先有独立复测，家长把原题(-9)+4改成(-9)+5并核定仍错，没有新复测：错题本与学习进展同为待订正；旧复测原行、
+        关联与原图字节不变且仍在跟进历史；同一版本反复读、核定重放不写、不调模型或DeepTutor。改旧复测的文字不让它变新；更正之后新记的
+        复测照常推进，核定往返与改标题不改依据；改回原题也是一次更正。未更正的题、另一个孩子不受影响。"""
+        import hashlib
+        import family_deeptutor
+        photo = self.upload('虚构错题原图.png', PNG)
+        ident = self._save('示例甲', text='(-9)+4=?', answer='-14', attachment=photo)
+        old = self._follow('示例甲', ident, '复测', '虚构：旧题相近的新题独立尝试通过')
+        plain, fixed_only, open_only = (self._save('示例甲', text=t, answer=a) for t, a in (('7-9=?', '2'), ('3×4=?', '7'), ('8÷2=?', '3')))
+        self._follow('示例甲', plain, '复测')
+        self._follow('示例甲', fixed_only, '订正')
+        other = self._save('示例乙', text='(-9)+4=?', answer='-14')
+        self._follow('示例乙', other, '复测')
+        self.assertEqual(self.states('示例甲', ident), ('已复测', '已复测'))
+        old_row = self._raw(old)
+        fixed = self._correct(ident, question='(-9)+5=?')
+        self.assertEqual(self.states('示例甲', ident), ('待核', '待核'))
+        self._correct(ident, verdict='wrong')
+        saved = self._raw(ident)
+        with patch.object(family_deeptutor, 'call', side_effect=AssertionError('读取不调DeepTutor')), \
+                patch.object(fwq, 'annotate_pages', side_effect=AssertionError('读取不调模型')):
+            for _ in range(2):
+                self.assertEqual(self.states('示例甲', ident), ('待订正', '待订正'))
+            state = self.request('/api/state')[1]
+            status, again = self.request('/api/wrong/correct', dict(record_id=ident, child='示例甲', expected_created=fixed['created'], verdict='wrong'))
+        self.assertEqual((status, again.get('replayed'), self.revisions(ident)), (200, True, 2))
+        kid = next(c['id'] for c in state['children'] if c['name'] == '示例甲')
+        self.assertEqual(next(r for g in state['today_view'][kid]['wrong'] for r in g['items'] if r['id'] == ident)['state'], '待订正')
+        self.assertEqual((self._raw(ident), self._raw(old)), (saved, old_row))
+        row = next(r for g in self.day('示例甲')['wrong'] for r in g['items'] if r['id'] == ident)
+        self.assertEqual((row['attachments'], [f['id'] for f in row['followups']]), ([photo], [old]))
+        self.assertIn('题面：(-9)+5=?', row['note'])
+        entry = next(e for s in self.learning('示例甲') for e in s['evidence'] if e['record_id'] == ident)
+        self.assertEqual(entry['lines'][0], ['原错题', '2026-12-03 · 待订正'])
+        self.assertIn('之前的订正/复测只作历史', entry['next'])
+        c = HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+        try:
+            c.request('GET', '/upload/' + photo, headers={'X-Family-Token': app.TOKEN})
+            self.assertEqual(hashlib.sha256(c.getresponse().read()).hexdigest(), hashlib.sha256(PNG).hexdigest())
+        finally:
+            c.close()
+        # 改旧复测的文字：它的版本时间变新，但仍是更正之前做的，不当更正之后的复测
+        o = self._record(old)
+        status, edited = self.request('/api/record', dict({k: o[k] for k in ('id', 'child', 'day', 'category', 'subject', 'title', 'source')},
+                                      note=o['note'] + '（家长补记）'))
+        self.assertEqual(status, 200, edited)
+        self.assertEqual(self.states('示例甲', ident), ('待订正', '待订正'))
+        # 更正之后才记的复测在当前依据下，照常推进；核定往返、改标题是管理性修改，不改依据
+        new = self._follow('示例甲', ident, '复测', '虚构：按(-9)+5重新独立复测')
+        self.assertEqual(self.states('示例甲', ident), ('已复测', '已复测'))
+        self._correct(ident, verdict='not_wrong')
+        self.assertEqual(self.states('示例甲', ident), ('不算错', '不算错'))
+        self._correct(ident, verdict='wrong')
+        self.assertEqual(self.states('示例甲', ident), ('已复测', '已复测'))
+        cur = self._record(ident)
+        status, meta = self.request('/api/record', dict({k: cur[k] for k in ('id', 'child', 'day', 'category', 'subject', 'title', 'note', 'source')},
+                                    title=cur['title'] + '（家长改题号）', expected_created=cur['created']))
+        self.assertEqual(status, 200, meta)
+        self.assertEqual(self.states('示例甲', ident), ('已复测', '已复测'))
+        # 改回原题也是一次识别更正：之前的复测（含更正后的那次）都只作历史
+        self._correct(ident, question='(-9)+4=?')
+        self.assertEqual(self.states('示例甲', ident), ('待核', '待核'))
+        self._correct(ident, verdict='wrong')
+        self.assertEqual(self.states('示例甲', ident), ('待订正', '待订正'))
+        row = next(r for g in self.day('示例甲')['wrong'] for r in g['items'] if r['id'] == ident)
+        self.assertEqual((row['attachments'], sorted(f['id'] for f in row['followups'])), ([photo], sorted([old, new])))
+        self.assertEqual(self.states('示例甲', plain), ('已复测', '已复测'))
+        self.assertEqual(self.states('示例甲', fixed_only), ('已订正', '已订正'))
+        self.assertEqual(self.states('示例甲', open_only), ('待订正', '待订正'))
+        self.assertEqual(self.states('示例乙', other), ('已复测', '已复测'))
+        self.assertNotIn(other, [r['id'] for g in self.day('示例甲')['wrong'] for r in g['items']])
+
+    def test_parent_verdict_keeps_the_basis_but_a_problem_change_does_not(self):
+        """家长核定是管理性核对，不改依据：原本待核的题先记订正，核定仍错后订正照算；改题面之前的订正只作历史，改题面之后（待核期间）
+        才记的复测在核定仍错后照算；待核期间一律待核。"""
+        pending = self._save('示例甲', text='5 ? 2', answer='3', unknown_reason='运算符号模糊')
+        self._follow('示例甲', pending, '订正')
+        self.assertEqual(self.states('示例甲', pending), ('待核', '待核'))
+        self._correct(pending, verdict='wrong')
+        self.assertEqual((self.states('示例甲', pending), self.revisions(pending)), (('已订正', '已订正'), 1))
+        ident = self._save('示例甲', text='6+1=?', answer='8')
+        before = self._follow('示例甲', ident, '订正')
+        self._correct(ident, question='6+2=?')
+        after = self._follow('示例甲', ident, '复测', '虚构：更正后待核期间的独立复测')
+        self.assertEqual(self.states('示例甲', ident), ('待核', '待核'))
+        self._correct(ident, verdict='wrong')
+        self.assertEqual(self.states('示例甲', ident), ('已复测', '已复测'))
+        row = next(r for g in self.day('示例甲')['wrong'] for r in g['items'] if r['id'] == ident)
+        self.assertEqual([f['id'] for f in row['followups']], [before, after])
 
 
     def test_framed_photo_without_text_saves_as_pending_with_honest_provenance(self):
@@ -1159,6 +1285,59 @@ class ManualEntryTest(unittest.TestCase):
         status, edited = self.request('/api/record', dict(id=p['id'], child='示例甲', day=p['day'], category=p['category'], subject=p['subject'],
                                       title='普通进展（改）', note=p['note'], source=p['source']))
         self.assertEqual(status, 200, edited)
+
+
+class FollowupBasisTest(unittest.TestCase):
+    """family_taxonomy.followup_history/followup_state 的旧数据边界：内存库、虚构行，不读写家庭数据、不调模型。"""
+
+    def test_legacy_or_unreadable_history_never_revives_an_older_attempt(self):
+        import sqlite3
+        import family_taxonomy as ft
+        c = sqlite3.connect(':memory:')
+        now = '题面：(-9)+5=?\n学生原答：-14\n' + ft.CORRECTED_PREFIX + '旧识别只作历史\n' + ft.VERDICT_PREFIX + ft.STILL_WRONG + '（家长核对）'
+        wrong = dict(id=1, source=ft.WRONG_SOURCE, note=now, created='2026-12-03T10:00:00')
+        early = dict(id=2, related_record_id=1, followup_kind='复测', created='2026-12-03T09:00:00')
+        late = dict(id=3, related_record_id=1, followup_kind='订正', created='2026-12-03T11:00:00')
+        rows = [wrong, early, late]
+        # 旧库没有修订表或没有修订：最早可见的一版已是更正后的，它之前的跟进不能证明在更正之后
+        self.assertEqual(ft.followup_history(c, rows), {2})
+        c.execute('CREATE TABLE revisions (id INTEGER PRIMARY KEY, record_id INTEGER, previous TEXT, changed TEXT)')
+        self.assertEqual(ft.followup_history(c, rows), {2})
+        # 旧版读不出：那次修订按改了依据算
+        c.execute('INSERT INTO revisions (record_id,previous,changed) VALUES (1,?,?)', ('{坏', '2026-12-03T10:30:00'))
+        self.assertEqual(ft.followup_history(c, rows), {2})
+        # 只有日期的旧修订时间按当天最晚算：同一天的跟进都不能证明在后
+        first = dict(wrong, note='题面：(-9)+4=?\n学生原答：-14', created='2026-12-02T08:00:00')
+        c.execute('DELETE FROM revisions')
+        c.execute('INSERT INTO revisions (record_id,previous,changed) VALUES (1,?,?)', (json.dumps(first, ensure_ascii=False), '2026-12-03'))
+        self.assertEqual(ft.followup_history(c, rows), {2, 3})
+        # 改过的跟进按它最初一版的保存时间；那一版读不出也不能证明
+        c.execute('DELETE FROM revisions')
+        c.execute('INSERT INTO revisions (record_id,previous,changed) VALUES (1,?,?)', (json.dumps(first, ensure_ascii=False), '2026-12-03T09:30:00'))
+        self.assertEqual(ft.followup_history(c, rows), {2})
+        c.execute('INSERT INTO revisions (record_id,previous,changed) VALUES (3,?,?)', (json.dumps(dict(late, created='2026-12-03T09:10:00')), '2026-12-03T11:00:00'))
+        self.assertEqual(ft.followup_history(c, rows), {2, 3})
+        c.execute('UPDATE revisions SET previous=? WHERE record_id=3', ('[]',))
+        self.assertEqual(ft.followup_history(c, rows), {2, 3})
+        # 改题面那次之后只有家长核定（去掉待核、写上仍错）：核定不改依据，两次之间记的跟进照算
+        c.execute('DELETE FROM revisions')
+        pending = dict(wrong, note='题面：(-9)+5=?\n学生原答：-14\n' + ft.CORRECTED_PREFIX + '旧识别只作历史\n' + ft.PENDING_PREFIX + '识别已更正',
+                       created='2026-12-03T08:30:00')
+        c.executemany('INSERT INTO revisions (record_id,previous,changed) VALUES (1,?,?)',
+                      [(json.dumps(dict(first, created='2026-12-03T08:00:00')), '2026-12-03T08:30:00'), (json.dumps(pending), '2026-12-03T10:00:00')])
+        self.assertEqual(ft.followup_history(c, [wrong, dict(early, created='2026-12-03T08:10:00'), dict(late, created='2026-12-03T09:00:00')]), {2})
+        # 从未识别更正的错题：不看修订，订正/复测照旧算当前
+        plain = dict(id=4, source=ft.WRONG_SOURCE, note='题面：1+1=?\n学生原答：3\n' + ft.VERDICT_PREFIX + ft.STILL_WRONG, created='2026-12-03T12:00:00')
+        self.assertEqual(ft.followup_history(c, [plain, dict(early, id=5, related_record_id=4)]), set())
+        # 依据正文只看题面/原答等原文，不看管理标注与空白
+        self.assertEqual(ft.basis_text(now), ft.basis_text(' 题面：(-9)+5=?\n\n学生原答：-14 \n' + ft.PENDING_PREFIX + '待核'))
+        self.assertNotEqual(ft.basis_text(now), ft.basis_text(first['note']))
+        # 同一状态派生：待核、不算错优先；history 不算当前
+        self.assertEqual(ft.followup_state(now, [dict(early, followup_basis='history')]), '待订正')
+        self.assertEqual(ft.followup_state(now, [dict(early, followup_basis='history'), late]), '已订正')
+        self.assertEqual(ft.followup_state(now, [late, early]), '已复测')
+        self.assertEqual(ft.followup_state(ft.PENDING_PREFIX + '待核原因', [late]), '待核')
+        self.assertEqual(ft.followup_state(ft.VERDICT_PREFIX + ft.NOT_WRONG, [late]), '不算错')
 
 
 if __name__ == '__main__':

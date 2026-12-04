@@ -627,6 +627,7 @@ def snapshot():
         family_wrong_review.read_regions(SimpleNamespace(**globals()),c,records,names)
         family_photo_batch.read_regions(SimpleNamespace(**globals()),c,records,names)
         attach_retry_views(c,records,children)
+        family_taxonomy.mark_followup_basis(c,records)  # 与学习进展同一读法：识别更正改了题面/原答之前的订正/复测只作历史
         uploads = [upload_info(r) for r in c.execute('SELECT * FROM uploads ORDER BY created DESC,id DESC')]
         updates = {r['id']:dict(r) for r in c.execute('SELECT * FROM task_updates')}
         report_meta={}
@@ -691,6 +692,7 @@ def day_view(child_id,day):
         children=profiles(c);ts=tasks(c)
         records=[dict(r) for r in c.execute('SELECT * FROM records ORDER BY day DESC,id DESC')]
         attach_retry_views(c,records,children)
+        family_taxonomy.mark_followup_basis(c,records)  # 与 /api/state、学习进展同一读法：更正原题/原答之前的订正/复测只作历史
         # 与 /api/state 同一只读范围守卫：同孩子/原件字节/原依据仍成立才是 current，否则只作历史。
         family_wrong_review.read_regions(SimpleNamespace(**globals()),c,records,child_names(c))
         child=next((p for p in children if p['id']==child_id),None) if child_id else (children[0] if children else None)
@@ -888,6 +890,7 @@ def learning_view(c,child,ts):
     import family_taxonomy
     tables=topic_tables(c)
     rows=[dict(r) for r in c.execute('SELECT id,child,day,category,subject,title,note,source,attachments,created,linked_task_id,followup_kind,related_record_id FROM records WHERE child=? ORDER BY day DESC,id DESC',(child['name'],))]
+    family_taxonomy.mark_followup_basis(c,rows)  # 错题本同一读法：识别更正改了题面/原答之前的订正/复测只作历史
     by_task={t['id']:t for t in ts};followups={};pack=[]
     for r in rows:
         if r['followup_kind'] in family_agenda.CORRECTION_KINDS and r['related_record_id'] is not None: followups.setdefault(r['related_record_id'],[]).append(r)
@@ -919,11 +922,11 @@ def learning_view(c,child,ts):
             continue
         if r['source']!=family_wrong_review.SOURCE: continue
         later=sorted(followups.get(r['id'],[]),key=lambda f:(f['created'] or '',f['id']))
-        state={'订正':'已订正','复测':'已复测','独立复测':'已复测'}[later[-1]['followup_kind']] if later else '待订正'
-        # 同一最终派生状态：当前依据待核或家长核定不算错时，优先于旧订正/复测（旧尝试仍在历史里，不当当前完成或掌握）。
+        # 同一最终派生状态（错题本 day_view 同一 followup_state）：当前依据待核或家长核定不算错时优先；识别更正改了题面/原答之前的
+        # 订正/复测只作历史（旧尝试仍在历史里，不当当前完成或掌握），之后新记的订正或复测照常算。
+        state=family_taxonomy.followup_state(r['note'],later)
         basis=family_taxonomy.basis_state(r['note']);pending=family_taxonomy.pending_reason(r['note'])
-        if basis=='pending': state='待核'
-        elif basis=='not_wrong': state='不算错'
+        stale=any(f.get('followup_basis')=='history' for f in later)
         task=by_task.get(r['linked_task_id'] or '');task=task if task and task.get('child')==child['name'] else None
         lines,topics,last,diagnosed=[['原错题',' · '.join(x for x in [r['day'],state] if x)]],[],None,set()
         for b in record_topic_basis(c,r,child['id'],tables):
@@ -952,7 +955,7 @@ def learning_view(c,child,ts):
              '已关联知识点，待诊断；关联不等于掌握。' if linked else
              '原错题已更正；需要时按更正后的错题重新诊断。' if topics else
              '还没有知识点诊断；可从原作业的错题卡开始。' if subject_of(r)=='数学' and task else '知识点尚未评估。')
-        if state=='待订正': nxt='先订正。'+nxt
+        if state=='待订正': nxt='先订正。'+('之前的订正/复测只作历史。' if stale else '')+nxt
         if basis=='not_wrong': nxt='家长核定：'+pending+'。不计答错、知识点或掌握。'
         elif basis=='pending': nxt='待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。'+('之前的订正/复测只作历史。' if later else '')
         note=str(r['note'] or '')
