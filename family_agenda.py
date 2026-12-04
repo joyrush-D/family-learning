@@ -791,7 +791,7 @@ def subject_fields(title,quote='',*,saved='',corrected='',no_subject=False):
     return dict(subjects=[],subject_state='general' if general else 'unknown',subject_basis='')
 
 
-def metadata(app,c,child_id,title,due,refs=(),focus=None,purpose=None,*,publication_ref='',date_quote='',goal='',date_header='',school_focus=False,date_siblings=None,action='',pending=False,originals=(),reminders=(),cleared=False,school_action=''):
+def metadata(app,c,child_id,title,due,refs=(),focus=None,purpose=None,*,publication_ref='',date_quote='',goal='',date_header='',school_focus=False,date_siblings=None,action='',pending=False,originals=(),reminders=(),cleared=False,school_action='',machine_due=False):
     focus=focus or {};messages=[];publications=[];original_time=''
     store=family_agent.Store(app.connect,app.profiles,app.DATA,initialize=False)
     for ref in refs:
@@ -858,6 +858,15 @@ def metadata(app,c,child_id,title,due,refs=(),focus=None,purpose=None,*,publicat
     # same-day deadline (另请家长…前参加科技讲座筹备会议) never dates an item whose own event the notice later cancels.
     if (not organized and date_quote and due_on and due_on!=date(due) and family_agent._school_borrowed_day(
             date_quote,[dict(text=m.get('text',''),time=m.get('time','')) for m in messages],due_on,goal,subject)):due_on=''
+    # A day a machine selection saved from its own original's open, conditional or asked handback (孩子明早或后天交给班主任、
+    # 如果参加，…明早交) was never the teacher's: it reads back as unknown, nothing saved or rewritten. Only an untouched machine
+    # decision (a pending candidate, or an item the Agent itself accepted with that same due) is read back; a parent's date,
+    # clear, plan or confirmed change keeps priority, and a day its original states as a fact stays (family_agent._school_open_days).
+    if ((pending or machine_due) and not organized and due_on and due_on==date(due) and date_quote and date_siblings is not None
+            and not cleared and not school_focus and not focus.get('due_on') and not focus.get('scheduled_on') and not focus.get('version')):
+        held=[m for m in messages if date_quote in m.get('text','')]
+        if (len(held)==1 and family_agent._school_own_due_open(date_quote,held)
+                and due_on in family_agent._school_open_days(held[0]['text'],sent_day(held[0].get('time','')))[0]):due_on=''
     category=focus.get('category','')
     if category not in ('homework','todo'):category='todo' if category=='unknown' else task_category(title,purpose)
     # Later supplements retain their own source entries, not the first notice's time.
@@ -1566,7 +1575,7 @@ def enrich(app,c,tasks):
     for task in tasks:
         refs=[x.strip() for x in task['source'].splitlines() if x.strip().startswith('message:')]
         focus=task.get('focus') or {}
-        purpose=None;publication_ref='';date_quote='';goal='';date_header='';school_focus=False;date_siblings=None;originals=();reminders=();held=[]
+        purpose=None;publication_ref='';date_quote='';goal='';date_header='';school_focus=False;date_siblings=None;originals=();reminders=();held=[];machine_due=False
         subject_title=task.get('original_title',task['title']);own_quote='';saved_subject='';confirmed=[];needs=[]
         if task.get('school_origin'):
             origin=task['source'].splitlines()[0].removeprefix('Agent建议:')
@@ -1588,6 +1597,8 @@ def enrich(app,c,tasks):
                 school_focus=_school_focus(c,task,proposal,plan)
                 if cited_by is None:cited_by=_cited_by(c)
                 date_siblings=_date_siblings(cited_by,proposal)
+                # The Agent's own acceptance (auto_added) saved this same due: an untouched machine decision, never a parent's.
+                machine_due=(plan.get('school_task') or {}).get('auto_added') is True and str(proposal['due'] or '')==str(task['due'] or '')
                 # Only while this item's own originals still stand as saved (same child, messages, files and drafts).
                 originals=family_agent.school_original_requirements(family_agent.Store(app.connect,app.profiles,app.DATA,initialize=False),c,dict(proposal))
                 reminders=_same_reminders(c,store,task,proposal,held)
@@ -1604,7 +1615,7 @@ def enrich(app,c,tasks):
             teacher={k:v for k,v in json.loads(captured[2] or '{}').items() if k in family_study.TEACHER_DAYS and v}
             if teacher.get('handback_on'):focus['due_on']=teacher['handback_on']
             saved_subject=captured[3] or ''
-        task['agenda']=metadata(app,c,owners.get(task['child'],''),task.get('original_title',task['title']),due,refs,focus,purpose,publication_ref=publication_ref,date_quote=date_quote,goal=goal,date_header=date_header,school_focus=school_focus,date_siblings=date_siblings,originals=originals,action=task.get('action',''),reminders=reminders,cleared=_focus_cleared(c,task['id']),school_action=task.get('original_action',task.get('action','')))
+        task['agenda']=metadata(app,c,owners.get(task['child'],''),task.get('original_title',task['title']),due,refs,focus,purpose,publication_ref=publication_ref,date_quote=date_quote,goal=goal,date_header=date_header,school_focus=school_focus,date_siblings=date_siblings,originals=originals,action=task.get('action',''),reminders=reminders,cleared=_focus_cleared(c,task['id']),school_action=task.get('original_action',task.get('action','')),machine_due=machine_due)
         if task.get('school_origin') and proposal is not None:
             # Each source's proven read: the item's own scope, or this card's provenance read as its whole original only.
             # Own scope stays the existing default (unmarked: Publication.task_id ?? the item's task); only provenance is marked.

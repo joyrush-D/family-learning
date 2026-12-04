@@ -5202,6 +5202,8 @@ def _school_open_days(text,published):
     day another clause states explicitly stays credible (今晚或明晚签字；后天交回 keeps 后天). The raw reading still tells
     which days the text mentions; only the readers that accept or fill one item's day use this narrower one.
     """
+    # Ordinary text with no 或, condition or question leaves no day open: read nothing more.
+    if not re.search(r'或|[？?吗]|'+_SCHOOL_DAY_CONDITION,text or ''):return set(),False
     from family_agenda import _titles_read_as_objects,deadlines
     text=text or '';read=_titles_read_as_objects(text);spans=[];open_back=stated_back=False
     for sentence in re.finditer(r'[^。；;！!？?\n]+',read):
