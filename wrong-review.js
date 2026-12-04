@@ -533,7 +533,7 @@ function manualHTML() {
   return `<div class="wrong-manual-layout"><section class="card wrong-manual" data-manual>
 <div class="wrong-manual-head"><h2>记一笔</h2><select data-wrong-child required aria-label="孩子">${(ctx.children || []).map(c => `<option value="${esc(c.name)}" ${state.child === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><div class="wrong-manual-kinds" data-manual-kinds><button type="button" data-manual-kind="wrong" aria-pressed="${wrong}" class="${wrong ? 'primary' : ''}" ${lockAll}>错题</button><button type="button" data-manual-kind="progress" aria-pressed="${!wrong}" class="${wrong ? '' : 'primary'}" ${lockAll}>学习进展</button></div></div>
 <div class="wrong-manual-row"><input data-manual-field="subject" value="${esc(m.subject)}" maxlength="80" placeholder="科目（可不填）" aria-label="科目" ${lockAll}><input type="date" data-manual-field="day" value="${esc(m.day || m.today)}" aria-label="发生日" ${lockAll}></div>
-${m.photoURL && !wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图"><figcaption class="small muted">原图随这条进展原样保存。</figcaption></figure>` : ''}${m.photoURL && wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><div class="task-wrong-stage" data-manual-stage><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图（可拖动框出这一道题）" draggable="false">${m.region ? `<span class="task-wrong-box new" data-manual-region style="left:${m.region.x * 100}%;top:${m.region.y * 100}%;width:${m.region.width * 100}%;height:${m.region.height * 100}%"></span>` : ''}</div><figcaption class="small muted" data-manual-region-status>${esc(m.regionMsg || (m.region ? '已框出这道题；保存时记原图和范围，原图不变。' : '可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。'))}</figcaption>${m.region ? '<button type="button" data-manual-region-clear>清除框</button>' : ''}</figure>` : ''}${wrong ? area('text', '这道题（写一句也行）') + area('answer', '孩子原答（可不填）', 1) : area('observation', '看到的进展或观察', 3)}
+${m.photoURL && !wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图"><figcaption class="small muted">原图随这条进展原样保存。</figcaption></figure>` : ''}${m.photoURL && wrong ? `<figure class="wrong-manual-compare" data-manual-photo-preview><div class="task-wrong-stage" data-manual-stage><img class="wrong-manual-original" src="${m.photoURL}" alt="所选原图（可拖动框出这一道题）" draggable="false">${m.region ? `<span class="task-wrong-box new" data-manual-region style="left:${m.region.x * 100}%;top:${m.region.y * 100}%;width:${m.region.width * 100}%;height:${m.region.height * 100}%"></span>` : ''}</div><figcaption class="small muted" data-manual-region-status>${esc(m.regionMsg || (m.region ? '已框出这道题；保存时记原图和范围，原图不变。' : '可在图上拖动框出这一道题，对照写题面和孩子原答；不框也能保存。'))}</figcaption>${m.region ? '<button type="button" data-manual-region-clear>清除框</button>' : ''}</figure>${m.region ? focusHTML('data-manual-crop', 'new') : ''}` : ''}${wrong ? area('text', '这道题（写一句也行）') + area('answer', '孩子原答（可不填）', 1) : area('observation', '看到的进展或观察', 3)}
 ${wrong && more ? area('correction', '订正 / 正确做法（可不填）', 1) + area('unknown', '看不清或拿不准时写原因：先存为待核，不算答错', 1) : ''}
 ${m.draft || m.late ? `<div class="wrong-manual-draft">${area('draft', '转写草稿（可改）', 3)}${m.late ? '<button type="button" data-manual-late>用新转写替换草稿</button>' : ''}${wrong ? '<button type="button" data-manual-fill="text">填入题面</button><button type="button" data-manual-fill="answer">填入原答</button>' : '<button type="button" data-manual-fill="observation">填入观察</button>'}</div>` : ''}
 ${m.photo ? `<p class="small muted" data-manual-photo-name>照片（原图原样保留）：${esc(m.photo.name)} <button type="button" data-manual-photo-clear>不用这张</button></p>` : ''}${m.audio ? `<p class="small muted" data-manual-audio-name>${m.audioRecorded ? '本次录音' : '所选音频（未经本页录音）'}：${esc(m.audio.name)}</p>` : ''}${m.voice ? `<p class="small" data-manual-voice>${esc(m.voice)}</p>` : ''}
@@ -569,12 +569,40 @@ function fixHTML(e) {
 }
 let cropMod = null;
 const cropModule = () => cropMod ||= import(ctx.endpoint('/vendor/wrong-notebook/image-crop.js'));
+// 选中题目 · 原图放大：从本页正显示的同一张原图（同一 img 元素、浏览器已按原图方向解码）就地画出所选范围的原像素，
+// 取整与 wrong-notebook cropImageRegions 相同（左上为原点）；按本栏宽度放大、等比不变形，限高200、至多源像素8倍。
+// 只在页面内存里画，不另存裁片、不上传、不改原图或范围、不调用模型。每次重绘都从当前原图与当前框重画：
+// 没有当前框、原图读不出、换图/清框后旧放大图随旧元素一起消失；读不出时保持隐藏，不影响保存。
+const FOCUS_MAX_H = 200, FOCUS_MAX_ZOOM = 8;
+function focusHTML(attr, kind) {
+  return `<figure class="wrong-manual-crop ${kind}" ${attr} hidden><figcaption class="small">选中题目 · 原图放大</figcaption><canvas role="img" aria-label="选中题目：原图所选范围放大"></canvas></figure>`;
+}
+function drawFocus(fig, img, region) {
+  const canvas = fig?.querySelector('canvas');
+  if (!canvas || !img || !region) return;
+  const show = () => {
+    const nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!fig.isConnected || !img.isConnected || !nw || !nh) return;
+    const sx = Math.min(nw - 1, Math.max(0, Math.round(region.x * nw))), sy = Math.min(nh - 1, Math.max(0, Math.round(region.y * nh)));
+    const w = Math.max(1, Math.min(nw - sx, Math.round(region.width * nw))), h = Math.max(1, Math.min(nh - sy, Math.round(region.height * nh)));
+    const pen = canvas.getContext('2d');
+    if (!pen) return;
+    canvas.width = w; canvas.height = h;
+    try { pen.drawImage(img, sx, sy, w, h, 0, 0, w, h); } catch { return; }
+    canvas.style.width = `min(100%, ${Math.max(1, Math.round(Math.min(FOCUS_MAX_H * w / h, FOCUS_MAX_ZOOM * w)))}px)`;
+    fig.dataset.cropSource = [sx, sy, w, h].join(',');
+    fig.dataset.cropNatural = nw + ',' + nh;
+    fig.hidden = false;
+  };
+  if (img.complete && img.naturalWidth) show(); else img.addEventListener('load', show, {once: true});
+}
 // 与原作业框题同一组件与同一规则（regionFromPoints、至少16像素）；只记原图和范围，不裁新图、不调用模型。
 // 拖框进行中（按下未松开）推迟面板重绘，松开后补绘：迟到的读回/重载不会在拖动途中替换舞台而丢掉这次框选。
 function wireManualStage() {
   const stage = root?.querySelector('[data-manual-stage]');
   if (!stage) return;
   const img = stage.querySelector('img');
+  drawFocus(root.querySelector('[data-manual-crop]'), img, mstate().region);
   const point = e => { const b = img.getBoundingClientRect(); return [(e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height]; };
   stage.onpointerdown = e => {
     const m = mstate();
@@ -943,11 +971,13 @@ function openFixInline(host, id, stateWord) {
   const region = rec.wrong_region && rec.wrong_region.current ? rec.wrong_region : null;
   const photo = region ? region.upload_id : (rec.attachments || [])[0];
   const paint = () => {
-    host.innerHTML = `<div class="wrong-manual-fix" data-manual-fix-form data-inline-fix="${id}">${photo ? `<div class="task-wrong-stage" data-inline-stage><img class="wrong-manual-original" src="${ctx.endpoint('/upload/')}${encodeURIComponent(photo)}" alt="原图" onerror="this.remove()">${region ? `<span class="task-wrong-box saved" data-inline-region style="left:${region.x * 100}%;top:${region.y * 100}%;width:${region.width * 100}%;height:${region.height * 100}%"></span>` : ''}</div>` : '<p class="small muted">这条没有原图。</p>'}
+    host.innerHTML = `<div class="wrong-manual-fix" data-manual-fix-form data-inline-fix="${id}">${photo ? `<div class="task-wrong-stage" data-inline-stage><img class="wrong-manual-original" src="${ctx.endpoint('/upload/')}${encodeURIComponent(photo)}" alt="原图" onerror="this.remove()">${region ? `<span class="task-wrong-box saved" data-inline-region style="left:${region.x * 100}%;top:${region.y * 100}%;width:${region.width * 100}%;height:${region.height * 100}%"></span>` : ''}</div>` : '<p class="small muted">这条没有原图。</p>'}${photo && region ? focusHTML('data-inline-crop', 'saved') : ''}
 <p class="small muted">修正识别错处，不是孩子订正；原图和修改历史保留。</p>
 ${stateWord === '待核' ? `<div class="toolbar"><button type="button" data-inline-verdict="wrong">核对：仍是错题</button><button type="button" data-inline-verdict="not_wrong">识别误差，不算错</button></div>` : ''}
 ${fx.whole !== null ? `<label>整段编辑（原文无法无损拆分）<textarea data-manual-fixfield="whole" rows="5">${esc(fx.whole)}</textarea></label>` : `<label>题面<input data-manual-fixfield="question" value="${esc(fx.question)}"></label><label>孩子原答<input data-manual-fixfield="answer" value="${esc(fx.answer)}"></label>`}
 <p class="error" role="alert">${esc(fx.msg)}</p><div class="toolbar"><button type="button" data-manual-fix-cancel>取消</button><button type="button" class="primary" data-manual-fix-save ${fx.busy ? 'disabled' : ''}>保存更正</button></div></div>`;
+    // 只放大服务端判定为当前依据的原框（region 已按 current 取舍）；依据已变的旧框只作历史，不出现放大图。
+    drawFocus(host.querySelector('[data-inline-crop]'), host.querySelector('[data-inline-stage] img'), region);
   };
   const send = async body => {
     fx.busy = true; paint();
