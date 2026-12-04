@@ -368,4 +368,55 @@ class CareChoiceTests(unittest.TestCase):
         self.assertEqual(expired['care']['expires_on'],self.before)
 
 
+class RecordReplayTests(unittest.TestCase):
+    """网页“学习进展”记一笔保存普通进展时不写来源（服务端按“家长网页记录”保存）。丢回执后用同一提交标识重试，
+    应读回同一条原记录；不能报“归属或来源后来已更正”，让页面清掉标识后再存一份。内容不同、已更正、归属或来源确实变了仍拒绝。"""
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='synthetic-record-replay-')
+        self.old=app.ROOT,app.DATA,app.DB
+        app.ROOT=app.DATA=Path(self.tmp.name);app.DB=app.DATA/'family.sqlite3'
+        (app.ROOT/'家庭运行规则.md').write_text(
+            '| child-1 | 示例甲 | 男 | 10岁 | 四年级 |\n'
+            '| child-2 | 示例乙 | 男 | 13岁 | 初一 |\n')
+
+    def tearDown(self):
+        app.ROOT,app.DATA,app.DB=self.old;self.tmp.cleanup()
+
+    def database(self):
+        with app.connect() as c: return '\n'.join(c.iterdump())
+
+    def body(self,key,**changes):
+        return record(day='2026-10-28',title='虚构：提示后能说出单位1',note='虚构：提示后能说出单位1',attachments=[],request_key=key) | changes
+
+    def test_retry_without_source_reads_back_the_same_record(self):
+        first=app.save_record(self.body('synthetic_replay_request_01'))
+        self.assertFalse(first['replayed'])
+        self.assertEqual(first['record']['source'],'家长网页记录')
+        before=self.database()
+        again=app.save_record(self.body('synthetic_replay_request_01'))
+        self.assertEqual((again['record_id'],again['replayed']),(first['record_id'],True))
+        self.assertEqual(self.database(),before,'a replay writes nothing')
+        # 写明同一默认来源的提交同样读回自己那一条
+        named=app.save_record(self.body('synthetic_replay_request_02',source='家长网页记录'))
+        self.assertEqual(app.save_record(self.body('synthetic_replay_request_02',source='家长网页记录'))['record_id'],named['record_id'])
+        before=self.database()
+        for changes,code in [(dict(note='虚构：同一标识换了内容'),'request_conflict'),(dict(source='家长观察'),'request_conflict')]:
+            with self.subTest(changes=changes),self.assertRaises(app.RecordError) as refused:
+                app.save_record(self.body('synthetic_replay_request_01',**changes))
+            self.assertEqual(refused.exception.code,code)
+            self.assertEqual(self.database(),before)
+        # 原记录的来源后来变了（不经修订）：同一提交仍按“已更正”拒绝，不写入
+        with app.connect() as c: c.execute("UPDATE records SET source='虚构：后来改过的来源' WHERE id=?",(first['record_id'],))
+        before=self.database()
+        with self.assertRaises(app.RecordError) as changed: app.save_record(self.body('synthetic_replay_request_01'))
+        self.assertEqual(changed.exception.code,'request_context_changed')
+        self.assertEqual(self.database(),before)
+        # 原记录后来经更正留下修订：同一提交按“已更正”拒绝，不写入
+        app.save_record(dict(self.body('')) | dict(id=named['record_id'],title='虚构：后来更正的标题',request_key=''))
+        before=self.database()
+        with self.assertRaises(app.RecordError) as corrected: app.save_record(self.body('synthetic_replay_request_02',source='家长网页记录'))
+        self.assertEqual(corrected.exception.code,'request_record_changed')
+        self.assertEqual(self.database(),before)
+
+
 if __name__=='__main__': unittest.main()

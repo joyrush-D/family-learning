@@ -1306,7 +1306,8 @@ def _save_record(obj,care_only,receipt,connection=None):
                 if prior['request_hash']!=request_hash: raise RecordError('同一提交标识的内容不同，请先核对原提交',409,'request_conflict')
                 if c.execute('SELECT 1 FROM revisions WHERE record_id=? LIMIT 1',(prior['id'],)).fetchone():
                     raise RecordError('这条已保存记录后来已更正，请先核对原记录',409,'request_record_changed')
-                if names.get(prior['child'])!=child or prior['source']!=source:
+                # 没写来源的新记录按“家长网页记录”保存（见下方 INSERT）；同一提交重试按保存时的同一来源比较，丢回执后读回原记录而不是报“已更正”。
+                if names.get(prior['child'])!=child or prior['source']!=(source or '家长网页记录'):
                     raise RecordError('这条已保存反馈的归属或来源后来已更正，请先核对原记录',409,'request_context_changed')
                 return record_result(c,prior['id'],True)
         if source.startswith('事项:'): record_task(c,source[len('事项:'):],child)
