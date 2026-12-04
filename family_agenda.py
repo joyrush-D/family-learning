@@ -2461,6 +2461,18 @@ def _restate_scalar(words,start,end,counts=None):
     return (one[1],next(iter(read))) if len(read)==1 and next(iter(read))[1]==one[2] else None
 
 
+def _restate_required(words,parts):
+    """[(start, end)] of each required part of words, in its whitespace-free form: words split exactly where
+    family_agent._school_polarity_parts splits them (_SCHOOL_PARTS), each part read by that shared reading (parts: the
+    caller's own P), so a count in an excused part (不用抄第4题) or one straddling a split stands in none."""
+    spans=[];at=0
+    for i,piece in enumerate(re.split('('+family_agent._SCHOOL_PARTS+')',words)):
+        size=len(re.sub(r'\s+','',piece))
+        if not i%2 and size and parts(piece)[0]:spans.append((at,at+size))
+        at+=size
+    return spans
+
+
 def _restatement_covered(said,basis,facts='',parse=None):
     """Every effective part of an older notice's own words (each action, range, count, standard and signer, clause by
     clause) already stands in the item's adopted originals (basis); anything not proven there is a new requirement.
@@ -2480,15 +2492,21 @@ def _restatement_covered(said,basis,facts='',parse=None):
     if not flat or not P(F._school_named_objects,said)<=P(F._school_named_objects,basis):return False
     if not set(P(F._school_counts,own))<=set(P(F._school_counts,basis)):return False
     # A count is proven as written (第 aside), the direct proof. Failing that, one single scalar standing alone (2遍 for 两遍,
-    # 第2题 for 第二题) is proven only by one single scalar of the originals, titles aside, with the same 第 shape, the very unit
-    # as written and an equal reading of the shared parser (_restate_scalar): never a range, a list member, another unit (2次
-    # for 两遍) or the other shape. Such a respelled count also binds the exemption proof below (respelled).
-    respelled=False;read=lambda words:P(F._school_counts,words)
+    # 第2题 for 第二题) in a required part of the notice is proven only by one single scalar in a required part of the
+    # originals (each side's parts read by the shared family_agent._school_polarity_parts: _restate_required), titles aside,
+    # with the same 第 shape, the very unit as written and an equal reading of the shared parser (_restate_scalar): never a
+    # range, a list member, another unit (2次 for 两遍) or the other shape, never a count an exemption writes (不用读2遍) and
+    # never one only an exemption there writes (读2遍 beside 不用读两遍 alone): an exemption is no affirmative evidence. Such a
+    # respelled count also binds the exemption proof below (respelled: the readings it stands for).
+    respelled=set();read=lambda words:P(F._school_counts,words);parts=lambda words:P(F._school_polarity_parts,words);spans=None
+    def inside(count,spans):return any(a<=count.start() and count.end()<=b for a,b in spans)
     for n in re.finditer(_RESTATE_COUNT,own):
         if n.group().lstrip('第') in flat:continue
+        if spans is None:spans=_restate_required(P(F._school_relation_body,said)[0],parts),_restate_required(basis,parts)
         one=_restate_scalar(_restate_untitled(own),n.start(),n.end(),read);bare=_restate_untitled(flat)
-        if not one or not any(_restate_scalar(bare,m.start(),m.end(),read)==one for m in re.finditer(_RESTATE_COUNT,bare)):return False
-        respelled=True
+        if not one or not inside(n,spans[0]):return False
+        if not any(inside(m,spans[1]) and _restate_scalar(bare,m.start(),m.end(),read)==one for m in re.finditer(_RESTATE_COUNT,bare)):return False
+        respelled.add(one[1])
     if re.search(F._SCHOOL_SIGN,said) and not re.search(F._SCHOOL_SIGN,basis):return False
     # Who signs is part of the requirement: a named signer (家长、老师、孩子自己) must sign in the adopted originals too; a
     # child's own signature never covers a parent's, and an unnamed signer there proves no named one here.
@@ -2511,9 +2529,16 @@ def _restatement_covered(said,basis,facts='',parse=None):
     # recipients and cancels above, and a clause also saying anything else stays a requirement.
     # The literal-excuse reading is this pair's own (notice body × item facts): read afresh for every pair, never kept by parse.
     body=P(F._school_relation_body,said)[0];text=F._school_literal_excuses_dropped(body,facts) if facts else body
-    # The polarity proof reads each exemption as written (不用读两遍 never meets 读2遍): a respelled count stands only while no
-    # exemption part of either side holds a numeral, so it never stands in for a count an exemption excuses.
-    if respelled and any(_RESTATE_NUMERAL.search(x) for x in excused+P(F._school_polarity_parts,text)[1]+P(F._school_polarity_parts,facts or basis)[1]):return False
+    # The polarity proof reads each exemption as written (不用读两遍 never meets 读2遍). Beside a respelled count, the notice's
+    # numeral-bearing exemption parts stand only as literally the originals' own (不用抄第4题 for 不用抄第4题: never 不用抄第四题,
+    # 不用抄第5题 or 要抄第4题, nor one only one side writes) and unrelated to it: none of them, nor any of the item's facts,
+    # reads a respelled count (its number in its unit, or with none: 不用抄两遍 beside 读2遍), so a respelled count never stands
+    # in for a count an exemption excuses.
+    if respelled:
+        numeric=lambda found:{x for x in found if _RESTATE_NUMERAL.search(x)};theirs=numeric(excused)
+        if numeric(P(F._school_polarity_parts,text)[1])!=theirs:return False
+        if any(k==r and (v==u or not v) for x in theirs|numeric(P(F._school_polarity_parts,facts or basis)[1])
+               for k,v in read(x) for r,u in respelled):return False
     # Each concrete step keeps its polarity (family_agent._school_polarity_flipped, the saved and pending reminder's own reading):
     # 要抄题 never restates 不用抄题, however its characters stand in the originals below.
     if F._school_polarity_flipped(text,facts or basis,parts=lambda words:P(F._school_polarity_parts,words)):return False
