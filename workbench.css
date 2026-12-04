@@ -1373,6 +1373,21 @@ body.grove-wide[data-page="home"] aside nav.grove-rail-sets button{min-height:0!
 .grove3 .grove-learning-focus{display:flex;align-items:center;gap:8px;max-width:940px;margin:0 auto 8px;padding:7px 10px;border:1px solid var(--g-line);border-radius:9px;background:var(--g-surface2);font-size:12.5px;color:var(--g-ink2);overflow-wrap:anywhere}
 .grove3 .grove-learning-focus strong{font-weight:600;color:var(--g-ink)}
 .grove3 .grove-learning-focus button{margin-left:auto;flex:0 0 auto;min-height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--g-line2);background:var(--g-surface);color:var(--g-ink2);font-size:12px}
+/* 学习进展：标题与“记一笔”同一行（标题可换行，按钮不换行），列表在先，原录入表单在列表之后；两处跳转目标留一点上边距。
+   宽屏与日历页“＋ 补录口头作业”同一尺寸；手机单列按触控给 44px。 */
+.grove3[data-tab="learning"] .grove-bar-main{flex-wrap:nowrap}
+.grove3[data-tab="learning"] .grove-bar-title{flex:1 1 0}
+.grove3 .grove-learning-side{margin-left:auto;flex:0 0 auto}
+.grove3 .grove-learning-side .grove-add{white-space:nowrap}
+.grove3 .grove-learning-list,.grove3 .grove-learning-entry{scroll-margin-top:8px}
+.grove3 .grove-learning-entry{margin:16px 0 0}
+.grove3 .grove-learning-back{margin:0 0 8px}
+.grove3 .grove-learning-list:focus,.grove3 .grove-learning-entry:focus{outline:none}
+.grove3 .grove-learning-list:focus-visible,.grove3 .grove-learning-entry:focus-visible{outline:3px solid #5E9A3A;outline-offset:2px}
+@media(max-width:899px){
+ .grove3 .grove-learning-side .grove-add{min-height:44px;height:44px;padding:0 16px;font-size:14px;border-radius:10px}
+ .grove3 .grove-learning-back{min-height:44px;height:44px;padding:0 14px}
+}
 @media(max-width:899px){
  .grove3 .grove-work-progress{font-size:12px}
  .grove3 .grove-progress-actions button{min-height:44px}
