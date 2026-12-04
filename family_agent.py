@@ -10630,11 +10630,15 @@ def _accept_school_reading(app,store,row,evidence,now,*,original=False):
             if not names: names=list(wait_record.get('documents') or [])
             gap='内容待补：附件原件尚未读取' + ('（'+'、'.join(names)+'）' if names else '') + '；具体题目与要求待读到附件后补充。'
             goal=(brief.get('goal') or row['body'] or '').strip()
+            # Provenance for the late fold: the exact lines generated while these documents were still unread.
+            generated=[line.strip() for line in goal.splitlines() if line.strip() and not line.strip().startswith(_SCHOOL_DOCUMENT_LINE)]
             if gap not in goal: goal=(goal+'\n'+gap).strip()
             brief.update(goal=goal,material_gap=dict(documents=names,unread=True,reason_code='processing_pending'))
             plan['school_task']=brief;plan.pop('school_document_wait',None)
             plan['school_document_gap']=dict(refs=[q['ref'] for q in json.loads(row['evidence'] or '[]') if str(q.get('ref') or '').startswith('message:')],
-                                              names=names,at=now.isoformat())
+                                              names=names,at=now.isoformat(),
+                                              uploads=[value['upload_id'] for value in (waiting or []) if value.get('upload_id')],
+                                              generated=generated)
             with store._db() as c:
                 c.execute("UPDATE agent_items SET body=?,plan=? WHERE id=? AND state='pending' AND updated=?",(_school_folded_body(plan,goal),_json(plan),row['id'],row['updated']))
             row['body']=_school_folded_body(plan,goal);row['plan']=_json(plan)
@@ -10818,6 +10822,17 @@ def _school_document_late(store,now):
                     text=str(text).strip()
                     if text and text not in lines: lines.append(text)
         if not lines: continue
+        # Superseding generated wording needs proof that the very documents the wait released on are now completely
+        # read; a gap without that provenance (older rows) or with a still-unread sibling keeps every line it has.
+        uploads=[u for u in (gap.get('uploads') or []) if u]
+        resolved={value.get('upload_id') for value in material if value.get('upload_id')}
+        stems=[re.sub(r'\.[A-Za-z0-9]+$','',str(name)) for name in (gap.get('names') or []) if str(name).strip()]
+        stale=set()
+        if uploads and set(uploads)<=resolved:
+            # Only lines generated while the document was unread and still verbatim (no parent edit), and only those
+            # that speak about this attachment; any other generated or edited line is kept as it is.
+            stale={line for line in (gap.get('generated') or [])
+                   if '附件' in line or any(stem and stem in line for stem in stems)}
         with store._db() as c:
             c.execute('BEGIN IMMEDIATE')
             live=c.execute('SELECT * FROM agent_items WHERE id=?',(row['id'],)).fetchone()
@@ -10829,9 +10844,17 @@ def _school_document_late(store,now):
             has_gap=any(line.startswith(_SCHOOL_DOCUMENT_LINE) for line in action.splitlines())
             if not missing and not has_gap: continue
             def cleared(text):
-                kept=[line for line in text.splitlines() if not line.startswith(_SCHOOL_DOCUMENT_LINE) and line.strip()]
+                kept=[line for line in text.splitlines() if not line.startswith(_SCHOOL_DOCUMENT_LINE) and line.strip()
+                      and line.strip() not in stale]
                 if missing: kept+=['附件要求：'+text_line for text_line in missing]
                 return '\n'.join(kept).strip()
+            brief=plan.get('school_task')
+            if isinstance(brief,dict):
+                if brief.get('goal'): brief['goal']=cleared(str(brief['goal']))
+                material_gap=brief.get('material_gap')
+                if (stale and isinstance(material_gap,dict) and material_gap.get('reason_code')=='processing_pending'
+                        and set(material_gap.get('documents') or [])<=set(gap.get('names') or [])):
+                    brief.pop('material_gap',None)
             plan['school_document_folded']=dict(refs=list(gap.get('refs') or []),requirements=missing or lines,at=now.isoformat(),names=list(gap.get('names') or []))
             plan.pop('school_document_gap',None)
             plan['school_folded']=list(plan.get('school_folded') or [])+[dict(change='document',refs=list(gap.get('refs') or []),at=now.isoformat(),
