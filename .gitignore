@@ -257,6 +257,7 @@
 !/test_wrong_region_read.py
 !/test_manual_region_read_ui.cjs
 !/test_native_region_read.py
+!/test_native_region_reader.py
 !/wrong-review.js
 !/wrong-review.css
 !/test_wrong_review_ui.cjs
