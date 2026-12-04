@@ -447,7 +447,8 @@ class DocumentOriginalWaitTest(unittest.TestCase):
     def test_a_late_fold_supersedes_only_untouched_unread_era_lines_of_the_resolved_attachment(self):
         """Negative controls: an edited line and a distinct actionable line stay; an unresolved upload keeps all."""
         cite, unknown = '按附件《英语每日练习》中的要求完成练习。', '附件内容尚未读取，具体题目未知。'
-        keep = '把第5题写在附件最后一页空白处，明天交回，请家长签字。'  # an explicit action naming the attachment stays
+        keep = ('把第5题写在附件最后一页空白处，明天交回，请家长签字。\n'  # an explicit action naming the attachment stays
+                '英语《每日练习》见今天这份附件，今晚完成，做完放进英语夹里，明天带来。')  # the literal teacher sentence stays
         edited = '附件已打印，孩子先做第1题。'  # the parent's own saved wording replaces the generated unknown line
         requirement_lines = ['一、看图选词第1—3题。']
 
@@ -459,7 +460,7 @@ class DocumentOriginalWaitTest(unittest.TestCase):
                 agent._accept_school_reading(self.app, self.store, row, json.loads(row['evidence']), NOW)
                 row = self.load()
             gap = json.loads(row['plan'])['school_document_gap']
-            self.assertEqual((gap['uploads'], gap['generated']), ([self.upload_id], [cite, unknown, keep]))
+            self.assertEqual((gap['uploads'], gap['generated']), ([self.upload_id], [cite, unknown] + keep.splitlines()))
             return row
 
         def material(upload_id):
@@ -478,8 +479,8 @@ class DocumentOriginalWaitTest(unittest.TestCase):
             self.assertEqual(agent._school_document_late(self.store, NOW), 1)
             self.assertEqual(agent._school_document_late(self.store, NOW), 0)  # idempotent repeat
         action, plan = self.tasks()[0]['action'], json.loads(self.load()['plan'])
-        self.assertEqual(action.splitlines(), [edited, keep, '附件要求：' + requirement_lines[0]])
-        self.assertEqual(plan['school_task']['goal'].splitlines(), [keep, '附件要求：' + requirement_lines[0]])
+        self.assertEqual(action.splitlines(), [edited] + keep.splitlines() + ['附件要求：' + requirement_lines[0]])
+        self.assertEqual(plan['school_task']['goal'].splitlines(), keep.splitlines() + ['附件要求：' + requirement_lines[0]])
         self.assertNotIn('material_gap', plan['school_task'])
         self.assertEqual((len(self.tasks()), self.load()['state']), (1, 'accepted'))
 
@@ -495,8 +496,8 @@ class DocumentOriginalWaitTest(unittest.TestCase):
         with mock.patch.object(agent, '_school_pdf', return_value=material(self.upload_id)):
             self.assertEqual(agent._school_document_late(self.store, NOW), 1)  # the same upload still recovers later
         action, plan = self.tasks()[0]['action'], json.loads(self.load()['plan'])
-        self.assertEqual(action.splitlines(), [keep, '附件要求：' + requirement_lines[0]])
-        self.assertEqual(plan['school_task']['goal'].splitlines(), [keep, '附件要求：' + requirement_lines[0]])
+        self.assertEqual(action.splitlines(), keep.splitlines() + ['附件要求：' + requirement_lines[0]])
+        self.assertEqual(plan['school_task']['goal'].splitlines(), keep.splitlines() + ['附件要求：' + requirement_lines[0]])
 
     def test_an_image_attachment_is_not_a_document_wait(self):
         import io
