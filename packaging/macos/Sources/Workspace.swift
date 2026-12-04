@@ -854,6 +854,26 @@ struct HighlightOff: NSViewRepresentable {
     func updateNSView(_ view: Hook, context: Context) { view.apply() }
 }
 
+/// 只管焦点、不改选中底色（学习进展用）：与 HighlightOff 同一条规则——清单换成新表格（如换孩子时按孩子重建）、原表格移出窗口后
+/// 焦点落回窗口时交给新表格，上下键照旧选行；别处有焦点时不抢。
+struct TableFocus: NSViewRepresentable {
+    final class Hook: NSView {
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); apply() }
+        func apply() {
+            var next: NSView? = superview
+            while let v = next {
+                if let table = v as? NSTableView {
+                    if let w = table.window, w.firstResponder === w { w.makeFirstResponder(table) }
+                    return
+                }
+                next = v.superview
+            }
+        }
+    }
+    func makeNSView(context: Context) -> Hook { Hook() }
+    func updateNSView(_ view: Hook, context: Context) { view.apply() }
+}
+
 // MARK: 主工作台：顶栏（孩子 / 日期 / 补录 / 网页版）是窗口内容里的真实按钮；左栏清单 + 右栏所选事项详情（两栏，不另加导航栏）。
 
 struct WorkspaceView: View {
@@ -2370,8 +2390,9 @@ struct LearningList: View {
     var body: some View {
         List(selection: Binding(get: { store.record }, set: { store.record = $0 })) {
             let subject = recordFilterValue(subjectFilter, subjects), day = recordFilterValue(dayFilter, days)
+            // 第一行一直在：按孩子重建的新表格从这里接回落到窗口的键盘焦点（同错题本行里的 HighlightOff）。
             Button { store.sheet = .addProgress; store.sheetDirty = false } label: { Label("记一笔进展（可口述/附照片）", systemImage: "plus") }
-                .buttonStyle(GroveButtonStyle()).listRowSeparator(.hidden).probe("learning-add")
+                .buttonStyle(GroveButtonStyle()).background(TableFocus()).listRowSeparator(.hidden).probe("learning-add")
             Picker("筛选", selection: $filter) {
                 Text("全部").tag("all"); Text("待订正").tag("todo"); Text("待核").tag("pending"); Text("不算错").tag("notwrong"); Text("已订正/复测").tag("done"); Text("进展").tag("progress")
             }.pickerStyle(.segmented).labelsHidden().listRowSeparator(.hidden).probe("learning-filter", text: filter)
