@@ -290,7 +290,7 @@ TASK_DISMISSED = ('不参加', '不适用')
 TASK_CLOSED = ('已完成', *TASK_DISMISSED, '已归档')
 TASK_STATUSES = ('待跟进', '进行中', '已完成', *TASK_DISMISSED)
 BUNDLE = ('app.js', 'reading.js', 'calendar.js', 'child-access.js', 'learning.js', 'study.js', 'homework-input.js', 'settings.js', 'guided.js', 'teachers.js', 'goals.js', 'wrong-review.js', 'topic-diagnosis.js')
-STATIC = {'/': 'index.html', **{'/'+name: name for name in (
+STATIC = {'/': 'index.html', '/wechat-adapter.js': 'wechat/h5/wechat-adapter.js', '/wechat-adapter.css': 'wechat/h5/wechat-adapter.css', **{'/'+name: name for name in (
     *BUNDLE, 'startup.js', 'ui.css', 'learning.css', 'study.css', 'homework-input.css', 'teachers.css', 'wrong-review.css', 'workbench.css', 'growth-world.js',
     'vendor/three.module.min.js', 'vendor/three.core.min.js', 'vendor/wrong-notebook/image-crop.js')}}
 
@@ -365,6 +365,9 @@ def connect():
             if 'review_output_ids' not in [r['name'] for r in c.execute('PRAGMA table_info(records)')]:
                 c.close(); raise
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS record_request_key ON records(request_key) WHERE request_key<>''")
+    c.execute("CREATE INDEX IF NOT EXISTS records_child_day_idx ON records(child,day DESC,id DESC)")
+    c.execute("CREATE INDEX IF NOT EXISTS records_source_idx ON records(source)")
+    c.execute("CREATE INDEX IF NOT EXISTS records_linked_task_idx ON records(linked_task_id)")
     c.execute('CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT NOT NULL, created TEXT NOT NULL)')
     # The client's own upload request key (optional; old uploads have none): a retry after a lost receipt reads the same original back.
     if 'request_key' not in [r['name'] for r in c.execute('PRAGMA table_info(uploads)')]:
@@ -519,33 +522,42 @@ def tasks(connection=None):
                 t['action']=words[t['id']]
     focuses=family_task_focus.read_all(connection)
     updates={r['id']:dict(r) for r in connection.execute('SELECT id,status,updated FROM task_updates')}
-    for task in manual+result:
+    all_tasks=manual+result
+    origins=list({t['source'].splitlines()[0].removeprefix('Agent建议:') for t in all_tasks if t['source'].startswith('Agent建议:')})
+    proposals={}
+    if origins and connection.execute("SELECT 1 FROM sqlite_master WHERE name='agent_items'").fetchone():
+        for i in range(0,len(origins),500):
+            chunk=origins[i:i+500]
+            for row in connection.execute('SELECT * FROM agent_items WHERE id IN ('+','.join('?'*len(chunk))+')',chunk):
+                proposals[row['id']]=row
+    for task in all_tasks:
         task['child']=names.get(task['child'],task['child'])
         task['focus']=focuses.get(task['id'],family_task_focus.default())
         if task['source'].startswith('Agent建议:'):
             origin=task['source'].splitlines()[0].removeprefix('Agent建议:')
-            if connection.execute("SELECT 1 FROM sqlite_master WHERE name='agent_items'").fetchone():
-                proposal=connection.execute('SELECT * FROM agent_items WHERE id=?',(origin,)).fetchone()
-                if proposal:
-                    task['advice']=json.loads(proposal['plan']).get('school_task',{}).get('advice','')
-                    task['school_origin']=proposal['kind']=='school' and proposal['state']=='accepted' and proposal['task_id']==task['id']
-                    same=json.loads(proposal['plan']).get('school_same_task')
-                    # A verified same-affair relation of this saved task (family_agent._reconcile_school_same): display grouping only.
-                    if task['school_origin'] and isinstance(same,dict) and same.get('task_id'): task['school_same_as']=str(same['task_id'])
-                    changes=json.loads(proposal['plan']).get('school_changes',[]);last=changes[-1] if changes else {};update=updates.get(task['id'],{})
-                    task['school_completion_needs_review']=bool(task['school_origin'] and last.get('change') in ('update','append') and update.get('status')=='已完成' and update.get('updated','')<last.get('confirmed_at',''))
-                    if task['school_origin']:
-                        # An earlier release's saved words read by the current sibling guard: display only, the saved task stays.
-                        title,action=family_agent.school_saved_own_words(connection,proposal,task['title'],task['action'])
-                        if not task['focus']['title']: task['title']=title
-                        if not task['focus']['goal']: task['action']=action
+            proposal=proposals.get(origin)
+            if proposal:
+                plan_data=json.loads(proposal['plan'])
+                task['advice']=plan_data.get('school_task',{}).get('advice','')
+                task['school_origin']=proposal['kind']=='school' and proposal['state']=='accepted' and proposal['task_id']==task['id']
+                same=plan_data.get('school_same_task')
+                # A verified same-affair relation of this saved task (family_agent._reconcile_school_same): display grouping only.
+                if task['school_origin'] and isinstance(same,dict) and same.get('task_id'): task['school_same_as']=str(same['task_id'])
+                changes=plan_data.get('school_changes',[]);last=changes[-1] if changes else {};update=updates.get(task['id'],{})
+                task['school_completion_needs_review']=bool(task['school_origin'] and last.get('change') in ('update','append') and update.get('status')=='已完成' and update.get('updated','')<last.get('confirmed_at',''))
+                if task['school_origin']:
+                    # An earlier release's saved words read by the current sibling guard: display only, the saved task stays.
+                    title,action=family_agent.school_saved_own_words(connection,proposal,task['title'],task['action'])
+                    if not task['focus']['title']: task['title']=title
+                    if not task['focus']['goal']: task['action']=action
         if task['focus']['title']: task['original_title']=task['title'];task['title']=task['focus']['title']
         if task['focus']['goal']: task['original_action']=task['action'];task['action']=task['focus']['goal']
     profile_ids={p['name']:p['id'] for p in profiles(connection)}
-    for task in manual+result:
-        progress=task_progress(connection,task,names,profile_ids)
+    progress_by_task=task_progress_map(connection,all_tasks,names,profile_ids)
+    for task in all_tasks:
+        progress=progress_by_task.get(task['id'])
         if progress: task['progress']=progress
-    return family_agenda.enrich(SimpleNamespace(**globals()),connection,manual+result)
+    return family_agenda.enrich(SimpleNamespace(**globals()),connection,all_tasks)
 
 def care_notes(connection=None):
     p=DATA/'陪伴建议.json'
@@ -689,16 +701,18 @@ def day_view(child_id,day):
         raise TaskError('请选择一个有效日期',400,'day_invalid')
     with connect() as c:
         c.execute('BEGIN')
-        children=profiles(c);ts=tasks(c)
-        records=[dict(r) for r in c.execute('SELECT * FROM records ORDER BY day DESC,id DESC')]
-        attach_retry_views(c,records,children)
-        family_taxonomy.mark_followup_basis(c,records)  # 与 /api/state、学习进展同一读法：更正原题/原答之前的订正/复测只作历史
-        # 与 /api/state 同一只读范围守卫：同孩子/原件字节/原依据仍成立才是 current，否则只作历史。
-        family_wrong_review.read_regions(SimpleNamespace(**globals()),c,records,child_names(c))
+        children=profiles(c)
         child=next((p for p in children if p['id']==child_id),None) if child_id else (children[0] if children else None)
+        if child_id and child is None: raise TaskError('这个孩子的档案不存在，请刷新后重新选择',404,'child_missing')
+        ts=tasks(c) if child else []
+        records=[dict(r) for r in c.execute('SELECT * FROM records WHERE child=? ORDER BY day DESC,id DESC',(child['name'],))] if child else []
+        if records:
+            attach_retry_views(c,records,[child])
+            family_taxonomy.mark_followup_basis(c,records)  # 与 /api/state、学习进展同一读法：更正原题/原答之前的订正/复测只作历史
+            # 与 /api/state 同一只读范围守卫：同孩子/原件字节/原依据仍成立才是 current，否则只作历史。
+            family_wrong_review.read_regions(SimpleNamespace(**globals()),c,records,child_names(c))
         learning=learning_view(c,child,ts) if child else None
     for r in records: r['attachments']=json.loads(r['attachments'])
-    if child_id and child is None: raise TaskError('这个孩子的档案不存在，请刷新后重新选择',404,'child_missing')
     listed=[dict(id=p['id'],name=p['name']) for p in children]
     if child is None: return dict(today=today,day=day,child_id='',children=listed,token=TOKEN,groups=[],closed=[],wrong=[],counts=dict(open=0,closed=0))
     week=week_days(day)
@@ -859,6 +873,53 @@ def day_schedule(cal,child_id,day,rows):
     plans.sort(key=lambda x:(not x['start_time'],x['start_time'],x['title']))
     return dict(lessons=lessons,plans=plans,**left)
 
+def _sanitize_learning_clue(value):
+    text=str(value or '').replace('%','％').replace('已掌握','近期表现稳定（线索）')
+    return text
+
+def due_family_reviews(child_id,day,today):
+    """Read-only due/overdue family review plans for one child: never creates tables, calls models or mutates DB bytes."""
+    if not child_id or not Path(DB).is_file(): return []
+    import family_taxonomy
+    try: c=connect_read_only()
+    except sqlite3.Error: return []
+    try:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='calendar_events'").fetchone():
+            return []
+        cols={r[1] for r in c.execute('PRAGMA table_info(calendar_events)')}
+        if 'review' not in cols: return []
+        names={p['id']:p['name'] for p in profiles(c)}
+        rows=c.execute("SELECT id,version,child_ids,title,category,day,start_time,end_time,location,note,status,repeat,until,review FROM calendar_events WHERE review<>'{}' AND status NOT IN ('completed','cancelled') AND repeat='none' ORDER BY day,start_time,id").fetchall()
+        out=[]
+        for e in rows:
+            try:
+                cids=json.loads(e['child_ids'] or '[]')
+                rev=json.loads(e['review'] or '{}')
+            except (ValueError,TypeError): continue
+            if child_id not in cids or not isinstance(rev,dict) or not rev.get('record_id'): continue
+            eday=str(e['day'] or '')
+            if not family_agenda.exact_day(eday): continue
+            if day==today:
+                if eday>today: continue
+            elif eday!=day:
+                continue
+            rec=c.execute('SELECT id,child,day,subject,title,note,source,attachments,created FROM records WHERE id=?',(rev['record_id'],)).fetchone()
+            ok=rec is not None and rec['child']==names.get(rev.get('child_id')) and family_taxonomy.WRONG_SOURCE in (rec['source'] or '')
+            bstate='missing' if not ok else 'current' if record_basis_hash(rec,rev['child_id'])==rev.get('basis') else 'basis_changed'
+            overdue=eday<day
+            days_over=(dt.date.fromisoformat(day)-dt.date.fromisoformat(eday)).days if overdue else 0
+            out.append(dict(id=e['id'],version=e['version'],child_ids=cids,title=e['title'],category=e['category'],
+                            day=eday,overdue=overdue,days_overdue=days_over,start_time=e['start_time'],end_time=e['end_time'],
+                            location=e['location'],note=str(e['note'] or '')[:600],status=e['status'],repeat='none',until='',
+                            review=dict({k:rev.get(k,'' if k!='record_id' else 0) for k in ('child_id','record_id','topic_id','task_id','basis')},
+                                        basis_state=bstate,record_title=(rec['title'] or '') if ok else '',
+                                        subject=(rec['subject'] or '') if ok else '')))
+        return out
+    except (sqlite3.Error,OSError,ValueError,TypeError,KeyError):
+        return []
+    finally:
+        c.close()
+
 def day_projection(inbox,cal,schedule_error,ts,records,child,day,today,learning=None):
     """One child's day for the web home and the Mac alike (/api/day and /api/state.today_view): the list
     (family_agenda.day_view), its lessons and plans, and the Monday-Sunday counts from the same rule run in memory over the
@@ -871,6 +932,7 @@ def day_projection(inbox,cal,schedule_error,ts,records,child,day,today,learning=
                          schedule=None if s is None else sum(len(t['sessions']) for t in s['lessons'])+len(s['plans'])))
         if d==day: out=dict(v,schedule=s,schedule_error=schedule_error)
     out['week']=week
+    out['due_reviews']=due_family_reviews(child['id'],day,today)
     if learning is not None: out['learning']=learning
     return out
 
@@ -903,6 +965,17 @@ def learning_view(c,child,ts):
     def subject_of(r):
         s=str(r['subject'] or '').strip()
         return family_agenda.SUBJECT_GENERAL if s=='综合' else s or family_agenda.SUBJECT_UNKNOWN
+    progress_att_ids=[]
+    for r in rows:
+        if (r['category']=='学习进展' and r['source']=='家长网页记录' and not r['followup_kind'] and r['related_record_id'] is None and not r['linked_task_id']):
+            progress_att_ids.extend(json.loads(r['attachments'] or '[]'))
+    uploads_by_id={}
+    if progress_att_ids:
+        uniq_ids=list(dict.fromkeys(i for i in progress_att_ids if isinstance(i,str) and i))
+        for i in range(0,len(uniq_ids),500):
+            chunk=uniq_ids[i:i+500]
+            for u in c.execute('SELECT id,name,mime,size FROM uploads WHERE id IN ('+','.join('?'*len(chunk))+')',chunk):
+                uploads_by_id[u['id']]=dict(id=u['id'],name=u['name'],mime=u['mime'],size=u['size'])
     entries=[]
     for r in rows:
         if r['category']=='课程进度' and r['source']!=family_wrong_review.SOURCE:
@@ -915,7 +988,7 @@ def learning_view(c,child,ts):
             note=str(r['note'] or '')
             # 同一原记录的原件（原 uploads 表的名称/类型/大小，不复制）与超过600字时的完整原话，供主卡就地重开。
             atts=json.loads(r['attachments'] or '[]')
-            originals=[dict(id=u['id'],name=u['name'],mime=u['mime'],size=u['size']) for u in (c.execute('SELECT id,name,mime,size FROM uploads WHERE id=?',(i,)).fetchone() for i in atts) if u]
+            originals=[uploads_by_id[i] for i in atts if i in uploads_by_id]
             entries.append(dict(kind='progress',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',
                                 note=note[:600],note_truncated=len(note)>600,created=r['created'] or '',attachments=atts,originals=originals,
                                 full_note=note if len(note)>600 else ''))
@@ -958,15 +1031,54 @@ def learning_view(c,child,ts):
         if state=='待订正': nxt='先订正。'+('之前的订正/复测只作历史。' if stale else '')+nxt
         if basis=='not_wrong': nxt='家长核定：'+pending+'。不计答错、知识点或掌握。'
         elif basis=='pending': nxt='待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。'+('之前的订正/复测只作历史。' if later else '')
-        note=str(r['note'] or '')
+        note=str(r['note'] or '');atts_list=json.loads(r['attachments'] or '[]')
+        rec_basis=record_basis_hash(r,child['id'])
         entries.append(dict(kind='wrong',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:600],created=r['created'] or '',
-                            attachments=json.loads(r['attachments'] or '[]'),full_note=note if len(note)>600 else '',
-                            note_truncated=len(note)>600,state=state,task_id=task['id'] if task else '',task_title=task.get('title','') if task else '',
+                            attachments=atts_list,full_note=note if len(note)>600 else '',
+                            note_truncated=len(note)>600,state=state,basis=rec_basis,task_id=task['id'] if task else '',task_title=task.get('title','') if task else '',
                             topics=topics,lines=lines,next=nxt))
     status=family_taxonomy.pack_status()
     subjects=[dict(subject=key,course=[e for e in items if e['kind']=='course'],evidence=[e for e in items if e['kind']=='wrong'],progress=[e for e in items if e['kind']=='progress'])
               for key,items in family_agenda.subject_filed(entries,lambda e:e['subject'])]
-    return dict(subjects=subjects,pack=dict(installed=bool(status.get('installed')),message=str(status.get('message') or '')))
+    subject_diagnoses,diagnosis_due={},[]
+    saved_diags=family_diagnosis._current(c,child['id'])
+    if saved_diags:
+        today_iso=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+        diag_window=family_diagnosis._records(c,child['name'])
+        by_ref={'record:%d'%x['id']:x for x in diag_window}
+        seen_subj=set()
+        for d in saved_diags:
+            subj=str(d.get('subject') or '').strip() or family_agenda.SUBJECT_UNKNOWN
+            if subj in seen_subj: continue
+            seen_subj.add(subj)
+            comps=[]
+            for comp in (d.get('diagnosis') or {}).get('knowledge_components') or []:
+                usable=[dict(ref=ref,id=family_diagnosis._ref_id(ref),kind=family_diagnosis._kind(by_ref[ref]),day=by_ref[ref].get('day') or '')
+                        for ref in dict.fromkeys(comp.get('evidence') or []) if ref in by_ref]
+                is_due=family_diagnosis._is_due(comp,today_iso)
+                rec_id=family_diagnosis._follow_record(usable,lambda e:e['kind']=='wrong_question')
+                kc=dict(name=_sanitize_learning_clue(comp.get('name','')),
+                        error_type=_sanitize_learning_clue(comp.get('error_type','')),
+                        misconception=_sanitize_learning_clue(comp.get('misconception','')),
+                        status=_sanitize_learning_clue(comp.get('status','')),
+                        suggestion=_sanitize_learning_clue(comp.get('suggestion','')),
+                        review_on=str(comp.get('review_on') or ''),
+                        due=is_due,record_id=rec_id)
+                comps.append(kc)
+                if is_due:
+                    diagnosis_due.append(dict(subject=subj,name=kc['name'],error_type=kc['error_type'],
+                                              review_on=kc['review_on'],suggestion=kc['suggestion'],record_id=rec_id))
+            subject_diagnoses[subj]=dict(
+                created=str(d.get('created') or '')[:10],
+                summary=_sanitize_learning_clue((d.get('diagnosis') or {}).get('summary','')),
+                evidence_changed=family_diagnosis._outdated(d.get('evidence') or [],family_diagnosis._pick(diag_window,d.get('subject') or '')),
+                due_count=sum(1 for k in comps if k['due']),
+                components=comps)
+        diagnosis_due.sort(key=lambda x:x['review_on'])
+    out_learning=dict(subjects=subjects,pack=dict(installed=bool(status.get('installed')),message=str(status.get('message') or '')))
+    if subject_diagnoses: out_learning['subject_diagnoses']=subject_diagnoses
+    if diagnosis_due: out_learning['diagnosis_due']=diagnosis_due
+    return out_learning
 
 def topic_tables(c):
     return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('topic_links','topic_diagnoses','topic_diagnosis_items','topic_retries','topic_basis_voids')")}
@@ -2277,18 +2389,11 @@ def attach_retry_views(c,records,children):
     for r in records:
         if r['id'] in views: r['retry']=views[r['id']]
 
-def task_progress(c,task,names,profile_ids):
-    """Read-only progress of one task from what is already saved for it and its child: its own feedback, explicitly linked
-    wrong records and their current-basis topic clues and new attempts. Nothing is written, settled or created; missing topic
-    tables give no clue, and a diagnosis of an earlier basis is history, never current progress. No saved record gives None."""
+def _task_progress_from_rows(c,rows,source,profile_ids,tables):
     import family_taxonomy
-    task_id=task['id'];source='事项:'+task_id
-    rows=[r for r in c.execute('SELECT id,child,day,subject,title,note,source,attachments,created,linked_task_id FROM records WHERE source=? OR linked_task_id=? ORDER BY id',(source,task_id))
-          if names.get(r['child'])==task['child'] and ((r['source'] or '')==source or not (r['source'] or '').startswith('事项:') and r['linked_task_id']==task_id)]
     if not rows: return None
     wrong=[r for r in rows if family_taxonomy.WRONG_SOURCE in (r['source'] or '')]
     out=dict(feedback=sum((r['source'] or '')==source for r in rows),wrong=len(wrong),wrong_ids=[r['id'] for r in wrong],clues=0,retries=0,history=0)
-    tables=topic_tables(c)
     if 'topic_diagnoses' not in tables: return out
     for r in wrong:
         child_id=profile_ids.get(r['child'])
@@ -2299,6 +2404,36 @@ def task_progress(c,task,names,profile_ids):
             # Only an independent new attempt counts; not_new, parent_check and not_independent are saved but are not one.
             out['retries']+=sum((a.get('stored_outcome') or a['outcome']) in ('independent_correct','independent_wrong') for a in b['retries'])  # an overlaid saved attempt, result now pending, is still one attempt
     return out
+
+def task_progress_map(c,task_list,names,profile_ids):
+    """Batched single-pass equivalent of task_progress across a task list; avoids N full-table scans on records."""
+    if not task_list: return {}
+    wanted={t['id'] for t in task_list}
+    buckets={}
+    for r in c.execute("SELECT id,child,day,subject,title,note,source,attachments,created,linked_task_id FROM records WHERE source LIKE '事项:%' OR linked_task_id<>'' ORDER BY id"):
+        src=r['source'] or ''
+        tid=src[3:] if src.startswith('事项:') else (r['linked_task_id'] or '')
+        if tid in wanted: buckets.setdefault(tid,[]).append(r)
+    if not buckets: return {}
+    tables=topic_tables(c)
+    out={}
+    for task in task_list:
+        tid=task['id']
+        rows=[r for r in buckets.get(tid,()) if names.get(r['child'])==task['child']]
+        if rows:
+            prog=_task_progress_from_rows(c,rows,'事项:'+tid,profile_ids,tables)
+            if prog: out[tid]=prog
+    return out
+
+def task_progress(c,task,names,profile_ids):
+    """Read-only progress of one task from what is already saved for it and its child: its own feedback, explicitly linked
+    wrong records and their current-basis topic clues and new attempts. Nothing is written, settled or created; missing topic
+    tables give no clue, and a diagnosis of an earlier basis is history, never current progress. No saved record gives None."""
+    task_id=task['id'];source='事项:'+task_id
+    rows=[r for r in c.execute('SELECT id,child,day,subject,title,note,source,attachments,created,linked_task_id FROM records WHERE source=? OR linked_task_id=? ORDER BY id',(source,task_id))
+          if names.get(r['child'])==task['child'] and ((r['source'] or '')==source or not (r['source'] or '').startswith('事项:') and r['linked_task_id']==task_id)]
+    if not rows: return None
+    return _task_progress_from_rows(c,rows,source,profile_ids,topic_tables(c))
 
 def link_record_task(obj, connection=None):
     """The parent attaches an already saved record to an existing task of the same child; the record itself is not rewritten."""

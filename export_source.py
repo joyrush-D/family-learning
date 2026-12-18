@@ -16,6 +16,28 @@ import zipfile
 from family_backup import copy_hash, no_links, DOCUMENTS
 
 
+def _allowed_public_file(name):
+    parts = PurePosixPath(name).parts
+    suffix = PurePosixPath(name).suffix.lower()
+    if name in ('LICENSE', '.gitignore', 'qq_screenshot_text.swift', 'QQ截图收集.command',
+                'deploy/family-agent.service', 'deploy/family-agent.timer', 'deploy/local.family-learning.collector.plist'):
+        return True
+    if parts[0] in ('vendor', 'third_party') and parts[-1] in ('LICENSE', 'NOTICE'):
+        return True
+    if suffix in ('.py', '.js', '.cjs', '.ts', '.html', '.css', '.md', '.txt', '.swift', '.sh', '.diff', '.plist', '.wxml', '.wxss'):
+        return True
+    if suffix in ('.png', '.icns') and (parts[:3] == ('packaging', 'macos', 'Assets') or parts[0] == 'designs'):
+        return True
+    if suffix == '.json':
+        if parts[:2] == ('wechat', 'miniprogram'):
+            return True
+        if parts[-1] in ('PROVENANCE.json', '_d_meta.json', 'runtime.lock.json'):
+            return True
+        if len(parts) == 1 and name.startswith('test_'):
+            return True
+    return False
+
+
 def public_files(root):
     root = no_links(root)
     names = []
@@ -34,7 +56,7 @@ def public_files(root):
             raise ValueError('Private data and hidden files cannot be exported')
         if name.endswith('/'):
             continue
-        if name not in ('LICENSE', '.gitignore', 'qq_screenshot_text.swift', 'QQ截图收集.command', 'deploy/family-agent.service', 'deploy/family-agent.timer', 'deploy/local.family-learning.collector.plist') and PurePosixPath(name).suffix not in ('.py', '.js', '.cjs', '.html', '.css', '.md', '.txt'):
+        if not _allowed_public_file(name):
             raise ValueError('Only reviewed source and documentation file types can be exported')
         path = no_links(root / name)
         if not path.is_file():

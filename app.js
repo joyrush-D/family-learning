@@ -17,7 +17,8 @@ const apiFetch=async(path,options)=>{
  return response;
 };
 let teacherSelectedID='';
-let data, page=['home','calendar','tasks','more','ask','settings'].includes(document.body.dataset.startupPage)?document.body.dataset.startupPage:'home', child='', subject='', taskView='Inbox', busy=false, pendingTask=null;
+const _queryPage=(()=>{try{const p=new URLSearchParams(location.search).get('page')||'';return ['home','calendar','tasks','more','ask','settings','reading','wrong','learning','goals'].includes(p)?p:''}catch{return ''}})();
+let data, page=['home','calendar','tasks','more','ask','settings'].includes(document.body.dataset.startupPage)?document.body.dataset.startupPage:(_queryPage||'home'), child='', subject='', taskView='Inbox', busy=false, pendingTask=null;
 let studyChildID='',studyDay='',studyTaskID='',studyRecordContext=null,schoolRecordContext=null,schoolRecordOpening=false;
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const status=t=>t.update?.status || (['待跟进','进行中','已完成','不参加','不适用','已归档'].includes(t.original_status)?t.original_status:t.original_status.includes('已归档')?'已归档':'待跟进');
@@ -92,8 +93,36 @@ $('#parentLogoutConfirm').onclick=parentLogout;
 $('#parentLogoutDialog').addEventListener('cancel',event=>{if(parentLogoutBusy)event.preventDefault()});
 document.addEventListener('click',event=>{if(event.target.closest('[data-parent-logout]')&&parentLogoutAvailable){$('#parentLogoutStatus').textContent='';$('#parentLogoutDialog').showModal()}});
 let stateLoadSequence=0;
+document.addEventListener('click',event=>{
+ const button=event.target.closest('nav[aria-label="主导航"] button[data-page], .top-actions button[data-page]');
+ if(button&&$('#content')?.dataset.ready!=='true'&&['home','calendar','tasks','more','ask','settings'].includes(button.dataset.page)){page=button.dataset.page;delete $('#content').dataset.dayPreview}
+});
+async function bootstrapHomeDay(seq){
+ if(data||page!=='home')return;
+ let rememberedID='';try{rememberedID=localStorage.getItem(childStorageKey)||''}catch{}
+ try{
+  let r=await apiFetch('/api/day'+(rememberedID?'?child_id='+encodeURIComponent(rememberedID):''),{signal:AbortSignal.timeout(8000)});
+  if(r.status===404&&rememberedID)r=await apiFetch('/api/day',{signal:AbortSignal.timeout(8000)});
+  if(!r.ok||data||seq!==stateLoadSequence||page!=='home')return;
+  const out=await r.json();
+  if(data||seq!==stateLoadSequence||page!=='home'||!Array.isArray(out?.groups)||!out.child_id||$('#content [data-startup-error]'))return;
+  const preview={today:out.today,token:out.token,children:Array.isArray(out.children)?out.children:[],tasks:[],records:[],uploads:[],attachments:[],sync:{},sync_error:'',
+   agent:{enabled:true,items:[],sources:Array.isArray(out.school_read_gaps)?out.school_read_gaps.map((g,i)=>({id:'gap-'+i,child_id:out.child_id,enabled:true,name:g.name,error:g.reason||g.status,last_success:'',pending_message_count:0})):[]},
+   today_calendar:{inbox:[],events:[],timetables:[],source_error:out.source_error||''},today_view:{[out.child_id]:out}};
+  if(Number.isInteger(out.school_pending)&&out.school_pending>0)preview.agent.sources.push({id:'pending-preview',child_id:out.child_id,enabled:true,name:'学校消息',error:'',last_success:new Date().toISOString(),pending_message_count:out.school_pending});
+  const prevData=data,prevChild=child;
+  try{
+   data=preview;child=out.child_name||preview.children.find(c=>c.id===out.child_id)?.name||'';
+   $('#date').textContent=out.today+' · 家庭学习与成长';
+   document.body.dataset.page='home';
+   $('#content').innerHTML=todayTasksHTML();
+   $('#content').dataset.dayPreview='true';
+  }finally{data=prevData;if(!prevData)child=prevChild}
+ }catch{/* Full /api/state handles explicit startup errors and recovery. */}
+}
 async function load(paint=true){
  const seq=++stateLoadSequence,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
+ if(!data&&paint&&page==='home')bootstrapHomeDay(seq);
  try{
   const r=await apiFetch('/api/state',{signal:controller.signal});
   if(!r.ok)throw Error(r.status===401?'请先重新登录，再重试读取。':r.status===403?'当前入口没有访问权限，请核对家庭入口。':'家庭记录暂时无法读取，请重试。');
@@ -102,9 +131,11 @@ async function load(paint=true){
   let rememberedID='';try{rememberedID=localStorage.getItem(childStorageKey)||''}catch{}
   data=next;if(!data.children.length)page='settings';child=data.children.find(c=>c.id===(selectedID||rememberedID))?.name||data.children[0]?.name||'';rememberChild();
   if(askedID){const name=data.children.find(c=>c.id===askedID)?.name||'';if(name!==askState.child){askState.child=name;askState.result=null;askState.error='档案已更正，可重新查询。'}}
+  delete $('#content').dataset.dayPreview;
   $('#date').textContent=data.today+' · 家庭学习与成长';window.FamilyCalendar?.invalidate(page==='calendar');if(paint)render();$('#content').dataset.ready='true';
  }catch(error){
   if(seq!==stateLoadSequence)return;
+  delete $('#content').dataset.dayPreview;
   if(error.name==='AbortError')throw Error('读取超时，请检查网络后重试。');
   if(['TypeError','SyntaxError'].includes(error.name))throw Error('家庭记录加载未成功，请重新加载页面。');
   throw error;

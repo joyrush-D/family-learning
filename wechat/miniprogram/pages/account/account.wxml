@@ -1,0 +1,28 @@
+<view class="wrap">
+  <view class="card">
+    <view class="title">怎么登录</view>
+    <view class="list">
+      <view class="list-item">1. 打开一起成长后，网页会先显示家庭登录页。</view>
+      <view class="list-item">2. 用家里一直在用的家庭账号与密码登录，不需要注册微信账号。</view>
+      <view class="list-item">3. 登录在这台设备保持约半年，之后网页会提示重新登录，已经填的内容会留在页面上。</view>
+      <view class="list-item">4. 退出请到网页里「更多 → 退出这台设备」，小程序不另外保存密码。</view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="title">打不开时先看这里</view>
+    <view class="list">
+      <view class="list-item">· 提示域名未登记：到小程序后台「开发 → 开发管理 → 开发设置」把该域名加为业务域名。</view>
+      <view class="list-item">· 一直白屏：确认域名是公网 HTTPS，证书有效；自签或局域网证书在小程序里不可用。</view>
+      <view class="list-item">· 反复要登录：检查家里那台电脑上的应用是否在运行，或是否重启过。</view>
+      <view class="list-item">· 提示版本过旧：让家里那台电脑更新到与小程序同一版本的应用。</view>
+    </view>
+  </view>
+
+  <button class="btn" bindtap="reopen">重新打开登录页</button>
+  <button class="btn" bindtap="wechatLogin" wx:if="{{loginEnabled}}">用微信身份登录（未启用）</button>
+
+  <view class="card">
+    <view class="subtitle">微信登录默认关闭。小程序里的 web-view 拿不到微信登录态，要做只能由小程序原生页先拿到 code，再由你自己的后端换成家庭账号的一次性票据。这是二期改动，不影响现在的使用。</view>
+  </view>
+</view>
