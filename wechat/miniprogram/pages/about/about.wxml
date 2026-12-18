@@ -1,0 +1,28 @@
+<view class="wrap">
+  <view class="card">
+    <view class="title">关于一起成长</view>
+    <view class="subtitle">家里一起约定的书、读完后的分享，以及家长核对后给的印章，都记在家庭自己的资料里。</view>
+  </view>
+
+  <view class="card">
+    <view class="title">数据放在哪里</view>
+    <view class="list">
+      <view class="list-item">· 孩子的阅读作品、录音和照片保存在家庭自己的电脑上。</view>
+      <view class="list-item">· 小程序只是打开这套已有网页的入口，不复制、不上传、不分析这些资料。</view>
+      <view class="list-item">· 谁能打开由家里的账号与密码决定；退出这台设备后，别的设备不受影响。</view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="title">功能边界</view>
+    <view class="list">
+      <view class="list-item">· 印章只记录家长核对过的约定，不代表教育效果；没有排行，也不比较孩子。</view>
+      <view class="list-item">· 需要模型参与的功能（如作品反馈）依赖家庭自己配置的模型，未配置时仍可人工核对。</view>
+      <view class="list-item">· 本小程序不含支付、不含社交互动。</view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="subtitle">版本：{{version}}</view>
+  </view>
+</view>

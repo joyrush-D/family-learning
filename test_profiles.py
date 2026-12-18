@@ -30,7 +30,7 @@ class ProfileTests(unittest.TestCase):
         self.upload='a'*32;other='b'*32
         with app.connect() as c:
             for ident in [self.upload,other]:
-                c.execute('INSERT INTO uploads VALUES (?,?,?,?,?)',(ident,'synthetic.png',15,'image/png','2026-09-08'))
+                c.execute('INSERT INTO uploads (id,name,size,mime,created) VALUES (?,?,?,?,?)',(ident,'synthetic.png',15,'image/png','2026-09-08'))
                 (app.DATA/'uploads'/ident).write_bytes(b'SYNTHETIC_IMAGE')
         self.record(attachments=[self.upload])
         self.record(related_record_id=1,followup_kind='独立复测')

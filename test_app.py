@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for ident in upload_ids:
             raw=b'SYNTHETIC_IMAGE'
             (app.DATA/'uploads'/ident).write_bytes(raw)
-            c.execute('INSERT INTO uploads VALUES (?,?,?,?,?)',(ident,'synthetic.png',len(raw),'image/png','2026-09-08'))
+            c.execute('INSERT INTO uploads (id,name,size,mime,created) VALUES (?,?,?,?,?)',(ident,'synthetic.png',len(raw),'image/png','2026-09-08'))
     edit=dict(id=1,child='示例甲',day='2026-09-07',category='成绩',subject='数学',title='虚构多次更正',total='100',attachments=upload_ids)
     app.save_record(edit|dict(score='87'))
     app.save_record(edit|dict(score='87.5'))

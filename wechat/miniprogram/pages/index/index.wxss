@@ -1,0 +1,4 @@
+.mono {
+  font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+  color: #ffd98a;
+}

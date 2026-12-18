@@ -1,0 +1,15 @@
+<!-- 业务承载页：直接加载现有网页版，不重写任何页面，也不改动视觉。 -->
+<view class="page">
+  <!-- web-view 不支持 binderror，加载失败时只能由 H5 自己显示提示；
+       这里用一个加载态遮罩，收到 H5 的第一条消息后隐藏。 -->
+  <view wx:if="{{loading}}" class="loading">
+    <view class="loading-text">正在打开家庭资料…</view>
+    <view class="loading-sub">首次打开或网络较慢时可能需要几秒</view>
+  </view>
+
+  <web-view wx:if="{{url}}" src="{{url}}" bindmessage="onMessage" bindload="onLoad"></web-view>
+
+  <view wx:if="{{!url}}" class="fallback">
+    <view class="note">网页地址没有配置好。请修改 utils/config.js 的 h5BaseUrl（已备案 HTTPS 域名），并在小程序后台登记为业务域名。</view>
+  </view>
+</view>

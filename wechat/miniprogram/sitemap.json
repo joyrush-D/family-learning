@@ -1,0 +1,13 @@
+{
+  "desc": "一起成长内容来自家庭私有数据，不参与微信搜索索引。",
+  "rules": [
+    {
+      "action": "allow",
+      "page": "pages/about/about"
+    },
+    {
+      "action": "disallow",
+      "page": "*"
+    }
+  ]
+}

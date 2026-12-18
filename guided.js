@@ -73,7 +73,7 @@ async function guidedSave(action,body){
  }catch(e){if([400,404,409].includes(e.status))guidedParent.pending=null;if(e.code==='goal_unavailable')guidedGoalRefresh();if(e.status===409&&['version_conflict','guide_context_changed','record_context_changed','state_conflict'].includes(e.code)&&['guide_save','guide_draft'].includes(operation))guidedParent.conflict={id:request.body.id,latest:null};guidedParent.error=e.message;const out=$('#guidedMaterialError');if(out){out.textContent=e.message+(guidedParent.pending?'。内容和编号已保留，请用原内容重试。':'。输入仍保留，请核对最新安排。');if(guidedParent.conflict&&!$('#guidedDialog [data-guided-reconcile]'))out.insertAdjacentHTML('beforeend',' <button type="button" data-guided-reconcile>核对最新安排</button>');if(guidedParent.pending&&!$('#guidedDialog [data-guided-retry]'))out.insertAdjacentHTML('beforeend',' <button type="button" data-guided-retry>用原内容重试</button>')}if(page==='learning'&&!$('#guidedDialog')?.open)render()}
  finally{guidedParent.busy=false;guidedLock()}
 }
-window.FamilyGuided={html:guidedHTML,sync:guidedSync,wire(){if(!guidedParent.sessions&&!guidedParent.loading&&!guidedParent.error)guidedRead();guidedSync()}};
+window.FamilyGuided={html:guidedHTML,sync:guidedSync,wire(){if(!guidedParent.sessions&&!guidedParent.loading&&!guidedParent.error)guidedRead();guidedSync()},async openSession(id){const result=await guidedFetch('state',{});guidedParent.sessions=result.sessions;guidedParent.goals=result.goals||[];guidedParent.error='';if(guidedSession(id))guidedReview(id)}};
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;
  if(b.hasAttribute('data-guided-create'))guidedOpen();

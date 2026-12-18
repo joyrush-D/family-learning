@@ -1422,3 +1422,21 @@ body.grove-wide[data-page="home"] aside nav.grove-rail-sets button{min-height:0!
 .grove-weektop{margin:0 0 12px;padding:10px 14px;border:1px solid var(--g-line);border-radius:14px;background:var(--g-card,#fffaf0)}
 .grove-weektop .grove-week-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
 .grove-weektop .grove-day{min-width:0}
+
+/* 到期家庭复习、全科错题闭环与学科错因线索 */
+.grove3 .grove-due-reviews{max-width:940px;margin:8px auto 12px;padding:10px 12px;border:1px solid var(--g-warn-line,#e9d3b0);border-radius:12px;background:var(--g-warn-bg,#fdf7ed)}
+.grove3 .grove-due-list{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.grove3 .grove-due-item{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--g-line);border-radius:10px;background:var(--g-surface,#fff)}
+.grove3 .grove-due-main{flex:1 1 220px;min-width:0}
+.grove3 .grove-due-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13.5px;color:var(--g-ink)}
+.grove3 .grove-due-actions{display:flex;gap:6px;flex-wrap:wrap}
+.grove3 .grove-due-actions button,.grove3 .grove-diag-actions button{min-height:36px;padding:0 10px;border-radius:8px;border:1px solid var(--g-line2);background:var(--g-surface2);color:var(--g-ink);font-size:12.5px}
+.grove3 .grove-group-toggle{margin-left:auto;min-height:34px;padding:0 10px;border-radius:8px;font-size:12.5px;white-space:nowrap}
+.grove3 .grove-subject-diag{margin-top:8px;border-left:3px solid var(--g-accent,#2f6e52)}
+.grove3 .grove-diag-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+.grove3 .grove-diag-list{list-style:none;margin:6px 0 8px;padding:0;display:flex;flex-direction:column;gap:6px}
+.grove3 .grove-diag-item{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:8px;background:var(--g-surface2)}
+.grove3 .grove-diag-actions{display:flex;gap:6px;flex-wrap:wrap}
+@media (max-width:899px){
+ .grove3 .grove-due-actions button,.grove3 .grove-diag-actions button{min-height:40px;font-size:13px}
+}

@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix='synthetic-today-') as folder:
                       sqlite3.DatabaseError('synthetic private detail'), json.JSONDecodeError('synthetic private detail', '', 0),
                       UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'synthetic private detail'),
                       TypeError('synthetic private detail'), RecursionError('synthetic private detail')]:
-            with patch.object(app, 'calendar_store', side_effect=error):
+            with patch.object(app.family_calendar.Store, 'snapshot', side_effect=error):
                 failed=app.snapshot()
             assert failed['today_calendar']['events']==failed['today_calendar']['timetables']==[]
             assert '不能据此判断今天没有安排' in failed['today_calendar']['source_error']
