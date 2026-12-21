@@ -241,6 +241,10 @@ def diagnose(app, child_id, subject='', now=None, *, data_path=None, timeout=90)
         return dict(ok=True, diagnosis=dict(knowledge_components=[], summary='', uncertainties=['暂无错题或考试记录，先积累几条再诊断。']),
                     evidence=[], created=now.isoformat())
     content = dict(subject=subject or '（未指定，仅看错题与考试）', as_of=now.date().isoformat(), records=ev)
+    import family_subject_tags
+    ref_tags = family_subject_tags.prompt_tags(subject)
+    if ref_tags:
+        content['reference_error_tags'] = ref_tags
     result = family_llm._chat_json([dict(role='system', content=PROMPT),
                                     dict(role='user', content=json.dumps(content, ensure_ascii=False))],
                                    SCHEMA, 'family_diagnosis', timeout, data_path=data_path)

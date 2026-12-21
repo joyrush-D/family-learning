@@ -1423,8 +1423,13 @@ body.grove-wide[data-page="home"] aside nav.grove-rail-sets button{min-height:0!
 .grove-weektop .grove-week-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
 .grove-weektop .grove-day{min-width:0}
 
-/* 到期家庭复习、全科错题闭环与学科错因线索 */
-.grove3 .grove-due-reviews{max-width:940px;margin:8px auto 12px;padding:10px 12px;border:1px solid var(--g-warn-line,#e9d3b0);border-radius:12px;background:var(--g-warn-bg,#fdf7ed)}
+/* 到期家庭复习、优先巩固清单、全科错题闭环与学科错因线索 */
+.grove3 .grove-due-reviews,.grove3 .grove-priority-focus{max-width:940px;margin:8px auto 12px;padding:10px 12px;border:1px solid var(--g-warn-line,#e9d3b0);border-radius:12px;background:var(--g-warn-bg,#fdf7ed)}
+.grove3 .grove-priority-focus{border-color:#d4e5da;background:#f4faf6}
+.grove3 .grove-wrong-clues{margin:3px 0 4px}
+.grove3 .grove-tag-summary{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 8px}
+.grove3 .grove-tag-pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:99px;border:1px solid var(--g-line);background:var(--g-surface2);color:var(--g-ink2);font-size:11.5px;line-height:1.4}
+.grove3 .grove-tag-pill.is-due{border-color:#f0d4ca;background:var(--g-danger-bg);color:var(--g-danger)}
 .grove3 .grove-due-list{display:flex;flex-direction:column;gap:8px;margin-top:6px}
 .grove3 .grove-due-item{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--g-line);border-radius:10px;background:var(--g-surface,#fff)}
 .grove3 .grove-due-main{flex:1 1 220px;min-width:0}
