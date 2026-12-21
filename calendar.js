@@ -276,6 +276,9 @@ let groveWrongFilter={child:'',subject:'',day:'',state:''};
 function groveWrongFilterNow(){const id=currentChild()?.id||'';if(groveWrongFilter.child!==id)groveWrongFilter={child:id,subject:'',day:'',state:''};return groveWrongFilter}
 let groveLearningFilter={child:'',subject:'',day:''};
 let groveLearningGroup='subject';
+let grovePendingEntryFocus='';
+const groveScheduledDays=new Map();
+function groveScheduledDayOf(recordId){const cid=currentChild()?.id||'';return cid&&recordId?groveScheduledDays.get(cid+':'+recordId)||'':''}
 function groveLearningFilterNow(){const id=currentChild()?.id||'';if(groveLearningFilter.child!==id)groveLearningFilter={child:id,subject:'',day:''};return groveLearningFilter}
 function groveDueReviewsHTML(v){
  const reviews=Array.isArray(v?.due_reviews)?v.due_reviews:[];
@@ -305,7 +308,8 @@ function grovePriorityFocusHTML(v){
  if(!list.length)return '';
  const rows=list.map(item=>{
   const tagBits=(item.tags||[]).map(t=>`<span class="grove-chip is-soft">${esc(t)}</span>`).join('');
-  const sched=item.basis?`<button type="button" data-wrong-schedule="${esc(item.record_id)}" data-schedule-days="${esc(item.recommended_days||3)}" data-wrong-basis="${esc(item.basis)}" data-wrong-task-id="${esc(item.task_id||'')}" data-wrong-title="${esc(item.title||'')}">按建议 +${esc(item.recommended_days||3)}天</button>`:'';
+  const doneDay=groveScheduledDayOf(item.record_id);
+  const sched=item.basis?`<button type="button" class="${doneDay?'is-scheduled':''}" data-wrong-schedule="${esc(item.record_id)}" data-schedule-days="${esc(item.recommended_days||3)}" data-wrong-basis="${esc(item.basis)}" data-wrong-task-id="${esc(item.task_id||'')}" data-wrong-title="${esc(item.title||'')}">${doneDay?`已排期 ${esc(doneDay.slice(5))}`:`按建议 +${esc(item.recommended_days||3)}天`}</button>`:'';
   return `<article class="grove-due-item is-priority" data-priority-record="${esc(item.record_id)}"><div class="grove-due-main"><div class="grove-due-head"><span class="grove-chip${item.due_now||item.state==='待订正'?' is-coral':' is-leaf'}">${esc(item.stage_label||'建议巩固')}</span><strong>${esc(item.subject)} · ${esc(item.title)}</strong>${tagBits}</div>`
    +(item.reason?`<p class="grove-meta">${esc(item.reason)}</p>`:'')
    +`</div><div class="grove-due-actions"><button type="button" data-followup="${esc(item.record_id)}" data-followup-kind="${item.state==='待订正'?'订正':'复测'}">${item.state==='待订正'?'记订正':'记复测'}</button><button type="button" data-wrong-remediate="${esc(item.record_id)}">短引导重做</button>${sched}</div></article>`;
@@ -323,11 +327,13 @@ function groveWrongLoopActionsHTML(w){
  const cid=currentChild()?.id;
  if(!cid||!GROVE_TOPIC_STATES.includes(w.state||''))return '';
  const id=w.id??w.record_id;if(!id)return '';
- const p=w.review_plan,recDays=p?.recommended_days;
+ const p=w.review_plan,recDays=p?.recommended_days,doneDay=groveScheduledDayOf(id);
  let sched='';
  if(w.basis){
   const common=`data-wrong-schedule="${esc(id)}" data-wrong-basis="${esc(w.basis)}" data-wrong-task-id="${esc(w.task_id||'')}" data-wrong-title="${esc(w.title||'')}"`;
-  if(recDays){
+  if(doneDay){
+   sched=`<button type="button" class="is-scheduled" ${common} data-schedule-days="${esc(recDays||7)}" title="已安排到 ${esc(doneDay)}，再点可另排一天">已排期 ${esc(doneDay.slice(5))}</button>`;
+  }else if(recDays){
    const altDays=recDays===7?3:7;
    sched=`<button type="button" ${common} data-schedule-days="${esc(recDays)}" title="${esc(p.reason||'')}">建议 +${esc(recDays)}天复测</button><button type="button" ${common} data-schedule-days="${altDays}">+${altDays}天</button>`;
   }else{
@@ -434,10 +440,12 @@ function groveLearningHTML(v){
 // 学习进展“记一笔”到列表后的原录入表单，光标放进它的第一项（错题或进展，按表单当前所选）；“回列表”回到列表开头。
 // 只滚动和移光标（尊重系统“减少动态效果”）：不重绘，不改已填内容、所选文件、草稿类型、孩子或筛选；
 // 原表单正在保存或转写时输入框暂不可用，光标停在表单区本身。
-function groveLearningGo(toEntry){
- const to=document.getElementById(toEntry?'groveLearningEntry':'groveLearningList');if(!to)return;
+function groveLearningGo(toEntry,kind){
+ const entryId=kind==='wrong'?'groveWrongEntry':'groveLearningEntry',listId=kind==='wrong'?'groveWrongList':'groveLearningList';
+ const to=document.getElementById(toEntry?entryId:listId);if(!to)return;
  to.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
- const field=toEntry?to.querySelector('[data-manual-field="observation"]:not(:disabled),[data-manual-field="text"]:not(:disabled)'):null;
+ const sel=kind==='wrong'?'[data-manual-field="text"]:not(:disabled),[data-manual-field="observation"]:not(:disabled)':'[data-manual-field="observation"]:not(:disabled),[data-manual-field="text"]:not(:disabled)';
+ const field=toEntry?to.querySelector(sel):null;
  (field||to).focus({preventScroll:true});
 }
 function groveRows(view){return [...(view?.groups||[]),...(view?.undated||[]),...(view?.closed||[])].flatMap(g=>g.items||[])}
@@ -1117,7 +1125,10 @@ document.addEventListener('click',e=>{
  // 从原作业进学习进展只看这份作业：记下是哪个孩子的作业；之前的科目/记录日筛选清掉，这份作业的原错题不会被它挡住，点“全部”就是完整列表。
  if(goto){const sec=e.target.closest('[data-detail-progress]'),taskId=sec?.dataset.progressTask||'',taskTitle=sec?.dataset.progressTaskTitle||'',cid=currentChild()?.id||'';groveLearningFocus=goto.dataset.progressGoto==='learning'&&taskId?{task_id:taskId,task_title:taskTitle,child_id:cid}:null;if(groveLearningFocus)groveLearningFilter={child:cid,subject:'',day:''};groveTab=goto.dataset.progressGoto;groveDetailOpen=false;render();return}
  if(e.target.closest('[data-learning-focus-clear]')){groveLearningFocus=null;render();return}
- const jump=e.target.closest('[data-learning-add],[data-learning-back]');if(jump){groveLearningGo(jump.hasAttribute('data-learning-add'));return}
+ const jump=e.target.closest('[data-learning-add],[data-learning-back],[data-wrong-add],[data-wrong-back]');
+ if(jump){const isWrong=jump.hasAttribute('data-wrong-add')||jump.hasAttribute('data-wrong-back');groveLearningGo(jump.hasAttribute('data-learning-add')||jump.hasAttribute('data-wrong-add'),isWrong?'wrong':'progress');return}
+ const quick=e.target.closest('[data-quick-entry]');
+ if(quick){const kind=quick.dataset.quickEntry==='wrong'?'wrong':'progress';groveLearningFocus=null;groveTab=kind==='wrong'?'wrong':'learning';groveDetailOpen=false;grovePendingEntryFocus=kind;render();return}
  const tab=e.target.closest('[data-grove-tab]');if(tab){groveLearningFocus=null;groveTab=tab.dataset.groveTab;groveDetailOpen=false;render();return}
  const recog=e.target.closest('[data-grove-recognize]');if(recog){const card=recog.closest('[data-wrong-record]'),host=card?.querySelector('[data-grove-fix-host]');if(host)window.FamilyWrongReview?.openFixInline?.(host,Number(recog.dataset.groveRecognize),card.dataset.wrongState||'');return}
  const pick=e.target.closest('[data-grove-day],[data-grove-week]');
@@ -1159,6 +1170,7 @@ async function groveScheduleReview(btn){
    review:{child_id:cid,record_id:recordId,topic_id:'',task_id:btn.dataset.wrongTaskId||'',basis}};
   const r=await apiFetch('/api/calendar/save',{method:'POST',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Family-Token':data.token},body:JSON.stringify(body)});
   const out=await r.json().catch(()=>({}));if(!r.ok)throw Error(out.error||'复习安排暂未保存');
+  groveScheduledDays.set(cid+':'+recordId,targetDay);
   await load();toast(`已安排 ${targetDay} 家庭复习`);
  }catch(err){toast(err.message||'安排失败，请重试')}
  finally{if(btn.isConnected){btn.disabled=false;btn.textContent=prev}}
@@ -1255,7 +1267,7 @@ function todayTasksHTML(){
  // 手机：第一行孩子+日期+已完成，第二行标题+细进度；补录/看明天都在底部固定条里，顶部不放按钮（把首卡留在首屏）。
  const bar=mode==='phone'
   ?`<header class="grove-list-head grove-bar is-phone"><div class="grove-bar-kids"><div class="today-controls">${filters()}</div><span class="grove-bar-date">${esc(heroDate)}</span><span class="grove-bar-done">已完成 ${doneN}</span><button type="button" class="grove-bar-later" data-grove-day="${esc(calendarAdd(day,1))}" aria-label="看明天">明天 ${(view.upcoming||[]).length} ›</button></div><div class="grove-bar-main">${barTitle}${progressHTML}${day===data.today?'':`<button type="button" class="grove-quiet grove-bar-daybtn" data-grove-day="${esc(data.today)}">回到今天</button>`}</div><p class="grove-summary grove-sr" data-grove-summary>${esc(summaryLine)}</p></header>`
-  :`<header class="grove-list-head grove-bar"><div class="grove-bar-main">${barTitle}<div class="grove-bar-side"><span class="grove-bar-done" title="已完成 / 一共">已完成 ${doneN} / ${totalN}</span>${progressHTML}${addBtn}${day===data.today?`<button type="button" class="grove-quiet" data-grove-day="${esc(calendarAdd(day,1))}">看明天 ›</button>`:`<button type="button" class="grove-quiet" data-grove-day="${esc(data.today)}">回到今天</button>`}</div></div>${legend}<div class="grove-topnav" id="groveTopNav"></div>${countLine}`
+  :`<header class="grove-list-head grove-bar"><div class="grove-bar-main">${barTitle}<div class="grove-bar-side"><span class="grove-bar-done" title="已完成 / 一共">已完成 ${doneN} / ${totalN}</span>${progressHTML}${addBtn}<button type="button" class="grove-quiet" data-quick-entry="wrong">＋ 记错题</button><button type="button" class="grove-quiet" data-quick-entry="progress">＋ 记进展</button>${day===data.today?`<button type="button" class="grove-quiet" data-grove-day="${esc(calendarAdd(day,1))}">看明天 ›</button>`:`<button type="button" class="grove-quiet" data-grove-day="${esc(data.today)}">回到今天</button>`}</div></div>${legend}<div class="grove-topnav" id="groveTopNav"></div>${countLine}`
    +(mode==='desktop'?'<!--child-filters-->':`<div class="grove-bar-kids"><div class="today-controls">${filters()}</div></div>`)
    +`<p class="grove-summary grove-sr" data-grove-summary>${esc(summaryLine)}</p></header>`;
  // 手机/两列宽度：日历块放清单下方（点 tab 会自动滚到它）；桌面宽放左栏 rail，由 groveAfterRender 注入，不占看板高度。
@@ -1264,17 +1276,18 @@ function todayTasksHTML(){
  const phoneBar='';
  const tabCal=mode==='desktop'?'':`<div class="grove-cal">${groveTabsHTML(view)}</div>`;
  const schedEmpty=!!(view.schedule&&!(view.schedule.lessons||[]).length&&!(view.schedule.plans||[]).length&&!view.schedule_error);
- const chipsAdd=mode==='desktop'?'':`<div class="grove-chips-row" role="group" aria-label="清单范围"><button type="button" class="grove-chip is-add" data-homework-new="${esc(currentChild()?.id)}">＋补录</button>${groveSetListHTML(view,true)}${schedEmpty?`<button type="button" class="grove-chip" data-page="calendar">日历 / 导入课表</button>`:''}<span class="grove-chip is-count" data-grove-count>今天要做 · ${renderedCards}</span>${legend}</div>`;
+ const chipsAdd=mode==='desktop'?'':`<div class="grove-chips-row" role="group" aria-label="清单范围"><button type="button" class="grove-chip is-add" data-homework-new="${esc(currentChild()?.id)}">＋补录</button><button type="button" class="grove-chip is-add" data-quick-entry="wrong">＋记错题</button><button type="button" class="grove-chip is-add" data-quick-entry="progress">＋记进展</button>${groveSetListHTML(view,true)}${schedEmpty?`<button type="button" class="grove-chip" data-page="calendar">日历 / 导入课表</button>`:''}<span class="grove-chip is-count" data-grove-count>今天要做 · ${renderedCards}</span>${legend}</div>`;
  const phoneCal=mode==='desktop'?'':`<div class="grove-cal-top">${groveTabsHTML(view)}${schedEmpty?'':`<div class="grove-cal-sched">${groveScheduleHTML(view)}</div>`}</div>${schedEmpty?`<div hidden>${groveScheduleHTML(view)}</div>`:''}`;
  const phoneWeek=mode==='desktop'?'':`<div class="grove-cal-bottom">${groveWeekHTML(view,day)}</div>`;
  // 学习进展：已存记录和科目/记录日筛选在先；原“记一笔”录入（同一组件、同一草稿与保存）紧随列表之后，不折叠、不复制、不弹窗。
  // 标题旁“记一笔”和表单前“回列表”（该孩子已有学习记录时才有）只移动视线与光标，见 groveLearningGo。
- const body=groveTab==='wrong'?`${tabCal}<div class="grove-manual" data-grove-manual-root data-kind="wrong"></div><div class="grove-wrongbook">${groveWrongHTML(view)}</div>`
+ const body=groveTab==='wrong'?`${tabCal}<div class="grove-wrongbook" id="groveWrongList" tabindex="-1">${groveWrongHTML(view)}</div>`
+   +`<section class="grove-learning-entry" id="groveWrongEntry" tabindex="-1" aria-label="记错题">${(view.wrong||[]).length?'<button type="button" class="grove-quiet grove-learning-back" data-wrong-back><span aria-hidden="true">↑</span> 回列表</button>':''}<div class="grove-manual" data-grove-manual-root data-kind="wrong"></div></section>`
   :groveTab==='learning'?`${tabCal}<div class="grove-learning-list" id="groveLearningList" tabindex="-1" aria-label="已存的学习记录">${groveLearningHTML(view)}</div>`
    +`<section class="grove-learning-entry" id="groveLearningEntry" tabindex="-1" aria-label="记一笔">${view.learning?.subjects?.length?'<button type="button" class="grove-quiet grove-learning-back" data-learning-back><span aria-hidden="true">↑</span> 回列表</button>':''}<div class="grove-manual" data-grove-manual-root data-kind="progress"></div></section>`
   :`${groveDeepNoticeHTML()}${mode==='desktop'?'':errorHTML}${mode==='desktop'?'':chipsAdd}${phoneCal}${mode==='desktop'?errorHTML:''}${groveDueReviewsHTML(view)}${upcomingStrip}${listHTML}${mode==='desktop'?'':phoneWeek}`;
  const otherBar=groveTab==='wrong'||groveTab==='learning'
-  ?`<header class="grove-list-head grove-bar"><div class="grove-bar-main"><div class="grove-bar-title"><h1 id="groveListTitle" class="grove-bar-h">${groveTab==='wrong'?'错题本':'学习进展'}</h1><p class="grove-bar-sub">${groveTab==='wrong'?'该孩子全部错题，按科目；订正后仍保留原题与原作业。':'按科目看原错题、知识点线索与再试；线索不等于掌握。'}</p></div>${groveTab==='learning'?'<div class="grove-bar-side grove-learning-side"><button type="button" class="primary grove-add" data-learning-add aria-controls="groveLearningEntry"><span aria-hidden="true">＋</span> 记一笔</button></div>':''}</div><p class="grove-summary grove-sr" data-grove-summary>${esc(day)}</p></header>`
+  ?`<header class="grove-list-head grove-bar"><div class="grove-bar-main"><div class="grove-bar-title"><h1 id="groveListTitle" class="grove-bar-h">${groveTab==='wrong'?'错题本':'学习进展'}</h1><p class="grove-bar-sub">${groveTab==='wrong'?'该孩子全部错题，按科目；订正后仍保留原题与原作业。':'按科目看原错题、知识点线索与再试；线索不等于掌握。'}</p></div><div class="grove-bar-side grove-learning-side">${groveTab==='wrong'?'<button type="button" class="primary grove-add" data-wrong-add aria-controls="groveWrongEntry"><span aria-hidden="true">＋</span> 记错题</button>':'<button type="button" class="primary grove-add" data-learning-add aria-controls="groveLearningEntry"><span aria-hidden="true">＋</span> 记一笔</button>'}</div></div><p class="grove-summary grove-sr" data-grove-summary>${esc(day)}</p></header>`
   :bar;
  // Wide windows: the week spans the window above the board and the detail (r306 full-width top), not a narrow left rail.
  return (mode==='desktop'?`<div class="grove-weektop" data-grove-weektop>${groveWeekHTML(view,day)}</div>`:'')+`<div class="grove grove3" data-view="${groveDetailOpen?'detail':'list'}" data-tab="${esc(groveTab)}" data-layout="${mode}">`
@@ -1563,6 +1576,10 @@ function groveAfterRender(){
 
  // 手机/两列：把「消息读取缺口」条挪到清单末尾，顶部让给今天要做（语义不变，仍可见可点）。
  if(home&&mode!=='desktop'){const gapEl=document.querySelector('.grove-board-scroll > .today-source-gap'),stackEl=document.querySelector('.grove-board-scroll > .grove-stack');if(gapEl&&stackEl)stackEl.after(gapEl)}
+ if(home&&grovePendingEntryFocus){
+  const kind=grovePendingEntryFocus;grovePendingEntryFocus='';
+  requestAnimationFrame(()=>groveLearningGo(true,kind));
+ }
  const aside=document.querySelector('aside');if(!aside)return;
  let host=groveRailHost();
  if(!wide){if(host)host.remove();return}
@@ -1576,11 +1593,12 @@ function groveAfterRender(){
 // 学习进展的原录入表单在列表之后：家长最后一次点按或焦点在表单区、且表单占着屏幕上半部时，整页重绘（保存后列表多一条、
 // 用表单里的孩子下拉换孩子）保持表单在屏幕上的原位置，刚点的“保存”和“已保存”不被新卡片推走；在列表、标题或别处操作时照常不动。
 let groveAtEntry=false;
-for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{groveAtEntry=!!e.target.closest?.('#groveLearningEntry')},true);
-function groveEntryTop(){const el=groveAtEntry&&document.getElementById('groveLearningEntry'),top=el?el.getBoundingClientRect().top:null;return top!==null&&top<innerHeight/2?top:null}
+for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{groveAtEntry=!!e.target.closest?.('#groveLearningEntry,#groveWrongEntry')},true);
+function groveEntryEl(){return document.getElementById('groveLearningEntry')||document.getElementById('groveWrongEntry')}
+function groveEntryTop(){const el=groveAtEntry&&groveEntryEl(),top=el?el.getBoundingClientRect().top:null;return top!==null&&top<innerHeight/2?top:null}
 const groveRenderBase=render;
 render=function(){try{groveNavToAside()}catch(err){console.error('grove nav',err)}const entryTop=groveEntryTop(),out=groveRenderBase.apply(this,arguments);try{groveAfterRender()}catch(err){console.error('grove rail',err)}
- const entry=entryTop===null?null:document.getElementById('groveLearningEntry');if(entry){const moved=entry.getBoundingClientRect().top-entryTop;if(Math.abs(moved)>=1)window.scrollBy(0,moved)}
+ const entry=entryTop===null?null:groveEntryEl();if(entry){const moved=entry.getBoundingClientRect().top-entryTop;if(Math.abs(moved)>=1)window.scrollBy(0,moved)}
  return out};
 // 集合胶囊/左栏计数：只做定位（滚到对应分组），不隐藏其他内容；滚动后把当前项标记出来。
 document.addEventListener('click',e=>{

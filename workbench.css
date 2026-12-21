@@ -1444,4 +1444,8 @@ body.grove-wide[data-page="home"] aside nav.grove-rail-sets button{min-height:0!
 .grove3 .grove-diag-actions{display:flex;gap:6px;flex-wrap:wrap}
 @media (max-width:899px){
  .grove3 .grove-due-actions button,.grove3 .grove-diag-actions button{min-height:40px;font-size:13px}
+ .grove3 .grove-learning-entry{padding-bottom:84px}
 }
+/* 排期完成态 & 阅读页激活筛选高对比度 */
+.grove3 button.is-scheduled{background:var(--leaf-100,#E4F2D2)!important;border-color:var(--leaf-300,#A8D978)!important;color:var(--leaf-800,#1F4A1C)!important;font-weight:600}
+.tasktabs button[aria-pressed="true"]{background:var(--green,#1F4A1C);color:#fff;border-color:var(--green,#1F4A1C);font-weight:600}
