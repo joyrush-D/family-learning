@@ -450,7 +450,10 @@
 !/test_cleanup_pending.py
 !/test_agent_time_ui.cjs
 !/family_agenda_text.py
+!/family_fsrs.py
+!/family_subject_tags.py
 !/test_learning_loop_opt.py
+!/test_fsrs_and_tags.py
 !/wechat/
 /wechat/*
 !/wechat/README.md

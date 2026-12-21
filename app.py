@@ -684,7 +684,7 @@ def snapshot():
         try:
             week=week_days(today);cal,schedule_error=schedule_read(week[0],week[-1])
             with connect() as c:
-                c.execute('BEGIN');learning={p['id']:learning_view(c,p,ts) for p in children}
+                c.execute('BEGIN');learning={p['id']:learning_view(c,p,ts,today) for p in children}
             today_view={p['id']:day_projection(today_calendar['inbox'],cal,schedule_error,ts,records,p,today,today,learning[p['id']]) for p in children}
         except (KeyError,TypeError,ValueError,AttributeError,OSError,sqlite3.Error): today_view={}
     return dict(today_view=today_view,asr=dict(configured=bool(os.environ.get('FAMILY_ASR_URL'))),llm=dict(configured=settings_store().model_state()['configured']),children=children, tasks=ts, records=records, sync=sync, sync_error=sync_error, attachments=attachments, uploads=uploads, care=care,
@@ -711,7 +711,7 @@ def day_view(child_id,day):
             family_taxonomy.mark_followup_basis(c,records)  # 与 /api/state、学习进展同一读法：更正原题/原答之前的订正/复测只作历史
             # 与 /api/state 同一只读范围守卫：同孩子/原件字节/原依据仍成立才是 current，否则只作历史。
             family_wrong_review.read_regions(SimpleNamespace(**globals()),c,records,child_names(c))
-        learning=learning_view(c,child,ts) if child else None
+        learning=learning_view(c,child,ts,today) if child else None
     for r in records: r['attachments']=json.loads(r['attachments'])
     listed=[dict(id=p['id'],name=p['name']) for p in children]
     if child is None: return dict(today=today,day=day,child_id='',children=listed,token=TOKEN,groups=[],closed=[],wrong=[],counts=dict(open=0,closed=0))
@@ -933,7 +933,16 @@ def day_projection(inbox,cal,schedule_error,ts,records,child,day,today,learning=
         if d==day: out=dict(v,schedule=s,schedule_error=schedule_error)
     out['week']=week
     out['due_reviews']=due_family_reviews(child['id'],day,today)
-    if learning is not None: out['learning']=learning
+    if learning is not None:
+        out['learning']=learning
+        # Keep wrong-book items synced with learning_view's full FSRS review_plan (which also reads current topic_retries).
+        ev_by_id={e['record_id']:e for s in (learning.get('subjects') or []) for e in (s.get('evidence') or [])}
+        for grp in out.get('wrong') or []:
+            for w in grp.get('items') or []:
+                ev=ev_by_id.get(w.get('id'))
+                if not ev: continue
+                if ev.get('review_plan') is not None: w['review_plan']=ev['review_plan']
+                if ev.get('tags'): w['tags']=ev['tags']
     return out
 
 RETRY_WORDS={'independent_correct':'独立作答 · 对','independent_wrong':'独立作答 · 错','not_independent':'有帮助，不算独立',
@@ -943,15 +952,16 @@ def _epoch_day(value):
     try: return dt.datetime.fromtimestamp(float(value),dt.timezone(dt.timedelta(hours=8))).date().isoformat()
     except (TypeError,ValueError,OverflowError,OSError): return '日期未知'
 
-def learning_view(c,child,ts):
+def learning_view(c,child,ts,today=None):
     """One child's learning evidence by subject, read only. The child's side: each wrong record with its correction state,
     its own original task (explicit link, same child) and each saved topic diagnosis as current basis or history, with the
     new attempts and their help or independence (record_topic_basis, the rule the task card counts). Course-progress
     records are listed apart with their own saved source; no author is inferred from the category. No table is created and
     nothing inferred: no record is no evidence, never zero mastery, and there is no percentage."""
-    import family_taxonomy
+    import family_taxonomy, family_fsrs, family_subject_tags
+    today_iso=today or dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
     tables=topic_tables(c)
-    rows=[dict(r) for r in c.execute('SELECT id,child,day,category,subject,title,note,source,attachments,created,linked_task_id,followup_kind,related_record_id FROM records WHERE child=? ORDER BY day DESC,id DESC',(child['name'],))]
+    rows=[dict(r) for r in c.execute('SELECT id,child,day,category,subject,title,note,source,attachments,created,linked_task_id,followup_kind,related_record_id,assistance,practice_relation FROM records WHERE child=? ORDER BY day DESC,id DESC',(child['name'],))]
     family_taxonomy.mark_followup_basis(c,rows)  # 错题本同一读法：识别更正改了题面/原答之前的订正/复测只作历史
     by_task={t['id']:t for t in ts};followups={};pack=[]
     for r in rows:
@@ -1001,7 +1011,7 @@ def learning_view(c,child,ts):
         basis=family_taxonomy.basis_state(r['note']);pending=family_taxonomy.pending_reason(r['note'])
         stale=any(f.get('followup_basis')=='history' for f in later)
         task=by_task.get(r['linked_task_id'] or '');task=task if task and task.get('child')==child['name'] else None
-        lines,topics,last,diagnosed=[['原错题',' · '.join(x for x in [r['day'],state] if x)]],[],None,set()
+        lines,topics,last,diagnosed,current_retries=[['原错题',' · '.join(x for x in [r['day'],state] if x)]],[],None,set(),[]
         for b in record_topic_basis(c,r,child['id'],tables):
             name,known=topic_name(b['topic_id']);when=_epoch_day(b['created_at']);diagnosed.add((b['topic_id'],b['record_hash']))
             topics.append(dict(topic_id=b['topic_id'],name=name,known=known,basis='current' if b['current'] else 'history',state='diagnosed'))
@@ -1009,6 +1019,7 @@ def learning_view(c,child,ts):
                 lines.append(['历史诊断',name+' · '+when+' · 原错题之后已更正，只作历史，不算当前进展']);continue
             lines.append(['知识点诊断',name+' · '+when+' · 答了'+str(b['answered'])+'题'+('，其中'+str(b['helped'])+'题看过说明' if b['helped'] else '')])
             for a in b['retries']:
+                current_retries.append(a)
                 lines.append(['新题再试',('当时结果 · ' if a.get('stored_outcome') else '')+_epoch_day(a['created_at'])+' · '+RETRY_WORDS.get(a.get('stored_outcome') or a['outcome'],'结果未写明')
                               +(' · 孩子原答 '+str(a['answer'])[:80] if a['answer'] else '')+((' · 现在：' if a['outcome']=='not_new' else ' · 现在待核：')+a['evidence_note'] if a.get('stored_outcome') else '')])  # saved grade as 当时结果, state 现在待核 / 现在：原题
                 if a['outcome'] in ('independent_correct','independent_wrong'): last=a['outcome']
@@ -1033,17 +1044,21 @@ def learning_view(c,child,ts):
         elif basis=='pending': nxt='待核：'+pending+'。核对题面与原答前不计答错、知识点或掌握。'+('之前的订正/复测只作历史。' if later else '')
         note=str(r['note'] or '');atts_list=json.loads(r['attachments'] or '[]')
         rec_basis=record_basis_hash(r,child['id'])
-        entries.append(dict(kind='wrong',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:600],created=r['created'] or '',
-                            attachments=atts_list,full_note=note if len(note)>600 else '',
-                            note_truncated=len(note)>600,state=state,basis=rec_basis,task_id=task['id'] if task else '',task_title=task.get('title','') if task else '',
-                            topics=topics,lines=lines,next=nxt))
+        review_plan=family_fsrs.schedule_wrong(r,later,current_retries,today_iso)
+        tags=family_subject_tags.extract_tags(subject_of(r),r['title'] or '',note,[t['name'] for t in topics if t['basis']=='current' and t['known']])
+        entry=dict(kind='wrong',record_id=r['id'],subject=subject_of(r),day=r['day'] or '',title=r['title'] or '未写标题',note=note[:600],created=r['created'] or '',
+                   attachments=atts_list,full_note=note if len(note)>600 else '',
+                   note_truncated=len(note)>600,state=state,basis=rec_basis,task_id=task['id'] if task else '',task_title=task.get('title','') if task else '',
+                   topics=topics,lines=lines,next=nxt)
+        if review_plan is not None: entry['review_plan']=review_plan
+        if tags: entry['tags']=tags
+        entries.append(entry)
     status=family_taxonomy.pack_status()
     subjects=[dict(subject=key,course=[e for e in items if e['kind']=='course'],evidence=[e for e in items if e['kind']=='wrong'],progress=[e for e in items if e['kind']=='progress'])
               for key,items in family_agenda.subject_filed(entries,lambda e:e['subject'])]
     subject_diagnoses,diagnosis_due={},[]
     saved_diags=family_diagnosis._current(c,child['id'])
     if saved_diags:
-        today_iso=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
         diag_window=family_diagnosis._records(c,child['name'])
         by_ref={'record:%d'%x['id']:x for x in diag_window}
         seen_subj=set()
@@ -1075,9 +1090,27 @@ def learning_view(c,child,ts):
                 due_count=sum(1 for k in comps if k['due']),
                 components=comps)
         diagnosis_due.sort(key=lambda x:x['review_on'])
+    wrong_entries=[e for e in entries if e['kind']=='wrong']
+    priority_focus=[]
+    for e in wrong_entries:
+        p=e.get('review_plan')
+        if not p: continue
+        if not p.get('due_now') and e.get('state')!='待订正': continue
+        priority_focus.append(dict(
+            record_id=e['record_id'],subject=e['subject'],title=_sanitize_learning_clue(e['title']),day=e['day'],
+            state=e['state'],basis=e['basis'],task_id=e['task_id'],task_title=_sanitize_learning_clue(e['task_title']),
+            recommended_days=p['recommended_days'],next_review_on=p['next_review_on'],
+            due_now=p['due_now'],overdue_days=p['overdue_days'],urgency=p['urgency'],
+            stage_label=p['stage_label'],reason=p['reason'],
+            tags=[t['name'] for t in (e.get('tags') or [])[:2]]))
+    priority_focus.sort(key=lambda x:(-x['urgency'],-x['overdue_days'],x['day'],x['record_id']))
+    priority_focus=priority_focus[:3]
+    tag_summary=family_subject_tags.summarize_by_subject(wrong_entries)
     out_learning=dict(subjects=subjects,pack=dict(installed=bool(status.get('installed')),message=str(status.get('message') or '')))
     if subject_diagnoses: out_learning['subject_diagnoses']=subject_diagnoses
     if diagnosis_due: out_learning['diagnosis_due']=diagnosis_due
+    if priority_focus: out_learning['priority_focus']=priority_focus
+    if tag_summary: out_learning['tag_summary']=tag_summary
     return out_learning
 
 def topic_tables(c):

@@ -2677,10 +2677,14 @@ def day_view(inbox, tasks, records, child, day, today, wrong_source):
         if basis: row['photo_basis'] = basis
         # 与 learning_view 同一派生（family_taxonomy.followup_state）：待核/家长核定不算错优先；识别更正改了题面/原答之前的
         # 订正/复测（调用方经 mark_followup_basis 标出）只作历史，不算当前完成；旧尝试仍全部在 followups 里。
-        import family_taxonomy
+        import family_taxonomy, family_fsrs, family_subject_tags
         row['state'] = family_taxonomy.followup_state(r.get('note'), later)
         atts_raw = json.dumps(r.get('attachments')) if isinstance(r.get('attachments'), list) else (r.get('attachments') or '[]')
         row['basis'] = family_taxonomy.record_hash({k: r.get(k) for k in ('id', 'child', 'day', 'subject', 'title', 'note', 'source', 'created')} | {'attachments': atts_raw, 'child_id': child['id']})
+        plan = family_fsrs.schedule_wrong(r, later, (), today)
+        if plan is not None: row['review_plan'] = plan
+        tags = family_subject_tags.extract_tags(r.get('subject') or '', r.get('title') or '', r.get('note') or '')
+        if tags: row['tags'] = tags
         # The original homework only through the record's explicit link, and only a task of this same child.
         task = by_task.get(r.get('linked_task_id') or '')
         if task and task.get('child') == child['name']: row.update(task_id=task['id'], task_title=task.get('title', ''))

@@ -300,21 +300,52 @@ function groveDueReviewsHTML(v){
  const total=reviews.length+diagDue.length;
  return `<section class="grove-due-reviews" data-grove-due-reviews aria-label="到期家庭复习与复测"><h2 class="grove-tag">到期复习与复测<span>${total} 项</span></h2><div class="grove-due-list">${cards}${diagCards}</div></section>`;
 }
+function grovePriorityFocusHTML(v){
+ const list=Array.isArray(v?.learning?.priority_focus)?v.learning.priority_focus:[];
+ if(!list.length)return '';
+ const rows=list.map(item=>{
+  const tagBits=(item.tags||[]).map(t=>`<span class="grove-chip is-soft">${esc(t)}</span>`).join('');
+  const sched=item.basis?`<button type="button" data-wrong-schedule="${esc(item.record_id)}" data-schedule-days="${esc(item.recommended_days||3)}" data-wrong-basis="${esc(item.basis)}" data-wrong-task-id="${esc(item.task_id||'')}" data-wrong-title="${esc(item.title||'')}">按建议 +${esc(item.recommended_days||3)}天</button>`:'';
+  return `<article class="grove-due-item is-priority" data-priority-record="${esc(item.record_id)}"><div class="grove-due-main"><div class="grove-due-head"><span class="grove-chip${item.due_now||item.state==='待订正'?' is-coral':' is-leaf'}">${esc(item.stage_label||'建议巩固')}</span><strong>${esc(item.subject)} · ${esc(item.title)}</strong>${tagBits}</div>`
+   +(item.reason?`<p class="grove-meta">${esc(item.reason)}</p>`:'')
+   +`</div><div class="grove-due-actions"><button type="button" data-followup="${esc(item.record_id)}" data-followup-kind="${item.state==='待订正'?'订正':'复测'}">${item.state==='待订正'?'记订正':'记复测'}</button><button type="button" data-wrong-remediate="${esc(item.record_id)}">短引导重做</button>${sched}</div></article>`;
+ }).join('');
+ return `<section class="grove-priority-focus" data-grove-priority-focus aria-label="优先巩固清单"><h2 class="grove-tag">优先巩固（按遗忘曲线）<span>${list.length} 题</span></h2><div class="grove-due-list">${rows}</div></section>`;
+}
+function groveWrongTagsAndPlanHTML(w){
+ const chips=[];
+ for(const t of w.tags||[])chips.push(`<span class="grove-chip is-soft" data-wrong-tag>${esc(t.name)}</span>`);
+ const p=w.review_plan;
+ if(p?.stage_label)chips.push(`<span class="grove-chip${p.due_now?' is-coral':' is-soft'}" data-review-plan title="${esc(p.reason||'')}">${esc(p.stage_label)}</span>`);
+ return chips.length?`<p class="grove-chips grove-wrong-clues">${chips.join('')}</p>`:'';
+}
 function groveWrongLoopActionsHTML(w){
  const cid=currentChild()?.id;
  if(!cid||!GROVE_TOPIC_STATES.includes(w.state||''))return '';
  const id=w.id??w.record_id;if(!id)return '';
- const sched=w.basis?`<button type="button" data-wrong-schedule="${esc(id)}" data-schedule-days="3" data-wrong-basis="${esc(w.basis)}" data-wrong-task-id="${esc(w.task_id||'')}" data-wrong-title="${esc(w.title||'')}">+3天复习</button><button type="button" data-wrong-schedule="${esc(id)}" data-schedule-days="7" data-wrong-basis="${esc(w.basis)}" data-wrong-task-id="${esc(w.task_id||'')}" data-wrong-title="${esc(w.title||'')}">+7天复测</button>`:'';
+ const p=w.review_plan,recDays=p?.recommended_days;
+ let sched='';
+ if(w.basis){
+  const common=`data-wrong-schedule="${esc(id)}" data-wrong-basis="${esc(w.basis)}" data-wrong-task-id="${esc(w.task_id||'')}" data-wrong-title="${esc(w.title||'')}"`;
+  if(recDays){
+   const altDays=recDays===7?3:7;
+   sched=`<button type="button" ${common} data-schedule-days="${esc(recDays)}" title="${esc(p.reason||'')}">建议 +${esc(recDays)}天复测</button><button type="button" ${common} data-schedule-days="${altDays}">+${altDays}天</button>`;
+  }else{
+   sched=`<button type="button" ${common} data-schedule-days="3">+3天复习</button><button type="button" ${common} data-schedule-days="7">+7天复测</button>`;
+  }
+ }
  return `<button type="button" data-wrong-remediate="${esc(id)}">短引导重做</button>${sched}`;
 }
-function groveSubjectDiagnosisHTML(s,diag){
+function groveSubjectDiagnosisHTML(s,diag,tagSummary){
  const hasWrong=(s.evidence||[]).length>0;
- if(!diag&&!hasWrong)return '';
+ const tags=Array.isArray(tagSummary)?tagSummary:[];
+ if(!diag&&!hasWrong&&!tags.length)return '';
+ const tagBlock=tags.length?`<div class="grove-tag-summary" data-subject-tags="${esc(s.subject)}"><span class="small muted">高频薄弱线索：</span>${tags.map(t=>`<span class="grove-tag-pill${t.due_count?' is-due':''}">${esc(t.name)} · ${t.count}题${t.due_count?`（${t.due_count}待巩固）`:''}</span>`).join('')}</div>`:'';
  const body=diag?`<div class="grove-diag-head"><strong>本学科错因线索</strong><span class="small muted">更新于 ${esc(diag.created||'')}${diag.evidence_changed?' · 有新错题或复测，建议重新汇总':''}</span></div>`
   +(diag.summary?`<p class="small">${esc(diag.summary)}</p>`:'')
   +((diag.components||[]).length?`<ul class="grove-diag-list">${diag.components.map(k=>`<li class="grove-diag-item"><div><strong>${esc(k.name)}</strong>${k.error_type?` <span class="grove-chip is-soft">${esc(k.error_type)}</span>`:''}${k.due?' <span class="grove-chip is-coral">复测到期</span>':k.review_on?` <span class="small muted">建议 ${esc(k.review_on)} 复测</span>`:''}${k.suggestion?`<p class="small muted">${esc(k.suggestion)}</p>`:''}</div>${k.record_id?`<div class="grove-diag-actions"><button type="button" data-followup="${esc(k.record_id)}" data-followup-kind="复测">记复测</button><button type="button" data-wrong-remediate="${esc(k.record_id)}">短引导重做</button></div>`:''}</li>`).join('')}</ul>`:'')
   :`<p class="small muted">基于已核对的 ${s.evidence.length} 道错题汇总本学科薄弱点与 7 天复测建议（不替代家长判断）。</p>`;
- return `<div class="grove-card grove-subject-diag" data-subject-diagnosis="${esc(s.subject)}">${body}<div class="grove-actions"><button type="button" data-grove-diagnose="${esc(s.subject)}">${diag?'重新汇总错因':'汇总本学科错因与复测建议'}</button></div></div>`;
+ return `<div class="grove-card grove-subject-diag" data-subject-diagnosis="${esc(s.subject)}">${tagBlock}${body}<div class="grove-actions"><button type="button" data-grove-diagnose="${esc(s.subject)}">${diag?'重新汇总错因':'汇总本学科错因与复测建议'}</button></div></div>`;
 }
 // 主卡只显示家长内容（题面、原答、订正、备注、核定）；来源与系统标注不铺在卡片上，待核时给出原因。原文与历史仍可在更正里回看。
 const GROVE_SYSTEM_LINE=/^(家长人工选图记录|家长人工记录|家长从原作业直接记录|家长对照原作答记录|由照片标注生成|判断来源：|原图：|识别已更正（家长）|待核（未判定)/;
@@ -334,8 +365,8 @@ function groveWrongHTML(v){
  const bar=`<div class="grove-filter-row" data-grove-wrong-filters>${opt('subject',subjects,'科目')}${opt('day',days,'日期')}${opt('state',states,'状态')}</div>`;
  const groups=all.filter(g=>!f.subject||g.subject===f.subject).map(g=>({...g,items:g.items.filter(w=>(!f.day||w.day===f.day)&&(!f.state||(w.state||'待订正')===f.state))})).filter(g=>g.items.length);
  if(!groups.length)return bar+'<p class="grove-empty-list" data-wrong-filter-empty>没有符合筛选的错题。</p>';
- return bar+groveDueReviewsHTML(v)+groups.map(g=>`<section class="grove-subject" data-wrong-subject="${esc(g.subject)}"><h2 class="grove-tag">${esc(g.subject)}<span>${g.items.length} 道</span></h2><div class="grove-rows">${g.items.map(w=>
-  `<article class="grove-row grove-wrong" data-wrong-record="${esc(w.id)}" data-wrong-state="${esc(w.state||'')}"><div class="grove-wrong-body"><p class="grove-title">${esc(w.state==='待核'?w.title:String(w.title||'').replace(/^【待核】/,''))}</p>${groveWrongLines(w)}<p class="grove-meta">${esc([w.day,w.task_title?'原作业：'+w.task_title:'未关联原作业'].filter(Boolean).join(' · '))}</p></div>`
+ return bar+groveDueReviewsHTML(v)+grovePriorityFocusHTML(v)+groups.map(g=>`<section class="grove-subject" data-wrong-subject="${esc(g.subject)}"><h2 class="grove-tag">${esc(g.subject)}<span>${g.items.length} 道</span></h2><div class="grove-rows">${g.items.map(w=>
+  `<article class="grove-row grove-wrong" data-wrong-record="${esc(w.id)}" data-wrong-state="${esc(w.state||'')}"><div class="grove-wrong-body"><p class="grove-title">${esc(w.state==='待核'?w.title:String(w.title||'').replace(/^【待核】/,''))}</p>${groveWrongTagsAndPlanHTML(w)}${groveWrongLines(w)}<p class="grove-meta">${esc([w.day,w.task_title?'原作业：'+w.task_title:'未关联原作业'].filter(Boolean).join(' · '))}</p></div>`
   +`<div class="grove-wrong-side"><span class="grove-chip${w.state==='待订正'?' is-coral':' is-leaf'}">${esc(w.state||'待订正')}</span><button type="button" data-grove-recognize="${esc(w.id)}">改识别 / 核对</button><div data-grove-fix-host></div>${w.task_id?`<button type="button" data-task="${esc(w.task_id)}" data-grove-wrong-task="${esc(w.id)}">回原作业</button><button type="button" data-followup="${esc(w.id)}" data-followup-kind="订正" data-grove-wrong-correct="${esc(w.id)}">记订正 / 复测</button>`:`<button type="button" data-record="${esc(w.id)}" data-grove-wrong-record-open="${esc(w.id)}">查看 / 更正原记录</button><button type="button" data-followup="${esc(w.id)}" data-followup-kind="订正" data-grove-wrong-correct="${esc(w.id)}">记订正 / 复测</button>${groveWrongTopicHTML(v,w)}`}${groveWrongLoopActionsHTML(w)}</div></article>`).join('')}</div></section>`).join('');
 }
 // 知识点与练习：与原生 practiceGap、服务端 wrong_record 同一口径，只给当前孩子自己的单独数学错题——后台提供了学习进展且固定知识包已装、
@@ -374,6 +405,7 @@ function groveLearningHTML(v){
  if(!subjects.length)return bar+pack+'<p class="grove-empty-list" data-learning-empty>还没有可核对的学习记录。记下错题或课程记录后，这里按科目列出原记录与知识点线索。</p>';
  const renderEvidenceCard=e=>`<article class="grove-card grove-learning" data-learning-record="${esc(e.record_id)}"><div class="grove-learning-head"><strong>${esc(e.title)}</strong><span class="grove-chip${e.state==='待订正'?' is-coral':' is-leaf'}">${esc(e.state||'')}</span></div>`
   +(e.topics?.length?`<p class="grove-chips">${e.topics.map(t=>{const linked=t.state==='linked',current=t.basis==='current';return `<span class="grove-chip${current&&!linked?' is-leaf':current?'':' is-soft'}" data-topic-basis="${esc(t.basis)}" data-topic-state="${linked?'linked':'diagnosed'}">${linked?(current?'已关联 ':'历史关联 '):current?'知识点 ':'历史 '}${esc(t.name)}${linked&&current?' · 待诊断':''}</span>`}).join('')}</p>`:'')
+  +groveWrongTagsAndPlanHTML(e)
   +`<dl class="grove-evidence">${(e.lines||[]).map(([k,x])=>`<div><dt>${esc(k)}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>`
   +(e.task_title?`<p class="small muted">原作业：${esc(e.task_title)}</p>`:'')+(e.next?`<p class="grove-next">下一步：${esc(e.next)}</p>`:'')
   +`<div class="grove-actions">${e.task_id?`<button type="button" data-task="${esc(e.task_id)}" data-learning-task="${esc(e.record_id)}">回原作业</button>`:''}<button type="button" data-followup="${esc(e.record_id)}" data-followup-kind="复测">记订正 / 复测</button>${groveWrongLoopActionsHTML(e)}<button type="button" data-grove-tab="wrong">看原错题</button></div></article>`;
@@ -397,7 +429,7 @@ function groveLearningHTML(v){
   +(s.progress||[]).map(p=>{const text=p.full_note||p.note||'';return `<article class="grove-card grove-learning" data-progress-record="${esc(p.record_id)}"><div class="grove-learning-head"><strong>${esc(p.title)}</strong><span class="grove-chip is-soft">进展 · ${esc(p.day)}</span></div>${text&&text!==p.title?`<p class="grove-progress-note">${esc(text)}</p>`:''}${(p.attachments||[]).length?`<div class="grove-originals" data-progress-originals="${esc(p.record_id)}">${typeof recordUploads==='function'?recordUploads({attachments:p.attachments}):''}</div>`:''}</article>`}).join('')
   +s.evidence.map(renderEvidenceCard).join('')
   +(s.course.length?`<div class="grove-card grove-course"><p class="grove-course-title">课程记录（安排与进度，不是孩子表现）</p>${s.course.map(c=>`<div data-course-record="${esc(c.record_id)}"><strong>${esc(c.title)}</strong>${c.note?`<p>${esc(c.note)}</p>`:''}<p class="small muted">${esc(c.day)} · 出处：${esc(c.source||'未写明')}</p></div>`).join('')}</div>`:'')
-  +groveSubjectDiagnosisHTML(s,l.subject_diagnoses?.[s.subject])+'</section>').join('');
+  +groveSubjectDiagnosisHTML(s,l.subject_diagnoses?.[s.subject],l.tag_summary?.[s.subject])+'</section>').join('');
 }
 // 学习进展“记一笔”到列表后的原录入表单，光标放进它的第一项（错题或进展，按表单当前所选）；“回列表”回到列表开头。
 // 只滚动和移光标（尊重系统“减少动态效果”）：不重绘，不改已填内容、所选文件、草稿类型、孩子或筛选；
