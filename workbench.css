@@ -1044,11 +1044,12 @@ body.grove-wide[data-page="home"] main{margin-left:212px;max-width:none;padding:
  .grove3 .grove-cal-top #today-courses *{font-size:10.5px!important;line-height:18px!important}
  /* 胶囊行：容器 44 高，胶囊视觉仍 28（::before 画底），元素 44 就是命中盒 */
  .grove3 .grove-chips-row{height:44px;align-items:center;overflow-x:auto;overflow-y:hidden;padding:0 2px;margin:0}
- .grove3 .grove-chips-row .grove-set,.grove3 .grove-chips-row .grove-chip{position:relative;height:44px!important;min-height:44px!important;border:0!important;background:transparent!important;box-shadow:none!important;padding:0 8px!important;display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--g-ink2,#565147)}
+ .grove3 .grove-chips-row .grove-set,.grove3 .grove-chips-row .grove-chip{position:relative;flex:0 0 auto;white-space:nowrap;height:44px!important;min-height:44px!important;border:0!important;background:transparent!important;box-shadow:none!important;padding:0 9px!important;display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--g-ink2,#565147)}
  .grove3 .grove-chips-row .grove-set::before,.grove3 .grove-chips-row .grove-chip::before{content:"";position:absolute;left:0;right:0;top:50%;height:28px;transform:translateY(-50%);border-radius:999px;background:var(--g-surface,#fffdf8);border:1px solid var(--g-line,#e5dfd1);z-index:-1}
  .grove3 .grove-chips-row .grove-set.is-on::before{background:var(--g-accent,#2f5d4b);border-color:var(--g-accent,#2f5d4b)}
  .grove3 .grove-chips-row .grove-set.is-on{color:#fff}
- .grove3 .grove-chips-row .grove-chip.is-add::before{background:var(--g-accent-weak,#e9f0eb);border-color:transparent}
+ .grove3 .grove-chips-row .grove-chip.is-add::before{background:var(--g-accent-weak,#e9f0eb);border-color:#c6dbcd}
+ .grove3 .grove-chips-row .grove-chip.is-add{color:var(--g-accent-ink,#24503f);font-weight:600}
  /* 日历/导入课表按钮 44 热区（p 允许溢出，避免被 overflow 裁掉） */
  .grove3 .grove-cal-top #today-courses button{position:relative}
  .grove3 .grove-cal-top #today-courses button::after{content:"";position:absolute;left:50%;top:50%;width:44px;height:44px;transform:translate(-50%,-50%)}
