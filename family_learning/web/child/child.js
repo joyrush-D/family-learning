@@ -13,6 +13,9 @@
     helperReply: null,
     helperBusy: false,
     drafts: {}, // { `${psetId}:${itemId}`: string }
+    reflections: {}, // { `${psetId}:${itemId}`: string } (Mahara optional reflection)
+    coachReplies: {}, // { `${psetId}:${itemId}`: {nudge, question} }
+    lab: { active: 'borrow', unbundled: false, fracDen: 4, fracNum: 2, rectW: 4, rectH: 3 },
     unauth: false,
   };
 
@@ -167,18 +170,23 @@
         ${(ps.items || []).map((q) => {
           const key = ps.id + ':' + q.id;
           const draft = S.drafts[key] !== undefined ? S.drafts[key] : (q.answer || '');
+          const reflDraft = S.reflections[key] || '';
+          const coach = S.coachReplies[key];
           const moreHints = (q.revealed_hints || []).length < (q.hints_total || 0);
           return `
             <div class="q-box${q.done ? ' is-done' : ''}" data-q-id="${esc(q.id)}">
               <div><span class="pill">${esc(q.role_label)}</span> ${q.done ? '<span class="pill">✓ 已完成</span>' : ''}</div>
               <p class="q-prompt">${esc(q.prompt)}</p>
               ${(q.revealed_hints || []).map((h, i) => `<div class="q-hint">💡 提示 ${i + 1}：${esc(h)}</div>`).join('')}
+              ${coach ? `<div class="q-coach" data-coach-box><strong>🌱 小伙伴回应：</strong>${esc(coach.nudge)}<br><strong>想一想：</strong>${esc(coach.question)}</div>` : ''}
               ${q.done ? `
                 <div class="small muted">我的回答：${esc(q.answer)}</div>
               ` : `
                 <input type="text" class="q-input" data-q-input="${esc(key)}" value="${esc(draft)}" placeholder="写下你的想法或答案…">
+                <input type="text" class="q-input" data-q-refl="${esc(key)}" value="${esc(reflDraft)}" placeholder="（可选）记一句我的小发现：哪一步让我突然懂了？" style="min-height:36px;font-size:13px">
                 <div class="q-acts">
                   <button type="button" class="cbtn cbtn-primary" data-q-submit="${esc(ps.id)}" data-item-id="${esc(q.id)}">✓ 提交这步</button>
+                  <button type="button" class="cbtn" data-q-coach="${esc(ps.id)}" data-item-id="${esc(q.id)}">💬 聊聊我的思路</button>
                   ${moreHints ? `<button type="button" class="cbtn" data-q-hint="${esc(ps.id)}" data-item-id="${esc(q.id)}">💡 给我一小步提示</button>` : ''}
                 </div>
               `}
@@ -200,6 +208,102 @@
         ${pickedAuto
           ? `<p class="small" style="color:var(--accent);font-weight:600;margin:0">✓ 今天留给自己的好奇心：${esc(pickedAuto)}</p>`
           : `<div class="chip-row">${autoPicks.map((x) => `<button type="button" class="chip" data-autonomy="${esc(x)}">${esc(x)}</button>`).join('')}</div>`}
+      </section>
+    `;
+  }
+
+  function renderVisualMicroLab() {
+    // WeduLab / wy51ai/edulab inspired zero-dependency inline SVG math micro-labs (Predict -> Play -> Explain)
+    const L = S.lab;
+    let stage = '';
+    if (L.active === 'borrow') {
+      const bundles = L.unbundled ? 3 : 4;
+      const singles = L.unbundled ? 12 : 2;
+      let svgBundles = '';
+      for (let i = 0; i < bundles; i++) {
+        svgBundles += `<g transform="translate(${14 + i * 52},14)"><rect width="42" height="58" rx="8" fill="#d9efe2" stroke="#2f654e" stroke-width="2"/><text x="21" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#1f4d3a">10</text></g>`;
+      }
+      let svgSingles = '';
+      for (let j = 0; j < singles; j++) {
+        const col = j % 6, row = Math.floor(j / 6);
+        svgSingles += `<rect x="${232 + col * 24}" y="${16 + row * 32}" width="16" height="24" rx="4" fill="${j >= 2 ? '#fbe6b2' : '#e6f2eb'}" stroke="#2f654e" stroke-width="1.5"/>`;
+      }
+      stage = `
+        <div class="lab-controls">
+          <strong>42 支铅笔怎么减 15？</strong>
+          <button type="button" class="cbtn cbtn-primary" data-lab-toggle-borrow>${L.unbundled ? '↺ 合回 4 捆十 + 2 散支' : '✂️ 拆开 1 捆十变成 10 支散铅笔'}</button>
+        </div>
+        <svg class="lab-svg" viewBox="0 0 390 88" role="img" aria-label="退位减法拆捆示意图">${svgBundles}${svgSingles}</svg>
+        <div class="small">${L.unbundled
+          ? '看！拆开 1 捆后，十位剩下 <strong>3 捆（30）</strong>，散铅笔变成 <strong>12 支</strong>！现在拿走 1 捆和 5 支，一眼看出还剩 2 捆 7 支（27）！'
+          : '现在有 <strong>4 捆十（40）</strong>和 <strong>2 支散铅笔</strong>。2 支不够拿走 5 支，点上面按钮拆开 1 捆看看！'}</div>
+      `;
+    } else if (L.active === 'fraction') {
+      const den = L.fracDen, num = Math.min(den, L.fracNum);
+      const cx = 70, cy = 62, r = 50;
+      let slices = '';
+      for (let i = 0; i < den; i++) {
+        const a1 = (i / den) * Math.PI * 2 - Math.PI / 2;
+        const a2 = ((i + 1) / den) * Math.PI * 2 - Math.PI / 2;
+        const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+        const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
+        const large = (a2 - a1) > Math.PI ? 1 : 0;
+        const fill = i < num ? '#87c59e' : '#f3f7f4';
+        slices += `<path d="M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${fill}" stroke="#2f654e" stroke-width="2"/>`;
+      }
+      stage = `
+        <div class="lab-controls">
+          <span>切几等份：</span>
+          ${[2, 4, 8].map((d) => `<button type="button" class="chip${den === d ? ' cbtn-primary' : ''}" data-lab-den="${d}">${d} 份</button>`).join('')}
+          <span>选几块：</span>
+          <button type="button" class="chip" data-lab-num="-1">－</button>
+          <strong>${num}/${den}</strong>
+          <button type="button" class="chip" data-lab-num="1">＋</button>
+        </div>
+        <svg class="lab-svg" viewBox="0 0 320 124" role="img" aria-label="分数披萨切块图">
+          ${slices}
+          <text x="150" y="54" font-size="16" font-weight="700" fill="#1e3127">涂色占整个披萨的 ${num} / ${den}</text>
+          <text x="150" y="80" font-size="13" fill="#4a5e53">试试把 1/2 切成 4 份（2/4）和 8 份（4/8）！</text>
+        </svg>
+      `;
+    } else {
+      const w = L.rectW, h = L.rectH;
+      const cell = 28;
+      let cells = '';
+      for (let r = 0; r < h; r++) {
+        for (let c = 0; c < w; c++) {
+          cells += `<rect x="${24 + c * cell}" y="${16 + r * cell}" width="${cell}" height="${cell}" fill="#dff2e4" stroke="#8cb89b" stroke-width="1"/>`;
+        }
+      }
+      const peri = 2 * (w + h), area = w * h;
+      stage = `
+        <div class="lab-controls">
+          <span>长 ${w} 米</span>
+          <button type="button" class="chip" data-lab-rw="-1">－</button>
+          <button type="button" class="chip" data-lab-rw="1">＋</button>
+          <span>宽 ${h} 米</span>
+          <button type="button" class="chip" data-lab-rh="-1">－</button>
+          <button type="button" class="chip" data-lab-rh="1">＋</button>
+        </div>
+        <svg class="lab-svg" viewBox="0 0 360 156" role="img" aria-label="周长和面积示意图">
+          ${cells}
+          <rect x="24" y="16" width="${w * cell}" height="${h * cell}" fill="none" stroke="#b4532a" stroke-width="4" rx="2"/>
+          <text x="200" y="48" font-size="14" font-weight="700" fill="#b4532a">外圈红栅栏（周长）= ${peri} 米</text>
+          <text x="200" y="78" font-size="14" font-weight="700" fill="#2f654e">里面绿草砖（面积）= ${area} 块</text>
+          <text x="200" y="106" font-size="12" fill="#4a5e53">外圈算一圈长度，里面数铺满多少块！</text>
+        </svg>
+      `;
+    }
+
+    return `
+      <section class="camp-card" data-visual-lab>
+        <h2 class="camp-h2">🧪 动手小实验室（亲眼看见原理）</h2>
+        <div class="lab-tabs">
+          <button type="button" class="chip${L.active === 'borrow' ? ' cbtn-primary' : ''}" data-lab-tab="borrow">退位减法拆捆</button>
+          <button type="button" class="chip${L.active === 'fraction' ? ' cbtn-primary' : ''}" data-lab-tab="fraction">分数切披萨</button>
+          <button type="button" class="chip${L.active === 'area' ? ' cbtn-primary' : ''}" data-lab-tab="area">周长 vs 面积</button>
+        </div>
+        <div class="lab-stage">${stage}</div>
       </section>
     `;
   }
@@ -253,6 +357,7 @@
         </div>
         ${resHTML}
       </section>
+      ${renderVisualMicroLab()}
     `;
   }
 
@@ -265,11 +370,11 @@
         ${wins.length ? wins.map((v) => `
           <article class="victory-item">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <span class="pill">${esc(v.badge || '成长脚印')}</span>
+              <span class="pill">${esc(v.badge_label || v.badge || '成长脚印')}</span>
               <strong>${esc(v.title)}</strong>
               <span class="small muted">${esc(v.day)}</span>
             </div>
-            <p class="small muted" style="margin:4px 0 0">${esc(v.message)}</p>
+            <p class="small muted" style="margin:4px 0 0">${esc(v.encouragement || v.message || '')}</p>
           </article>
         `).join('') : '<p class="small muted">完成 1 组巩固小练习或探索小事，这里就会亮起你的第一个成长脚印！</p>'}
       </section>
@@ -359,12 +464,24 @@
       } catch (e) { toast(e.message); }
       return;
     }
+    if (t.dataset.qCoach) {
+      const key = t.dataset.qCoach + ':' + t.dataset.itemId;
+      const thought = (S.drafts[key] || '').trim() || '我还在想第一步该怎么做';
+      try {
+        S.coachReplies[key] = await apiPost('/child/api/practice/coach', {
+          practice_set_id: t.dataset.qCoach, item_id: t.dataset.itemId, thought,
+        });
+        render();
+      } catch (e) { toast(e.message); }
+      return;
+    }
     if (t.dataset.qSubmit) {
       const key = t.dataset.qSubmit + ':' + t.dataset.itemId;
       const ans = (S.drafts[key] || '').trim();
+      const refl = (S.reflections[key] || '').trim();
       if (!ans) { toast('先写下你的想法或答案哦'); return; }
       try {
-        S.data = await apiPost('/child/api/practice/submit', { practice_set_id: t.dataset.qSubmit, item_id: t.dataset.itemId, answer: ans });
+        S.data = await apiPost('/child/api/practice/submit', { practice_set_id: t.dataset.qSubmit, item_id: t.dataset.itemId, answer: ans, reflection: refl });
         if (S.data.just_completed_set) toast('🎉 太棒了！这组巩固练习全部完成，已点亮成长墙！');
         else toast('✓ 这步完成啦，继续下一小步！');
         renderTabs();
@@ -372,6 +489,19 @@
       } catch (e) { toast(e.message); }
       return;
     }
+    if (t.dataset.labTab) { S.lab.active = t.dataset.labTab; render(); return; }
+    if (t.dataset.labToggleBorrow !== undefined) { S.lab.unbundled = !S.lab.unbundled; render(); return; }
+    if (t.dataset.labDen) {
+      const nextDen = Number(t.dataset.labDen);
+      const ratio = S.lab.fracNum / S.lab.fracDen;
+      S.lab.fracDen = nextDen;
+      S.lab.fracNum = Math.max(1, Math.min(nextDen, Math.round(ratio * nextDen)));
+      render();
+      return;
+    }
+    if (t.dataset.labNum) { S.lab.fracNum = Math.max(1, Math.min(S.lab.fracDen, S.lab.fracNum + Number(t.dataset.labNum))); render(); return; }
+    if (t.dataset.labRw) { S.lab.rectW = Math.max(2, Math.min(5, S.lab.rectW + Number(t.dataset.labRw))); render(); return; }
+    if (t.dataset.labRh) { S.lab.rectH = Math.max(2, Math.min(4, S.lab.rectH + Number(t.dataset.labRh))); render(); return; }
     if (t.dataset.helperQuick) {
       await askHelper(t.dataset.helperQuick);
       return;
@@ -383,6 +513,7 @@
 
   document.addEventListener('input', (ev) => {
     if (ev.target.dataset.qInput) S.drafts[ev.target.dataset.qInput] = ev.target.value;
+    if (ev.target.dataset.qRefl) S.reflections[ev.target.dataset.qRefl] = ev.target.value;
     if (ev.target.id === 'child-helper-input') S.helperInput = ev.target.value;
   });
 

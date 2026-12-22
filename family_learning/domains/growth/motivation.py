@@ -546,10 +546,11 @@ def victory_wall(child_name, records, limit=8):
             ),
         })
 
-    # 2. Standalone progress & interest moments (excluding raw wrong items & followups already counted)
+    # 2. Standalone progress & interest moments (excluding raw wrong items & linked followups already counted)
     for r in own:
         fk = r.get('followup_kind') or ''
-        if fk in ('订正', '复测', '独立复测'):
+        rel = r.get('related_record_id')
+        if fk in ('订正', '复测', '独立复测') and isinstance(rel, int):
             continue
         cat = str(r.get('category') or '')
         if cat not in ('学习进展', '兴趣'):

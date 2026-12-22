@@ -53,6 +53,7 @@
 !/family_learning/core/tls.py
 !/family_learning/domains/__init__.py
 !/family_learning/domains/assistant/__init__.py
+!/family_learning/domains/assistant/math_verifier.py
 !/family_learning/domains/assistant/practice_gen.py
 !/family_learning/domains/assistant/router.py
 !/family_learning/domains/assistant/scaffolds.py

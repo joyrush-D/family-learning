@@ -11,6 +11,7 @@ import json
 import re
 import secrets
 
+from ...core import llm
 from ...core.config import TZ, load_profiles
 from ...core.db import ensure_schema, open_read_only, table_exists, tx
 from ..learning import records as rec_mod
@@ -272,9 +273,110 @@ def practice_request_hint(cfg, child, practice_set_id, item_id):
     return child_snapshot(cfg, child)
 
 
-def practice_submit_answer(cfg, child, practice_set_id, item_id, answer_text):
-    """Save child's attempt for one question; when all items done, light up Victory Wall & FSRS!"""
+def collect_seen_prompts(conn, child_id, record_id=None):
+    """DeepTutor-inspired unseen exposure guard: return prompts already shown to this child."""
+    if conn is None or not table_exists(conn, 'practice_sets'):
+        return []
+    if record_id:
+        rows = conn.execute(
+            'SELECT items_json FROM practice_sets WHERE child_id=? AND record_id=? ORDER BY created_at DESC LIMIT 10',
+            (child_id, record_id),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            'SELECT items_json FROM practice_sets WHERE child_id=? ORDER BY created_at DESC LIMIT 10',
+            (child_id,),
+        ).fetchall()
+    seen = []
+    for r in rows:
+        try:
+            for it in json.loads(r['items_json'] or '[]'):
+                p = str(it.get('prompt') or '').strip()
+                if p:
+                    seen.append(p)
+        except (ValueError, TypeError):
+            pass
+    return seen
+
+
+_COACH_SCHEMA = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['nudge', 'question'],
+    'properties': {
+        'nudge': {'type': 'string'},
+        'question': {'type': 'string'},
+    },
+}
+
+
+def practice_socratic_coach(cfg, child, practice_set_id, item_id, child_thought):
+    """ChatGPT-Study-Mode & OpenMAIC-inspired Socratic micro-coach for one practice step.
+
+    STRICT SAFETY: NEVER passes `parent_reference` to the prompt or returns copyable final answers.
+    """
+    thought = str(child_thought or '').replace('\x00', '').strip()[:300]
+    if not thought:
+        raise CampError('先说说你是怎么想的，哪怕只想到半步也可以哦！')
+    conn = open_read_only(cfg.db_path)
+    if conn is None:
+        raise CampError('找不到这份练习', 404, 'not_found')
+    try:
+        row = conn.execute('SELECT * FROM practice_sets WHERE id=? AND child_id=?', (practice_set_id, child['id'])).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise CampError('找不到这份练习', 404, 'not_found')
+    items = json.loads(row['items_json'] or '[]')
+    target = next((it for it in items if it.get('id') == item_id), None)
+    if target is None:
+        raise CampError('找不到这道题', 404, 'not_found')
+
+    prompt_text = motivation.sanitize_child_text(target.get('prompt') or '', 400)
+    hints = [motivation.sanitize_child_text(h, 160) for h in (target.get('hints') or [])]
+
+    state = llm.model_state(cfg.data)
+    if state.get('configured'):
+        try:
+            res = llm.chat_json(
+                [
+                    {
+                        'role': 'system',
+                        'content': (
+                            '你是孩子的苏格拉底式学习小伙伴（参考可汗学院 Khanmigo / OpenMAIC 互动小课堂风格）。'
+                            '严禁直接说出最终答案或可抄写的完整算式结果！'
+                            '1. nudge：用 1 句温暖具体的话肯定孩子已经动脑思考的部分；'
+                            '2. question：提出 1 个极小的引导追问，帮孩子自己迈出下一小步。严禁出现“粗心/笨/已掌握/百分比”。'
+                        ),
+                    },
+                    {'role': 'user', 'content': f'年级：{child.get("grade") or "小学"}\n题目：{prompt_text}\n孩子现在的想法：{thought}'},
+                ],
+                _COACH_SCHEMA,
+                'family_child_socratic_coach',
+                data_path=cfg.data,
+                db_path=cfg.db_path,
+                use_light=True,
+                timeout=30,
+                max_tokens=400,
+            )
+            return {
+                'ok': True,
+                'nudge': motivation.sanitize_child_text(res.get('nudge') or '你愿意先说出自己的想法特别棒！', 180),
+                'question': motivation.sanitize_child_text(res.get('question') or (hints[0] if hints else '下一步你想先算哪一部分呢？'), 180),
+            }
+        except (llm.LLMUnavailable, llm.LLMError):
+            pass
+
+    # Deterministic Socratic fallback
+    nudge = f'你提到「{thought[:24]}」，已经迈出最难的第一步啦！'
+    question = hints[0] if hints else '试着把问题拆成更小的一步：先确定最先要算或要写的那 1 个部分是什么？'
+    return {'ok': True, 'nudge': nudge, 'question': question}
+
+
+def practice_submit_answer(cfg, child, practice_set_id, item_id, answer_text, reflection=''):
+    """Save child's attempt for one question; when all items done, light up Victory Wall (with optional Mahara reflection) & FSRS!"""
     ans = str(answer_text or '').replace('\x00', '').strip()[:500]
+    refl = motivation.sanitize_child_text(reflection or '', 140)
     if not ans:
         raise CampError('先写下你的想法或答案再点完成哦')
     completed_now = False
@@ -293,6 +395,8 @@ def practice_submit_answer(cfg, child, practice_set_id, item_id, answer_text):
         resps = json.loads(row['child_responses_json'] or '{}')
         entry = resps.get(item_id) if isinstance(resps.get(item_id), dict) else {}
         entry.update(answer=ans, done=True, updated_at=cfg.now_iso())
+        if refl:
+            entry['reflection'] = refl
         resps[item_id] = entry
         all_done = bool(items) and all(
             isinstance(resps.get(it.get('id')), dict) and resps[it['id']].get('done')
@@ -307,26 +411,33 @@ def practice_submit_answer(cfg, child, practice_set_id, item_id, answer_text):
         if all_done and not was_completed:
             completed_now = True
             total_hints = sum(int((resps.get(it['id']) or {}).get('hints_used') or 0) for it in items)
+            all_refls = [str((resps.get(it['id']) or {}).get('reflection') or '').strip() for it in items]
+            final_refl = next((r for r in reversed(all_refls) if r), '')
             meta = dict(
                 record_id=row['record_id'],
                 subject=row['subject'],
                 title=row['title'],
                 assistance='独立尝试' if total_hints == 0 else '轻提示后完成',
+                reflection=final_refl,
             )
 
     # Record sanitized progress / retest followup so Victory Wall lights up & FSRS updates!
     if completed_now and meta:
+        note_parts = [f'在成长营地完成了 {len(items)} 道阶梯巩固题（{meta["assistance"]}）。']
+        if meta.get('reflection'):
+            note_parts.append(f'孩子自反思：{meta["reflection"]}')
+        rel_id = meta['record_id'] if isinstance(meta['record_id'], int) and meta['record_id'] > 0 else None
         rec_mod.save_record(cfg, child, dict(
             day=cfg.today(),
             category='学习进展',
             subject=meta['subject'],
-            title=f'巩固完成：{meta["title"].removeprefix("错题：")}',
-            note=f'在成长营地完成了 {len(items)} 道阶梯巩固题（{meta["assistance"]}）。',
+            title=f'巩固完成：{meta["title"].removeprefix("错题：")}' + (f'（{meta["reflection"][:20]}）' if meta.get('reflection') else ''),
+            note='\n'.join(note_parts),
             source='孩子成长营地巩固',
-            related_record_id=meta['record_id'] if isinstance(meta['record_id'], int) and meta['record_id'] > 0 else None,
-            followup_kind='独立复测' if meta['assistance'] == '独立尝试' else '订正练习',
+            related_record_id=rel_id,
+            followup_kind=('独立复测' if meta['assistance'] == '独立尝试' else '订正') if rel_id else '',
             assistance=meta['assistance'],
-            practice_relation='相近的新题或新片段',
+            practice_relation='相近的新题或新片段' if rel_id else '',
             request_key=f'camp-pset-{practice_set_id}',
         ))
 

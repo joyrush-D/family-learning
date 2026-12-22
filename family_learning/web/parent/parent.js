@@ -212,6 +212,40 @@
     }
   }
 
+  function printWorksheet(mode) {
+    // wrong-notebook inspired dual print: 'student' hides all parent_reference & adds writing space; 'parent' prints answer key
+    const psets = S.data?.practice_sets || [];
+    const childName = S.data?.child?.name || '孩子';
+    const day = S.data?.today || '';
+    let el = document.getElementById('printSheetArea');
+    if (!el) {
+      el = document.createElement('section');
+      el.id = 'printSheetArea';
+      el.className = 'print-sheet';
+      document.body.appendChild(el);
+    }
+    const isParent = mode === 'parent';
+    const blocks = psets.slice(0, 4).map((ps) => `
+      <h3>${esc(ps.subject)} · ${esc(ps.title)}（${esc(ps.day)}）</h3>
+      ${(ps.items || []).map((q, idx) => `
+        <div class="print-q">
+          <div><strong>第 ${idx + 1} 步（${esc(q.role_label)}）：</strong>${esc(q.prompt)}</div>
+          ${isParent
+            ? `<div style="margin-top:6px;color:#2c5e4a"><strong>家长核对参考：</strong>${esc(q.parent_reference || '重点听孩子讲清思路')}</div>`
+            : '<div class="print-blank-space"></div>'}
+        </div>
+      `).join('')}
+    `).join('');
+    el.innerHTML = `
+      <h2 style="margin:0 0 6px">${isParent ? '家长核对参考页' : '阶梯巩固小练习（空白卷）'}</h2>
+      <div style="font-size:13px;color:#555;margin-bottom:14px">孩子：${esc(childName)} &nbsp;&nbsp; 日期：${esc(day)}${isParent ? ' &nbsp;&nbsp; （仅家长核对用，请勿直接给孩子抄写）' : ' &nbsp;&nbsp; 慢慢想，先做热身超小步！'}</div>
+      ${blocks || '<p>暂无可打印的巩固练习。</p>'}
+    `;
+    document.body.classList.add('is-print-sheet');
+    window.print();
+    setTimeout(() => document.body.classList.remove('is-print-sheet'), 300);
+  }
+
   function renderHeader() {
     const sw = $('childSwitcher');
     const kids = S.data?.children || [];
@@ -388,7 +422,10 @@
         <section class="card" data-assigned-practices>
           <div class="card-head">
             <h2 class="card-title">派给孩子的巩固新题 <span class="badge">${psets.length} 组</span></h2>
-            <button type="button" class="btn btn-quiet" onclick="window.print()">🖨 打印练习纸</button>
+            <div class="row-acts">
+              <button type="button" class="btn btn-quiet" data-print-sheet="student">🖨 孩子空白卷</button>
+              <button type="button" class="btn btn-quiet" data-print-sheet="parent">🗝 家长参考页</button>
+            </div>
           </div>
           <div class="item-list">
             ${psets.slice(0, 6).map((ps) => `
@@ -765,6 +802,10 @@
         render();
         toast('专属链接已生成');
       } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.printSheet) {
+      printWorksheet(t.dataset.printSheet);
       return;
     }
     if (t.dataset.copyInvite !== undefined && S.inviteUrl) {

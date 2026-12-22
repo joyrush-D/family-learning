@@ -81,6 +81,11 @@ button { cursor: pointer; }
 .chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .chip { min-height: 34px; padding: 4px 12px; border-radius: 99px; border: 1px solid #cfe0d4; background: #fff; font-size: 13px; }
 .helper-box { padding: 12px 14px; border-radius: 14px; background: var(--soft); border: 1px solid #cfe0d4; display: flex; flex-direction: column; gap: 8px; }
+.q-coach { padding: 9px 12px; border-radius: 10px; background: #edf7f1; border: 1px solid #c5e1cf; font-size: 13px; color: #1f4d3a; }
+.lab-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.lab-stage { padding: 14px; border-radius: 14px; background: #fbfdf9; border: 1px solid #d4e3d7; display: flex; flex-direction: column; gap: 10px; }
+.lab-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.lab-svg { width: 100%; max-width: 420px; height: auto; margin: 0 auto; display: block; }
 .victory-item { padding: 12px 14px; border-radius: 14px; background: #f8fcf8; border: 1px solid #d5e6d9; margin-top: 8px; }
 
 .camp-toast {
