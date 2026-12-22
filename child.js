@@ -28,14 +28,14 @@ async function api(path, body, options = {}) {
 const guided={sequence:0,applied:0,sessions:[],selected:null,loaded:false,loading:false,busy:false,hint:null,hintBusy:false,pending:null,drafts:new Map(),writing:false,conflict:false};
 const study = {snapshot:null,day:'',readAt:0,loading:false,busy:false,pending:null,editor:null,add:{},conflict:false};
 let campArea = null;
-const mot = {busy:false, focusOne:null, pauseEnd:0, pauseTimer:null, microHint:''};
+const mot = {busy:false, focusOne:null, pauseEnd:0, pauseTimer:null, microHint:'', editingMood:false, helperBusy:false};
 const studyItem = id => study.snapshot?.items.find(item => String(item.id) === String(id));
 const today = () => state?.today || new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const minuteText = n => n === null || n === undefined ? '未记录' : n + ' 分钟';
 function showArea(area, focus=false) {
   if(guided.selected){renderGuide(false);return}
   campArea = (area === 'study' && !state?.study_enabled) ? 'reading' : area;
-  if (!state?.study_enabled) { window.FamilyHomework?.clear(); study.snapshot=null; $('study-items').replaceChildren(); $('study-summary').replaceChildren(); $('study-editor').replaceChildren(); $('study-focus-bar').hidden=true; $('study-autonomy').hidden=true; }
+  if (!state?.study_enabled) { window.FamilyHomework?.clear(); study.snapshot=null; $('study-items').replaceChildren(); $('study-summary').replaceChildren(); $('study-editor').replaceChildren(); $('study-focus-bar').hidden=true; $('study-autonomy').hidden=true; $('study-helper').hidden=true; }
   $('study-tab').hidden = !state?.study_enabled;
   $('camp-tabs').hidden = false;
   $('camp-mood-strip').hidden = (campArea === 'reading' && !!selected);
@@ -115,7 +115,7 @@ function renderStudy() {
   const data = study.snapshot;
   $('study-date').value = study.day || today(); $('study-date').max = today();
   $('study-title').textContent = study.day === today() ? '今天要做什么' : '回看这天的功课';
-  if (!data) { $('study-summary').replaceChildren(); $('study-focus-bar').hidden = true; $('study-items').replaceChildren(); $('study-add').hidden = true; $('study-autonomy').hidden = true; lockStudy(); return; }
+  if (!data) { $('study-summary').replaceChildren(); $('study-focus-bar').hidden = true; $('study-items').replaceChildren(); $('study-add').hidden = true; $('study-autonomy').hidden = true; $('study-helper').hidden = true; lockStudy(); return; }
   const d = data.day, s = data.summary, otherActive = data.active_item && data.active_item.day !== d.day;
   const focusId = state?.motivation?.checkin?.focus_item_id || '';
   const sorted = [...data.items].sort((a,b) =>
@@ -224,11 +224,16 @@ function renderMotivation() {
   $('camp-welcome-cue').textContent = m.welcome_cue || '一次只做一件小事，卡住了随时歇一会儿。';
   $('camp-help-prompt').textContent = m.help_prompt || '卡住了可以告诉家长，一起想办法。';
   const ck = m.checkin || {};
+  const hasMood = !!ck.mood;
+  const showAsk = !hasMood || mot.editingMood;
+  $('camp-step-ask').hidden = !showAsk;
+  $('camp-step-done').hidden = showAsk;
   $('camp-mood-pills').innerHTML = (m.mood_options || []).map(o =>
     `<button type="button" class="camp-mood-pill ${ck.mood===o.value?'is-on':''}" data-camp-mood="${esc(o.value)}" aria-pressed="${ck.mood===o.value}">${esc(o.label)}</button>`).join('');
   const replyParts = [];
+  if (ck.mood_label) replyParts.push(`今天状态：${ck.mood_label}`);
   if (ck.mood_reply) replyParts.push(ck.mood_reply);
-  if (ck.pause_count > 0) replyParts.push(`今天已用暂停键放松 ${ck.pause_count} 次`);
+  if (ck.pause_count > 0) replyParts.push(`已暂停放松 ${ck.pause_count} 次`);
   if ((ck.help_requests || []).length > 0) replyParts.push(`已通知家长搭把手（${ck.help_requests.length} 次）`);
   $('camp-mood-reply').textContent = replyParts.join(' · ');
   $('growth-tab').textContent = m.victory_count ? `我的成长墙 (${m.victory_count})` : '我的成长墙';
@@ -242,14 +247,47 @@ function renderMotivation() {
 }
 function renderAutonomyCard(isToday) {
   const m = state?.motivation;
-  if (!m || !state?.study_enabled || !isToday || !!study.editor) { $('study-autonomy').hidden = true; return; }
-  $('study-autonomy').hidden = false;
+  const show = !!(m && state?.study_enabled && isToday && !study.editor);
+  $('study-autonomy').hidden = !show;
+  $('study-helper').hidden = !show;
+  if (!show) return;
   const saved = m.checkin?.autonomy_explore || '';
   $('autonomy-saved-chip').hidden = !saved;
   $('autonomy-current').hidden = !saved;
   if (saved) $('autonomy-current').textContent = `今天我留给自己的小探索：${saved}`;
   const pills = [...new Set([m.autonomy_pick, ...(m.autonomy_suggestions || [])].filter(Boolean))];
   $('autonomy-pills').innerHTML = pills.map(p => `<button type="button" class="camp-mood-pill ${saved===p?'is-on':''}" data-autonomy-pill="${esc(p)}">${esc(p)}</button>`).join('');
+}
+function speakChildWord(word, slow) {
+  try {
+    if (!window.speechSynthesis || !word) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(String(word)); u.lang = 'en-US'; u.rate = slow ? 0.72 : 0.95;
+    window.speechSynthesis.speak(u);
+  } catch {}
+}
+async function askChildHelper(text) {
+  const clean = String(text || '').trim();
+  if (!clean || mot.helperBusy || !state) return;
+  const generation = identityGeneration;
+  mot.helperBusy = true;
+  const box = $('child-helper-result');
+  box.hidden = false; box.innerHTML = '<p class="small">小伙伴正在帮你拆小步…</p>';
+  try {
+    const res = await api('helper', {text: clean});
+    if (generation !== identityGeneration) return;
+    const c = res.card || {};
+    if (c.kind === 'english_word') {
+      box.innerHTML = `<p class="camp-helper-reply">${esc(res.reply)}</p><div class="camp-word-card"><div class="camp-word-top"><strong>${esc(c.word)}</strong>${c.meaning?`<span class="small">${esc(c.meaning)}</span>`:''}<span class="camp-word-syl">${esc(c.syllables)}</span></div><div class="camp-word-tts"><button type="button" data-child-speak="${esc(c.word)}">🔊 听发音</button><button type="button" data-child-speak="${esc(c.word)}" data-child-slow="1">🐢 慢速听</button></div><p class="small">💡 ${esc(c.memory_tip)}</p><p class="small">例句：${esc(c.sentence)}</p></div>`;
+    } else {
+      box.innerHTML = `<p class="camp-helper-reply">${esc(res.reply)}</p><div class="camp-word-card"><p><strong>先热身一步：</strong>${esc(c.prereq_name||'')}</p><p>🌱 ${esc(c.life_analogy||'')}</p><p class="study-insight">${esc(c.micro_step||'')}</p></div>`;
+    }
+  } catch (err) {
+    if (generation !== identityGeneration) return;
+    box.innerHTML = `<p class="notice error">${esc(err.message || '暂时没连上，再试一次吧。')}</p>`;
+  } finally {
+    if (generation === identityGeneration) mot.helperBusy = false;
+  }
 }
 function startPauseBreath() {
   clearInterval(mot.pauseTimer);
@@ -286,20 +324,19 @@ function wireMotivation() {
   $('growth-tab').onclick = () => showArea('growth', true);
   $('camp-mood-pills').onclick = e => {
     const b = e.target.closest('[data-camp-mood]'); if (!b) return;
+    mot.editingMood = false;
     sendCheckin({kind: 'mood', mood: b.dataset.campMood});
   };
-  $('camp-pause-btn').onclick = () => {
-    startPauseBreath();
-    sendCheckin({kind: 'pause', text: '使用暂停键歇 3 分钟'});
-  };
+  $('camp-mood-change').onclick = () => { mot.editingMood = true; renderMotivation(); };
+  const doPause = () => { startPauseBreath(); sendCheckin({kind: 'pause', text: '使用暂停键歇 3 分钟'}); };
+  const toggleHelp = () => { const box = $('camp-help-box'); box.hidden = !box.hidden; if (!box.hidden) $('camp-help-input').focus(); };
+  $('camp-pause-btn').onclick = doPause;
+  $('camp-pause-btn-2').onclick = doPause;
   $('camp-pause-done').onclick = () => {
     clearInterval(mot.pauseTimer); mot.pauseTimer = null; $('camp-pause-box').hidden = true;
   };
-  $('camp-help-btn').onclick = () => {
-    const box = $('camp-help-box');
-    box.hidden = !box.hidden;
-    if (!box.hidden) $('camp-help-input').focus();
-  };
+  $('camp-help-btn').onclick = toggleHelp;
+  $('camp-help-btn-2').onclick = toggleHelp;
   $('camp-help-cancel').onclick = () => { $('camp-help-box').hidden = true; };
   $('camp-help-box').onsubmit = e => {
     e.preventDefault();
@@ -309,6 +346,21 @@ function wireMotivation() {
       $('camp-help-box').hidden = true;
       message('已告诉家长，等一会一起看，不用一个人硬扛。');
     });
+  };
+  $('child-helper-form').onsubmit = e => {
+    e.preventDefault();
+    const val = $('child-helper-input').value.trim();
+    if (!val) { $('child-helper-input').focus(); return; }
+    askChildHelper(val);
+  };
+  $('child-helper-presets').onclick = e => {
+    const b = e.target.closest('[data-child-helper-preset]'); if (!b) return;
+    $('child-helper-input').value = b.dataset.childHelperPreset;
+    askChildHelper(b.dataset.childHelperPreset);
+  };
+  $('child-helper-result').onclick = e => {
+    const b = e.target.closest('[data-child-speak]'); if (!b) return;
+    speakChildWord(b.dataset.childSpeak, b.dataset.childSlow === '1');
   };
   $('autonomy-pills').onclick = e => {
     const b = e.target.closest('[data-autonomy-pill]'); if (!b) return;
@@ -374,8 +426,8 @@ function wireStudy() {
 function clearIdentity() {
   identityGeneration++;window.FamilyHomework?.clear();Object.assign(guided,{sequence:0,applied:0,sessions:[],selected:null,loaded:false,loading:false,busy:false,hintBusy:false,pending:null,hint:null,conflict:false,writing:false});guided.drafts.clear();$('guided-assistance-input').value='';$('guided-home').hidden=true;for(const id of ['guided-cards','guided-problem','guided-actions','guided-step','guided-status'])$(id).replaceChildren();$('guided-history').querySelector('div').replaceChildren();
   loading=false;operation=false;drafts.clear(); state = null; selected = null; campArea = null;
-  clearInterval(mot.pauseTimer); Object.assign(mot, {busy:false, focusOne:null, pauseEnd:0, pauseTimer:null, microHint:''});
-  $('camp-pause-box').hidden=true; $('camp-help-box').hidden=true; $('camp-mood-strip').hidden=true; $('camp-growth').hidden=true; $('study-autonomy').hidden=true; $('study-focus-bar').hidden=true;
+  clearInterval(mot.pauseTimer); Object.assign(mot, {busy:false, focusOne:null, pauseEnd:0, pauseTimer:null, microHint:'', editingMood:false, helperBusy:false});
+  $('camp-pause-box').hidden=true; $('camp-help-box').hidden=true; $('camp-mood-strip').hidden=true; $('camp-growth').hidden=true; $('study-autonomy').hidden=true; $('study-helper').hidden=true; $('child-helper-result').hidden=true; $('child-helper-result').replaceChildren(); $('study-focus-bar').hidden=true;
   Object.assign(study,{snapshot:null,day:'',readAt:0,loading:false,busy:false,pending:null,editor:null,add:{},conflict:false});
   $('study-add').reset(); $('study-items').replaceChildren(); $('study-summary').replaceChildren(); $('study-editor').replaceChildren();
   $('child-study').hidden=true; $('camp-tabs').hidden=true; studyStatus('');

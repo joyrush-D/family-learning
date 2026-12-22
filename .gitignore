@@ -453,9 +453,11 @@
 !/family_fsrs.py
 !/family_subject_tags.py
 !/family_motivation.py
+!/family_assistant.py
 !/test_learning_loop_opt.py
 !/test_fsrs_and_tags.py
 !/test_motivation.py
+!/test_assistant.py
 !/wechat/
 /wechat/*
 !/wechat/README.md

@@ -339,12 +339,74 @@ def today_events(c, child_id, day):
     return summary
 
 
+def recent_implicit_signals(c, child_id, today, days=14):
+    """Read last N days of child camp events to infer invisible adaptation hints (0-DDL)."""
+    out = {'days': days, 'pause_total': 0, 'help_total': 0, 'tired_stuck_days': 0, 'ready_days': 0, 'autonomy_days': 0, 'total_events': 0}
+    if not child_id or not today or not _has_table(c, 'child_motivation_events'):
+        return out
+    try:
+        cutoff = (dt.date.fromisoformat(str(today)) - dt.timedelta(days=days)).isoformat()
+    except ValueError:
+        return out
+    rows = c.execute(
+        'SELECT day,kind,mood FROM child_motivation_events WHERE child_id=? AND day>=? ORDER BY id ASC',
+        (child_id, cutoff),
+    ).fetchall()
+    tired_days, ready_days, auto_days = set(), set(), set()
+    for r in rows:
+        out['total_events'] += 1
+        k = r['kind']
+        if k == 'pause':
+            out['pause_total'] += 1
+        elif k == 'help_request':
+            out['help_total'] += 1
+        elif k == 'mood':
+            if r['mood'] in ('tired', 'stuck'):
+                tired_days.add(r['day'])
+            elif r['mood'] == 'ready':
+                ready_days.add(r['day'])
+        elif k == 'autonomy_explore':
+            auto_days.add(r['day'])
+    out['tired_stuck_days'] = len(tired_days)
+    out['ready_days'] = len(ready_days)
+    out['autonomy_days'] = len(auto_days)
+    return out
+
+
 def read_state(c, child_id, day):
-    """Read both profile and today's signals in one pass (0-DDL)."""
+    """Read profile, today's signals, and 14-day implicit signals in one pass (0-DDL)."""
     return {
         'profile': read_profile(c, child_id),
         'signals': today_events(c, child_id, day),
+        'recent': recent_implicit_signals(c, child_id, day, days=14),
     }
+
+
+def resolve_implicit_adaptation(profile, recent):
+    """Silently refine defaults from observed behavior so parents don't face a 17-button questionnaire."""
+    effective = dict(profile)
+    recent = recent or {}
+    notes = []
+    configured = bool(profile.get('configured'))
+
+    if not configured:
+        if recent.get('pause_total', 0) >= 2 or recent.get('tired_stuck_days', 0) >= 2:
+            effective['sensitivity_care'] = 'gentle_start'
+            notes.append('近期观察到孩子在卡壳或累时会用暂停放松，已悄悄保持「轻启动·每次只看 1 件事 + 5 分钟开头」，无需手动填表。')
+        elif recent.get('ready_days', 0) >= 3 and recent.get('tired_stuck_days', 0) == 0:
+            effective['sensitivity_care'] = 'steady'
+            notes.append('近两周孩子状态比较平稳，已自动保持「稳步按节奏」展示；觉得多时孩子仍可一键只看 1 件事。')
+        if recent.get('help_total', 0) >= 2:
+            effective['social_energy'] = 'co_work'
+            notes.append('孩子卡住时愿意主动招手求助，开头 5 分钟安静陪坐往往最省力。')
+
+    if not notes:
+        if configured:
+            notes.append('正按你微调过的偏好悄悄适配孩子端展示与负荷阈值（平时无需反复设置，需要调整时展开即可）。')
+        else:
+            notes.append('已默认启用「轻启动护自信」隐形适配（孩子端一次只亮 1 件事、5 分钟起步），系统会随日常使用悄悄调整，不用先填问卷。')
+
+    return effective, ' '.join(notes)
 
 
 def adaptations(profile):
@@ -619,20 +681,23 @@ def build_parent_snapshot(child, records, today, state, overdue_count=0, due_rev
     """Parent-facing motivation & mental-health coaching snapshot."""
     profile = state['profile']
     signals = state['signals']
-    adapt = adaptations(profile)
+    effective_profile, implicit_hint = resolve_implicit_adaptation(profile, state.get('recent'))
+    adapt = adaptations(effective_profile)
     wins = victory_wall(child['name'], records, limit=6)
     return {
         'child_id': child['id'],
         'profile': profile,
+        'effective_profile': effective_profile,
+        'implicit_hint': implicit_hint,
         'catalog': PROFILE_CATALOG,
         'autonomy_suggestions': list(AUTONOMY_SUGGESTIONS),
         'adaptations': adapt,
         'today_signals': signals,
         'victories': wins,
         'victory_count': len(wins),
-        'praise_cues': praise_cues(child['name'], profile, records, signals, today),
+        'praise_cues': praise_cues(child['name'], effective_profile, records, signals, today),
         'praise_rule': '夸具体策略、努力与自我调节，不贴「真聪明 / 又粗心」特质标签，不比较兄弟。',
-        'overload_guard': overload_guard(profile, signals, overdue_count=overdue_count, due_review_count=due_review_count),
+        'overload_guard': overload_guard(effective_profile, signals, overdue_count=overdue_count, due_review_count=due_review_count),
     }
 
 
@@ -640,7 +705,8 @@ def build_child_snapshot(child, records, today, state):
     """Child-facing growth camp snapshot (strictly isolated and sanitized)."""
     profile = state['profile']
     signals = state['signals']
-    adapt = adaptations(profile)
+    effective_profile, _ = resolve_implicit_adaptation(profile, state.get('recent'))
+    adapt = adaptations(effective_profile)
     wins = victory_wall(child['name'], records, limit=8)
     return {
         'today': _today_iso(today),
@@ -648,7 +714,7 @@ def build_child_snapshot(child, records, today, state):
         'micro_start_minutes': adapt['micro_start_minutes'],
         'welcome_cue': adapt['welcome_cue'],
         'help_prompt': adapt['help_prompt'],
-        'autonomy_pick': profile.get('autonomy_pick') or DEFAULT_PROFILE['autonomy_pick'],
+        'autonomy_pick': effective_profile.get('autonomy_pick') or DEFAULT_PROFILE['autonomy_pick'],
         'autonomy_suggestions': list(AUTONOMY_SUGGESTIONS),
         'mood_options': [
             {'value': k, 'label': v['label'], 'reply': v['reply']}

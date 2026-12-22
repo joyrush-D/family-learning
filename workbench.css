@@ -1483,3 +1483,35 @@ body.grove-wide[data-page="home"] aside nav.grove-rail-sets button{min-height:0!
  .grove3 .grove-mot-pref-label{flex:0 0 auto;width:100%}
  .grove3 .grove-mot-pill{min-height:38px;font-size:13px}
 }
+
+/* M3 成长交互小助手（极简输入条 + 结构化一键确认卡 + 英语/数学脚手架） */
+.grove3 .grove-asst{box-sizing:border-box;max-width:min(940px,100%);min-width:0;margin:6px auto 10px;padding:10px 12px;border-radius:14px;border:1px solid #cfe2d5;background:#f7fbf8}
+.grove3 .grove-asst-form{display:flex;align-items:center;gap:8px;min-width:0}
+.grove3 .grove-asst-icon{flex:0 0 auto;color:var(--g-accent,#2f5d4b);font-size:15px}
+.grove3 .grove-asst-form input{flex:1 1 auto;min-width:0;min-height:38px;padding:6px 11px;border-radius:10px;border:1px solid var(--g-line2);background:#fff;color:var(--g-ink);font-size:13.5px}
+.grove3 .grove-asst-form button{flex:0 0 auto;min-height:38px;padding:0 14px;border-radius:10px;font-size:13px;white-space:nowrap}
+.grove3 .grove-asst-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.grove3 .grove-asst-chip{min-height:30px;padding:3px 10px;border-radius:99px;border:1px solid #d5e2d8;background:#fff;color:var(--g-ink2);font-size:12px;cursor:pointer}
+.grove3 .grove-asst-chip:hover{background:#edf5ef;color:var(--g-accent-ink,#24503f)}
+.grove3 .grove-asst-err{margin:6px 0 0;font-size:12.5px;color:#9a4424}
+.grove3 .grove-asst-ok{margin:8px 0 0;font-size:13px;font-weight:600;color:#24503f}
+.grove3 .grove-asst-reply{margin-top:10px;padding:10px 12px;border-radius:12px;background:#fff;border:1px solid var(--g-line);overflow-wrap:anywhere}
+.grove3 .grove-asst-reply-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:8px}
+.grove3 .grove-asst-reply-head p{margin:0;font-size:13.5px;line-height:1.55;color:var(--g-ink);font-weight:500}
+.grove3 .grove-asst-words{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.grove3 .grove-asst-word{padding:9px 11px;border-radius:10px;background:#f9fcf9;border:1px solid #dce8df}
+.grove3 .grove-asst-word-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.grove3 .grove-asst-syl{padding:2px 9px;border-radius:99px;background:#e4f2d2;color:#1f4a1c;font-weight:700;font-size:13px;letter-spacing:.03em}
+.grove3 .grove-asst-tts{display:flex;gap:6px;margin-left:auto}
+.grove3 .grove-asst-tts button{min-height:30px;padding:2px 9px;border-radius:8px;border:1px solid var(--g-line2);background:#fff;color:var(--g-ink);font-size:12px}
+.grove3 .grove-asst-line{margin:4px 0;font-size:13px;line-height:1.55;color:var(--g-ink)}
+.grove3 .grove-asst-sent{margin:4px 0 0;font-size:12.5px;color:var(--g-muted)}
+.grove3 .grove-asst-analogy{margin:6px 0;padding:8px 10px;border-radius:9px;background:#f4faf5;border:1px solid #d4e5da;font-size:13px;line-height:1.6;color:var(--g-ink)}
+.grove3 .grove-asst-draft{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.grove3 .grove-asst-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.grove3 .grove-asst-actions button{min-height:36px;padding:0 13px;border-radius:9px;font-size:13px}
+@media (max-width:899px){
+ .grove3 .grove-asst{padding:9px 10px}
+ .grove3 .grove-asst-tts{margin-left:0;width:100%}
+ .grove3 .grove-asst-actions button{min-height:40px}
+}

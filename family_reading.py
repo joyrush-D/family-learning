@@ -105,7 +105,10 @@ class Store:
             ''')
             columns={r['name'] for r in c.execute('PRAGMA table_info(reading_tasks)')}
             for name in ('cover_upload_id','cover_sha256','subject'):
-                if name not in columns: c.execute('ALTER TABLE reading_tasks ADD COLUMN '+name+" TEXT NOT NULL DEFAULT ''")
+                if name not in columns:
+                    try: c.execute('ALTER TABLE reading_tasks ADD COLUMN '+name+" TEXT NOT NULL DEFAULT ''")
+                    except sqlite3.OperationalError:
+                        if name not in {r['name'] for r in c.execute('PRAGMA table_info(reading_tasks)')}: raise
             c.commit()
 
     @contextmanager
