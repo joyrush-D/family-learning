@@ -1480,5 +1480,6 @@ body.grove-wide[data-page="home"] aside nav.grove-rail-sets button{min-height:0!
  .grove3 .grove-mot-panel{padding:12px}
  .grove3 .grove-mot-cue-list{grid-template-columns:1fr}
  .grove3 .grove-mot-pref-row{flex-direction:column;align-items:flex-start}
+ .grove3 .grove-mot-pref-label{flex:0 0 auto;width:100%}
  .grove3 .grove-mot-pill{min-height:38px;font-size:13px}
 }
