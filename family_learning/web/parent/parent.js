@@ -1,0 +1,812 @@
+(() => {
+  'use strict';
+
+  const S = {
+    tab: new URLSearchParams(location.search).get('tab') || 'today',
+    childId: new URLSearchParams(location.search).get('child_id') || '',
+    data: null,
+    token: '',
+    asst: {
+      text: '',
+      attachments: [], // [{id, name, url, mime}]
+      uploading: false,
+      recording: false,
+      busy: false,
+      confirming: false,
+      reply: null,
+      okMsg: '',
+      err: '',
+    },
+    inviteUrl: '',
+    recorder: null,
+    recChunks: [],
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+  }
+
+  function speakWord(word, slow) {
+    try {
+      if (!window.speechSynthesis || !word) {
+        toast('当前浏览器暂不支持语音朗读，可按音节带孩子拼读');
+        return;
+      }
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(String(word));
+      u.lang = 'en-US';
+      u.rate = slow ? 0.72 : 0.95;
+      window.speechSynthesis.speak(u);
+    } catch {
+      toast('当前浏览器暂不支持语音朗读');
+    }
+  }
+
+  async function apiGet(url) {
+    const r = await fetch(url, { credentials: 'same-origin' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `请求失败 (${r.status})`);
+    return d;
+  }
+
+  async function apiPost(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Family-Token': S.token },
+      body: JSON.stringify(body || {}),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `操作失败 (${r.status})`);
+    return d;
+  }
+
+  async function uploadPhoto(file) {
+    if (!file) return;
+    S.asst.uploading = true;
+    S.asst.err = '';
+    render();
+    try {
+      const r = await fetch('/api/upload', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'X-Family-Token': S.token,
+          'X-Filename': encodeURIComponent(file.name || 'paper.jpg'),
+        },
+        body: file,
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || '照片上传失败');
+      S.asst.attachments.push({ id: d.id, name: d.name, url: d.url, mime: d.mime });
+      toast('试卷照片已附好，直接说一句错题或点发送即可');
+    } catch (e) {
+      S.asst.err = e.message;
+    } finally {
+      S.asst.uploading = false;
+      render();
+    }
+  }
+
+  async function toggleVoiceRecord() {
+    if (S.asst.recording && S.recorder) {
+      S.recorder.stop();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('可直接使用手机或电脑自带的语音输入法对着输入框说话');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      S.recChunks = [];
+      rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) S.recChunks.push(ev.data); };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        S.asst.recording = false;
+        S.recorder = null;
+        const blob = new Blob(S.recChunks, { type: rec.mimeType || 'audio/webm' });
+        if (!blob.size) { render(); return; }
+        S.asst.busy = true;
+        render();
+        try {
+          const r = await fetch('/api/transcribe', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-Family-Token': S.token, 'Content-Type': blob.type || 'audio/webm' },
+            body: blob,
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || '语音转写失败');
+          S.asst.text = (S.asst.text ? S.asst.text + ' ' : '') + (d.text || '');
+          toast('语音已转文字，确认无误点发送即可');
+        } catch (e) {
+          S.asst.err = e.message;
+        } finally {
+          S.asst.busy = false;
+          render();
+        }
+      };
+      S.recorder = rec;
+      S.asst.recording = true;
+      S.asst.err = '';
+      rec.start();
+      render();
+    } catch {
+      toast('未获取麦克风权限，可直接用系统语音输入法输入');
+    }
+  }
+
+  async function loadDay() {
+    const q = new URLSearchParams();
+    if (S.childId) q.set('child_id', S.childId);
+    const d = await apiGet('/api/day' + (q.toString() ? '?' + q.toString() : ''));
+    S.data = d;
+    S.token = d.token || '';
+    if (d.child && d.child.id) S.childId = d.child.id;
+    renderHeader();
+    render();
+  }
+
+  async function askAssistant(overrideText) {
+    const text = (overrideText !== undefined ? overrideText : S.asst.text).trim();
+    const attIds = S.asst.attachments.map((a) => a.id);
+    if (!text && !attIds.length) {
+      S.asst.err = '先拍张试卷，或语音/输入一句告诉我发生了什么';
+      render();
+      return;
+    }
+    S.asst.text = text;
+    S.asst.busy = true;
+    S.asst.err = '';
+    S.asst.okMsg = '';
+    render();
+    try {
+      const res = await apiPost('/api/assistant/ask', {
+        child_id: S.childId,
+        text,
+        attachments: attIds,
+      });
+      S.asst.reply = res;
+    } catch (e) {
+      S.asst.err = e.message;
+    } finally {
+      S.asst.busy = false;
+      render();
+    }
+  }
+
+  async function confirmAssistant(which) {
+    const act = which === 'secondary' ? S.asst.reply?.secondary_action : S.asst.reply?.confirm_action;
+    if (!act || S.asst.confirming) return;
+    S.asst.confirming = true;
+    S.asst.err = '';
+    render();
+    try {
+      const reqKey = 'asst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      const res = await apiPost('/api/assistant/confirm', {
+        action: act.action,
+        payload: act.payload,
+        request_key: reqKey,
+      });
+      S.asst.okMsg = res.message || '已保存完成';
+      S.asst.attachments = [];
+      toast(S.asst.okMsg);
+      await loadDay();
+    } catch (e) {
+      S.asst.err = e.message;
+      render();
+    } finally {
+      S.asst.confirming = false;
+      render();
+    }
+  }
+
+  function renderHeader() {
+    const sw = $('childSwitcher');
+    const kids = S.data?.children || [];
+    if (sw) {
+      sw.innerHTML = kids.map((c) => (
+        `<button type="button" class="child-pill${c.id === S.childId ? ' is-active' : ''}" data-pick-child="${esc(c.id)}">${esc(c.name)}</button>`
+      )).join('');
+    }
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.tab === S.tab);
+    });
+  }
+
+  function renderPracticePreview(items) {
+    if (!items || !items.length) return '';
+    return `<div class="practice-list" data-practice-preview>${items.map((q, idx) => `
+      <div class="practice-q">
+        <div class="practice-q-top">
+          <span class="badge">${esc(q.role_label || ('第 ' + (idx + 1) + ' 步'))}</span>
+        </div>
+        <p>${esc(q.prompt)}</p>
+        ${q.parent_reference ? `<details class="practice-ref"><summary>家长核对参考（孩子端不可见）</summary><p>${esc(q.parent_reference)}</p></details>` : ''}
+      </div>
+    `).join('')}</div>`;
+  }
+
+  function renderAssistantReply() {
+    const res = S.asst.reply;
+    if (!res) return '';
+    const c = res.card || {};
+    let body = '';
+
+    if (c.kind === 'wrong_practice') {
+      const thumbs = (c.attachments || []).length
+        ? `<div class="photo-strip">${c.attachments.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>`).join('')}</div>`
+        : '';
+      body = `
+        <div class="row-meta">
+          <span class="badge is-warm">${esc(c.subject)}</span>
+          <strong>${esc(c.title)}</strong>
+          ${(c.tags || []).map((t) => `<span class="badge is-soft">${esc(t)}</span>`).join('')}
+        </div>
+        ${thumbs}
+        ${renderPracticePreview(c.practice_items)}
+        <div class="small muted">${esc(c.fsrs_hint || '')}</div>
+      `;
+    } else if (c.kind === 'english_words') {
+      body = `
+        ${(c.words || []).map((w) => `
+          <div class="word-card">
+            <div class="word-top">
+              <strong>${esc(w.word)}</strong>
+              ${w.meaning ? `<span class="small muted">${esc(w.meaning)}</span>` : ''}
+              <span class="syl-pill">${esc(w.syllables)}</span>
+              <button type="button" class="btn btn-quiet" data-speak="${esc(w.word)}">🔊 读一遍</button>
+              <button type="button" class="btn btn-quiet" data-speak="${esc(w.word)}" data-slow="1">🐢 慢速读</button>
+            </div>
+            <p class="small">💡 ${esc(w.memory_tip)}</p>
+            <p class="small muted">例句：${esc(w.sentence)}</p>
+          </div>
+        `).join('')}
+        ${renderPracticePreview(c.practice_items)}
+      `;
+    } else if (c.kind === 'math_concept') {
+      body = `
+        <div class="script-box">
+          <strong>先退回前置概念：</strong>${esc(c.prereq_name)}<br>
+          <strong>🌱 生活例子：</strong>${esc(c.life_analogy)}<br>
+          <strong>热身超小步：</strong>${esc(c.micro_step)}
+        </div>
+        ${renderPracticePreview(c.practice_items)}
+      `;
+    } else if (c.kind === 'draft_progress') {
+      body = `
+        <div class="row-meta"><span class="badge">${esc(c.subject)} · ${esc(c.category)}</span><strong>${esc(c.title)}</strong></div>
+        ${c.praise_script ? `<div class="script-box">💬 可这样夸孩子：${esc(c.praise_script)}</div>` : ''}
+      `;
+    } else if (c.kind === 'lighten_plan') {
+      body = `
+        <div class="script-box">💬 可以先这样对孩子说：${esc(c.say_to_child || '')}</div>
+        <div class="small muted">当前到期家庭复习 ${esc(c.due_review_count || 0)} 项</div>
+      `;
+    } else if (c.kind === 'quick_hints') {
+      body = `<div class="asst-starters">${(c.examples || []).map((ex) => `<button type="button" class="starter-chip" data-starter="${esc(ex)}">${esc(ex)}</button>`).join('')}</div>`;
+    }
+
+    const showActs = !S.asst.okMsg && (res.confirm_action || res.secondary_action);
+    const actsHTML = showActs ? `
+      <div class="asst-actions">
+        ${res.confirm_action ? `<button type="button" class="btn btn-primary" data-confirm="primary" ${S.asst.confirming ? 'disabled' : ''}>${S.asst.confirming ? '正在保存…' : '✓ ' + esc(res.confirm_action.label)}</button>` : ''}
+        ${res.secondary_action ? `<button type="button" class="btn" data-confirm="secondary" ${S.asst.confirming ? 'disabled' : ''}>${esc(res.secondary_action.label)}</button>` : ''}
+      </div>
+    ` : '';
+
+    return `
+      <div class="asst-reply" data-assistant-reply>
+        <div class="asst-reply-head">
+          <p>${esc(res.reply || '')}</p>
+          <button type="button" class="btn btn-quiet" data-clear-reply>收起</button>
+        </div>
+        ${body}
+        ${actsHTML}
+        ${S.asst.okMsg ? `<p class="asst-ok" role="status">✓ ${esc(S.asst.okMsg)}</p>` : ''}
+      </div>
+    `;
+  }
+
+  function renderTodayTab() {
+    const d = S.data;
+    const asrReady = Boolean(d.asr?.configured);
+    const alerts = d.sources_health?.alerts || [];
+    const mot = d.motivation;
+    const guard = mot?.overload_guard || {};
+    const sig = mot?.today_signals || {};
+    const starters = [
+      ['错题 + 出巩固题', '数学 42-15 算成 37 了，忘退位'],
+      ['单词记不住', '英语单词 library 记不住'],
+      ['概念听不懂', '数学退位减法听不懂怎么讲'],
+      ['记好表现', '今天自己主动背完了古诗'],
+      ['今晚太累帮减量', '今晚孩子有点累，帮我减点量'],
+    ];
+
+    const banners = [];
+    if (alerts.length) {
+      banners.push(`<div class="alert-strip" data-source-alert><span>⚠️ ${esc(alerts[0])}</span><button type="button" class="btn btn-quiet" data-goto-tab="settings">去查看 ›</button></div>`);
+    }
+    if (guard.level === 'high' || guard.level === 'caution' || sig.mood_label || (sig.help_requests || []).length) {
+      const parts = [];
+      if (sig.mood_label) parts.push('孩子今日心情：' + sig.mood_label);
+      if ((sig.help_requests || []).length) parts.push('求助：' + sig.help_requests[sig.help_requests.length - 1].text);
+      if (guard.level === 'high' || guard.level === 'caution') parts.push(guard.suggestion || '');
+      banners.push(`<div class="alert-strip ${guard.level === 'high' ? '' : 'is-calm'}" data-motivation-guard><span>🌿 ${esc(parts.join(' · '))}</span><button type="button" class="btn btn-quiet" data-goto-tab="learning">看成长动力 ›</button></div>`);
+    }
+
+    const openTasks = d.tasks?.open || [];
+    const doneTasks = d.tasks?.done || [];
+    const notices = d.notices || [];
+    const msgs = d.recent_messages || [];
+    const psets = d.practice_sets || [];
+    const dueReviews = d.due_reviews || [];
+
+    return `
+      ${banners.join('')}
+
+      <section class="asst-hero" data-assistant-bar aria-label="拍照与语音交互小助手">
+        <div class="asst-hero-sub">
+          <span><strong>成长小助手</strong> · 只需拍试卷 + 语音/一句话，自动记错题并出巩固新题派给孩子</span>
+          <span class="small muted">${d.llm?.configured ? 'AI 识图出题就绪' : '本地极速模式'}</span>
+        </div>
+        <form class="asst-bar" data-asst-form>
+          <input type="file" id="asstPhotoInput" accept="image/*" multiple hidden>
+          <button type="button" class="asst-icon-btn" id="asstPhotoBtn" title="拍试卷或选照片" aria-label="拍试卷或选照片" ${S.asst.uploading ? 'disabled' : ''}>📷</button>
+          <input type="text" class="asst-input" data-asst-input value="${esc(S.asst.text)}" maxlength="800"
+            placeholder="拍张试卷，或语音/输入一句（支持系统语音输入法）…" ${S.asst.busy ? 'disabled' : ''}>
+          ${asrReady ? `<button type="button" class="asst-icon-btn${S.asst.recording ? ' is-rec' : ''}" id="asstMicBtn" title="点击语音输入" aria-label="点击语音输入">${S.asst.recording ? '⏹' : '🎙️'}</button>` : ''}
+          <button type="submit" class="btn btn-primary asst-send" ${S.asst.busy ? 'disabled' : ''}>${S.asst.busy ? '整理中…' : '发送'}</button>
+        </form>
+        ${S.asst.attachments.length ? `
+          <div class="asst-thumbs" data-asst-thumbs>
+            ${S.asst.attachments.map((a) => `
+              <div class="asst-thumb">
+                <img src="${esc(a.url)}" alt="${esc(a.name)}">
+                <button type="button" data-rm-att="${esc(a.id)}" aria-label="移除照片">×</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+        ${S.asst.reply ? '' : `<div class="asst-starters">${starters.map(([lb, ex]) => `<button type="button" class="starter-chip" data-starter="${esc(ex)}">${esc(lb)}</button>`).join('')}</div>`}
+        ${S.asst.err ? `<p class="asst-err" role="status">${esc(S.asst.err)}</p>` : ''}
+        ${renderAssistantReply()}
+      </section>
+
+      ${psets.length ? `
+        <section class="card" data-assigned-practices>
+          <div class="card-head">
+            <h2 class="card-title">派给孩子的巩固新题 <span class="badge">${psets.length} 组</span></h2>
+            <button type="button" class="btn btn-quiet" onclick="window.print()">🖨 打印练习纸</button>
+          </div>
+          <div class="item-list">
+            ${psets.slice(0, 6).map((ps) => `
+              <div class="row-item${ps.status === 'completed' ? ' is-done' : ''}">
+                <div class="row-main">
+                  <div class="row-title">${esc(ps.title)}</div>
+                  <div class="row-meta">
+                    <span class="badge is-soft">${esc(ps.subject)}</span>
+                    <span>${esc(ps.day)}</span>
+                    <span>孩子进度：${ps.done_count} / ${ps.total_count} 题${ps.status === 'completed' ? ' · 已完成 🎉' : ''}</span>
+                  </div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+
+      <section class="card" data-today-tasks>
+        <div class="card-head">
+          <h2 class="card-title">今日学校通知与待办 <span class="badge">${openTasks.length} 项待办</span></h2>
+          <span class="small muted">微信/QQ 群自动汇总，无需手录</span>
+        </div>
+        ${openTasks.length ? `
+          <div class="item-list">
+            ${openTasks.map((t) => `
+              <div class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(t.title)}</div>
+                  <div class="row-meta">
+                    <span class="badge is-soft">${esc(t.subject)}</span>
+                    ${t.overdue ? '<span class="badge is-warm">已逾期</span>' : ''}
+                    ${t.due ? `<span>截止 ${esc(t.due)}</span>` : ''}
+                    <span>${esc(t.source)}</span>
+                  </div>
+                  ${t.action ? `<p class="row-body">${esc(t.action)}</p>` : ''}
+                </div>
+                <div class="row-acts">
+                  <button type="button" class="btn" data-task-done="${esc(t.id)}">✓ 完成</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<p class="small muted">今天没有未完成的学校事项，轻松安排自主探索吧。</p>'}
+
+        ${notices.length ? `
+          <details class="fold" style="margin-top:12px" open>
+            <summary>待确认的微信/QQ 群新通知（${notices.length} 条）</summary>
+            <div class="fold-body">
+              ${notices.slice(0, 6).map((n) => `
+                <div class="row-item">
+                  <div class="row-main">
+                    <div class="row-title">${esc(n.title)}</div>
+                    <div class="row-meta"><span class="badge is-soft">${esc(n.subject)}</span>${n.due ? `<span>截止 ${esc(n.due)}</span>` : ''}<span>${esc(n.created)}</span></div>
+                    ${n.body ? `<p class="row-body">${esc(n.body)}</p>` : ''}
+                  </div>
+                  <div class="row-acts">
+                    <button type="button" class="btn btn-primary" data-notice-act="accept" data-notice-id="${esc(n.id)}">加入今日</button>
+                    <button type="button" class="btn btn-quiet" data-notice-act="dismiss" data-notice-id="${esc(n.id)}">忽略</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </details>
+        ` : ''}
+
+        ${msgs.length ? `
+          <details class="fold" style="margin-top:12px">
+            <summary>最近采集到的微信/QQ 群消息原文（${msgs.length} 条）</summary>
+            <div class="fold-body">
+              ${msgs.map((m) => `
+                <div class="row-item">
+                  <div class="row-main">
+                    <div class="row-meta">
+                      <span class="badge is-soft">${esc(m.platform_label)} · ${esc(m.group_name)}</span>
+                      <span>${esc(m.sender)}</span>
+                      <span>${esc(m.time)}</span>
+                    </div>
+                    <p class="row-body">${esc(m.text)}</p>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </details>
+        ` : ''}
+
+        ${doneTasks.length ? `
+          <details class="fold" style="margin-top:12px">
+            <summary>已完成事项（${doneTasks.length} 项）</summary>
+            <div class="fold-body">
+              ${doneTasks.map((t) => `<div class="row-item is-done"><div class="row-main"><div class="row-title">✓ ${esc(t.title)}</div></div><button type="button" class="btn btn-quiet" data-task-reopen="${esc(t.id)}">恢复</button></div>`).join('')}
+            </div>
+          </details>
+        ` : ''}
+      </section>
+
+      ${dueReviews.length ? `
+        <section class="card" data-due-reviews>
+          <div class="card-head">
+            <h2 class="card-title">今日到期家庭复习 <span class="badge is-warm">${dueReviews.length} 项</span></h2>
+            <button type="button" class="btn" data-starter="今晚孩子有点累，帮我减点量">太累了？一键顺延</button>
+          </div>
+          <div class="item-list">
+            ${dueReviews.map((r) => `
+              <div class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(r.title)}</div>
+                  <div class="row-meta"><span>${esc(r.day)} ${esc(r.start_time || '')}</span></div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+    `;
+  }
+
+  function renderLearningTab() {
+    const d = S.data;
+    const L = d.learning || {};
+    const wrong = L.wrong || [];
+    const prog = L.progress || [];
+    const mot = d.motivation || {};
+    const cat = mot.catalog || {};
+    const p = mot.profile || {};
+    const cues = mot.praise_cues || [];
+
+    return `
+      <section class="card" id="learningWrongCard">
+        <div class="card-head">
+          <h2 class="card-title">错题本与复习优先级 <span class="badge">${wrong.length} 道</span></h2>
+          <button type="button" class="btn btn-quiet" onclick="window.print()">🖨 打印错题</button>
+        </div>
+        ${wrong.length ? `
+          <div class="item-list" id="groveLearningList">
+            ${wrong.map((w) => `
+              <article class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(w.title)}</div>
+                  <div class="row-meta">
+                    <span class="badge is-soft">${esc(w.subject)}</span>
+                    <span>${esc(w.day)}</span>
+                    ${w.review_plan ? `<span class="badge${w.review_plan.due ? ' is-warm' : ''}">${esc(w.review_plan.next_label || '按节奏复测')}</span>` : ''}
+                    ${(w.tags || []).map((t) => `<span class="badge is-soft">${esc(t)}</span>`).join('')}
+                  </div>
+                  ${w.note ? `<p class="row-body">${esc(w.note)}</p>` : ''}
+                  ${(w.attachments || []).length ? `<div class="photo-strip">${w.attachments.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>`).join('')}</div>` : ''}
+                </div>
+                <div class="row-acts">
+                  <button type="button" class="btn btn-primary" data-gen-practice="${w.id}">出巩固新题派给孩子</button>
+                </div>
+              </article>
+            `).join('')}
+          </div>
+        ` : '<p class="small muted">还没有错题记录——去首页「成长小助手」拍张试卷或说一句就能记下来并自动出巩固题。</p>'}
+      </section>
+
+      <section class="card" data-motivation-panel>
+        <div class="card-head">
+          <h2 class="card-title">成长动力与隐形适配 <span class="badge">SDT × 成长型思维</span></h2>
+        </div>
+        <p class="small muted" data-mot-implicit-hint>💡 ${esc(mot.implicit_hint || '已默认启用温和起步适配，系统随日常轻互动静默调整，无需填表。')}</p>
+        ${cues.length ? `
+          <div class="item-list" style="margin:10px 0">
+            ${cues.map((c) => `
+              <div class="script-box">
+                <div class="small muted">${esc(c.focus)} · ${esc(c.evidence)}</div>
+                <div>${esc(c.script)}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+        <details class="fold" data-motivation-prefs>
+          <summary>手动微调气质偏好（平时系统隐形适配，无需填表）</summary>
+          <div class="fold-body">
+            ${['sensitivity_care', 'curiosity_style', 'structure_need', 'social_energy'].filter((k) => cat[k]).map((k) => `
+              <div class="pref-row">
+                <div><strong>${esc(cat[k].label)}</strong><div class="small muted">${esc(cat[k].hint)}</div></div>
+                <div class="pref-pills">
+                  ${(cat[k].options || []).map((o) => `<button type="button" class="pref-pill${p[k] === o.value ? ' is-on' : ''}" data-mot-key="${esc(k)}" data-mot-val="${esc(o.value)}">${esc(o.label)}</button>`).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </details>
+      </section>
+
+      ${prog.length ? `
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">学习进展与自主探索 <span class="badge">${prog.length} 条</span></h2></div>
+          <div class="item-list">
+            ${prog.slice(0, 15).map((r) => `
+              <div class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(r.title)}</div>
+                  <div class="row-meta"><span class="badge is-soft">${esc(r.subject)} · ${esc(r.category)}</span><span>${esc(r.day)}</span></div>
+                  ${r.note ? `<p class="row-body">${esc(r.note)}</p>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+    `;
+  }
+
+  function renderSettingsTab() {
+    const d = S.data;
+    const sources = d.sources_health?.sources || [];
+    const childName = d.child?.name || '当前孩子';
+    return `
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">孩子「成长营地」专属入口</h2>
+          <button type="button" class="btn btn-primary" id="genInviteBtn">为 ${esc(childName)} 生成专属链接</button>
+        </div>
+        <p class="small muted">孩子在平板或手机上点开此专属链接，即可看到家长派出的阶梯巩固题、学习小伙伴和自己的成长墙（严格隔离，看不到家长私密备注和参考答案）。</p>
+        ${S.inviteUrl ? `
+          <div class="invite-box" data-invite-box>
+            <div><strong>已生成专属进入链接（7 天有效）：</strong></div>
+            <div style="margin:6px 0"><a href="${esc(S.inviteUrl)}" target="_blank" rel="noopener">${esc(S.inviteUrl)}</a></div>
+            <button type="button" class="btn" data-copy-invite>复制链接</button>
+          </div>
+        ` : ''}
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">微信群 & QQ 群自动采集状态</h2>
+          <span class="badge">${sources.length} 个来源</span>
+        </div>
+        ${sources.length ? `
+          <div class="item-list">
+            ${sources.map((s) => `
+              <div class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(s.platform_label)} · ${esc(s.name)}</div>
+                  <div class="row-meta">
+                    <span class="badge${s.status === 'ok' ? '' : ' is-warm'}">${s.status === 'ok' ? '实时同步正常' : (s.status === 'disabled' ? '已停用' : '需要处理')}</span>
+                    <span>已采 ${s.msg_count} 条</span>
+                    ${s.last_success ? `<span>最近成功 ${esc(s.last_success.slice(0, 16).replace('T', ' '))}</span>` : ''}
+                  </div>
+                  ${s.alert ? `<p class="row-body" style="color:var(--warm)">${esc(s.alert)}</p>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<p class="small muted">当前为独立/合成环境，尚未绑定微信或 QQ 群来源。</p>'}
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">语音转写与 AI 引擎状态</h2>
+        </div>
+        <div class="row-meta">
+          <span class="badge${d.asr?.configured ? '' : ' is-soft'}">本地语音转写 ASR：${d.asr?.configured ? '已就绪' : '未配置（可直接用系统语音输入法）'}</span>
+          <span class="badge${d.llm?.configured ? '' : ' is-soft'}">视觉识图与出题模型：${d.llm?.configured ? '已就绪' : '未配置（已启用本地脚手架）'}</span>
+          <span class="badge is-soft">架构版本：v${esc(d.version || '2.0.0')}</span>
+        </div>
+      </section>
+    `;
+  }
+
+  function render() {
+    const root = $('appRoot');
+    if (!root || !S.data) return;
+    if (S.tab === 'learning') root.innerHTML = renderLearningTab();
+    else if (S.tab === 'settings') root.innerHTML = renderSettingsTab();
+    else root.innerHTML = renderTodayTab();
+  }
+
+  // Event delegation (clean, single listener, zero memory leaks)
+  document.addEventListener('click', async (ev) => {
+    const t = ev.target.closest('button');
+    if (!t) return;
+
+    if (t.dataset.tab) {
+      S.tab = t.dataset.tab;
+      renderHeader();
+      render();
+      return;
+    }
+    if (t.dataset.gotoTab) {
+      S.tab = t.dataset.gotoTab;
+      renderHeader();
+      render();
+      return;
+    }
+    if (t.dataset.pickChild) {
+      S.childId = t.dataset.pickChild;
+      S.asst.reply = null;
+      S.asst.okMsg = '';
+      S.inviteUrl = '';
+      await loadDay();
+      return;
+    }
+    if (t.id === 'asstPhotoBtn') {
+      $('asstPhotoInput')?.click();
+      return;
+    }
+    if (t.id === 'asstMicBtn') {
+      await toggleVoiceRecord();
+      return;
+    }
+    if (t.dataset.rmAtt) {
+      S.asst.attachments = S.asst.attachments.filter((a) => a.id !== t.dataset.rmAtt);
+      render();
+      return;
+    }
+    if (t.dataset.starter) {
+      S.tab = 'today';
+      renderHeader();
+      await askAssistant(t.dataset.starter);
+      return;
+    }
+    if (t.dataset.confirm) {
+      await confirmAssistant(t.dataset.confirm);
+      return;
+    }
+    if (t.dataset.clearReply !== undefined) {
+      S.asst.reply = null;
+      S.asst.okMsg = '';
+      S.asst.err = '';
+      render();
+      return;
+    }
+    if (t.dataset.speak) {
+      speakWord(t.dataset.speak, t.dataset.slow === '1');
+      return;
+    }
+    if (t.dataset.taskDone || t.dataset.taskReopen) {
+      const id = t.dataset.taskDone || t.dataset.taskReopen;
+      const st = t.dataset.taskDone ? '已完成' : '待跟进';
+      try {
+        await apiPost('/api/task/status', { task_id: id, status: st });
+        toast(st === '已完成' ? '已标记完成' : '已恢复待办');
+        await loadDay();
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.noticeAct) {
+      try {
+        await apiPost('/api/notice/action', { item_id: t.dataset.noticeId, action: t.dataset.noticeAct });
+        toast(t.dataset.noticeAct === 'accept' ? '已加入今日事项' : '已忽略');
+        await loadDay();
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.genPractice) {
+      t.disabled = true;
+      try {
+        const res = await apiPost('/api/practice/generate', { child_id: S.childId, record_id: Number(t.dataset.genPractice) });
+        toast(`已生成 ${res.items_count} 道巩固新题并派到孩子成长营地！`);
+        await loadDay();
+      } catch (e) {
+        toast(e.message);
+        t.disabled = false;
+      }
+      return;
+    }
+    if (t.dataset.motKey) {
+      try {
+        const cur = Object.assign({}, S.data?.motivation?.profile || {}, { child_id: S.childId, [t.dataset.motKey]: t.dataset.motVal });
+        await apiPost('/api/motivation/profile', cur);
+        toast('偏好已更新');
+        await loadDay();
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.id === 'genInviteBtn') {
+      try {
+        const res = await apiPost('/api/child/invite', { child_id: S.childId });
+        S.inviteUrl = location.origin + res.path;
+        render();
+        toast('专属链接已生成');
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.copyInvite !== undefined && S.inviteUrl) {
+      try {
+        await navigator.clipboard.writeText(S.inviteUrl);
+        toast('已复制到剪贴板');
+      } catch { toast('请长按或选中上方链接复制'); }
+    }
+  });
+
+  document.addEventListener('change', async (ev) => {
+    if (ev.target.id === 'asstPhotoInput') {
+      const files = Array.from(ev.target.files || []).slice(0, 4);
+      for (const f of files) await uploadPhoto(f);
+      ev.target.value = '';
+    }
+  });
+
+  document.addEventListener('input', (ev) => {
+    if (ev.target.matches('[data-asst-input]')) S.asst.text = ev.target.value;
+  });
+
+  document.addEventListener('submit', async (ev) => {
+    if (ev.target.matches('[data-asst-form]')) {
+      ev.preventDefault();
+      await askAssistant();
+    }
+  });
+
+  // Paste screenshot/photo directly into assistant bar
+  document.addEventListener('paste', async (ev) => {
+    if (S.tab !== 'today') return;
+    const items = Array.from(ev.clipboardData?.items || []);
+    const imgItem = items.find((i) => i.type && i.type.startsWith('image/'));
+    if (imgItem) {
+      const file = imgItem.getAsFile();
+      if (file) await uploadPhoto(file);
+    }
+  });
+
+  loadDay().catch((e) => {
+    const root = $('appRoot');
+    if (root) root.innerHTML = `<div class="card"><p class="asst-err">${esc(e.message)}</p></div>`;
+  });
+})();

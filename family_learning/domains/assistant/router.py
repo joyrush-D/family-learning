@@ -1,0 +1,433 @@
+"""M4 Unified Dual-Input Parent Assistant Router (Photo + Voice/Text -> Wrong + Practice -> 1-Click Assign).
+
+Read-only `ask()` (strictly 0-DDL) parses parent photo(s) + voice/text into a crisp preview card
+with 1-click confirm actions executed by `confirm()`.
+"""
+import datetime as dt
+import re
+
+from ...core import storage
+from ...core.config import TZ, load_profiles
+from ...core.db import open_read_only
+from ..growth import camp as camp_mod
+from ..growth import motivation
+from ..learning import records as rec_mod
+from ..learning import tags as tag_mod
+from . import practice_gen, scaffolds
+
+
+class AssistantError(ValueError):
+    def __init__(self, message, status=400, code='invalid_assistant'):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+_SUBJECT_PATTERNS = (
+    ('数学', ('数学', '算术', '口算', '竖式', '退位', '进位', '除法', '乘法', '余数', '分数', '小数', '周长', '面积', '应用题', '方程', '几何', '计算')),
+    ('语文', ('语文', '古诗', '默写', '生字', '词语', '阅读', '作文', '拼音', '错字', '课文', '背诵', '造句', '近义词', '反义词')),
+    ('英语', ('英语', '单词', '拼写', '音标', '语法', '复数', '时态', '听力', '句子', '背词')),
+    ('科学', ('科学', '实验', '自然', '物理', '化学', '生物', '科普')),
+)
+
+
+def detect_subject(text):
+    low = str(text or '').lower()
+    for subj, kws in _SUBJECT_PATTERNS:
+        if any(k in low for k in kws):
+            return subj
+    if scaffolds.extract_english_words(text):
+        return '英语'
+    if re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', str(text or '')):
+        return '数学'
+    return '科目待定'
+
+
+def _clean_short(text, prefix=''):
+    s = re.sub(r'\s+', ' ', str(text or '')).strip(' 。，！？,.!?')
+    if len(s) > 44:
+        s = s[:44] + '…'
+    return f'{prefix}{s}' if prefix and not s.startswith(prefix) else s
+
+
+def ask(cfg, obj):
+    """Strictly read-only (0-DDL) dual-input assistant parsing: accepts text and/or uploaded photo IDs."""
+    if not isinstance(obj, dict):
+        raise AssistantError('请求格式不正确')
+    if set(obj) - {'child_id', 'text', 'attachments'}:
+        raise AssistantError('包含未允许的字段')
+
+    raw = re.sub(r'\s+', ' ', str(obj.get('text') or '')).strip()
+    att_ids = [
+        a for a in (obj.get('attachments') or [])
+        if isinstance(a, str) and storage.HEX32.fullmatch(a)
+    ][:4]
+
+    if not raw and not att_ids:
+        raise AssistantError('拍张试卷照片，或直接语音/打字说一句就行')
+    if len(raw) > 800:
+        raise AssistantError('单次说明请控制在 800 字以内')
+
+    today = cfg.today()
+    conn = open_read_only(cfg.db_path)
+    child = None
+    due_reviews = []
+    uploads_meta = []
+    if conn is not None:
+        try:
+            children = load_profiles(conn, cfg)
+            cid = obj.get('child_id') or ''
+            child = next((p for p in children if p['id'] == cid), None) if cid else (children[0] if children else None)
+            if child is not None:
+                due_reviews = rec_mod.due_family_reviews(conn, child['id'], today, today)
+            if att_ids:
+                umap = storage.list_uploads_map(conn, att_ids)
+                uploads_meta = [umap[i] for i in att_ids if i in umap]
+        finally:
+            conn.close()
+    if child is None:
+        raise AssistantError('这个孩子的档案不存在，请刷新后重新选择', 404, 'child_missing')
+
+    # Read image bytes for vision LLM if photos were attached
+    image_items = []
+    for meta in uploads_meta:
+        if meta.get('mime') in storage.IMAGE_MIMES:
+            try:
+                _, raw_bytes = storage.read_upload(cfg, meta['id'])
+                image_items.append((raw_bytes, meta['mime']))
+            except storage.StorageError:
+                pass
+
+    valid_att_ids = [m['id'] for m in uploads_meta]
+
+    # 1. Evening load lightening / tired / stuck (unless photo explicitly attached)
+    if not valid_att_ids and any(k in raw for k in (
+        '太累', '累了', '有点累', '很累', '好累', '困了', '太晚',
+        '减量', '减点量', '减负', '减压', '少写点', '少做点', '压力大',
+        '写不完', '顺延', '推迟', '延到明天', '不想写', '发脾气', '崩溃', '抗拒', '烦躁', '歇一歇',
+    )):
+        pending_ids = [r['id'] for r in due_reviews if r.get('id')]
+        confirm = None
+        if pending_ids:
+            confirm = {
+                'action': 'defer_due_reviews',
+                'label': f'一键把今日 {len(pending_ids)} 项家庭复习顺延到明天',
+                'payload': {'child_id': child['id'], 'event_ids': pending_ids},
+            }
+        return {
+            'ok': True,
+            'intent': 'lighten_load',
+            'reply': '明白，累了或情绪上来时硬扛最伤内驱力。今晚先保睡眠和亲子关系：挑 1 件最轻松的先试 5 分钟，复习明天再看。',
+            'card': {
+                'kind': 'lighten_plan',
+                'due_review_count': len(due_reviews),
+                'say_to_child': '“我看你今天挺辛苦的，今晚我们不贪多，你挑最顺手的一件先试 5 分钟，复习明天再看。”',
+            },
+            'confirm_action': confirm,
+            'secondary_action': None,
+        }
+
+    # 2. English multisensory word card + practice generation (when no photo or English word focus)
+    en_words = scaffolds.extract_english_words(raw)
+    en_intent = any(k in raw for k in ('记不住', '背不住', '背不下', '单词', '怎么记', '拼不', '拼错'))
+    if en_words and not valid_att_ids and (en_intent or len(raw.split()) <= 3):
+        cards = [scaffolds.english_word_card(w, context=raw) for w in en_words[:3]]
+        gen = practice_gen.generate_practice(cfg, child, '英语', raw)
+        note = '\n'.join([
+            f'题面：英语单词拼读与巩固 {", ".join(c["word"] for c in cards)}',
+            f'音节拆解：{"；".join(c["word"] + " -> " + c["syllables"] for c in cards)}',
+            f'家长原话：{raw}',
+        ])
+        return {
+            'ok': True,
+            'intent': 'english_memory',
+            'reply': f'帮你把「{", ".join(c["word"] for c in cards)}」拆成音节和例句，并准备了 {len(gen["items"])} 道阶梯巩固小练习：',
+            'card': {
+                'kind': 'english_words',
+                'words': cards,
+                'schedule_hint': cards[0]['schedule_hint'],
+                'practice_items': gen['items'],
+                'practice_source': gen['source'],
+            },
+            'confirm_action': {
+                'action': 'save_and_assign_practice',
+                'label': f'存错题并派 {len(gen["items"])} 道巩固题给孩子',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': '英语',
+                    'title': f'错题：英语单词 {", ".join(c["word"] for c in cards)}',
+                    'note': note,
+                    'day': today,
+                    'attachments': valid_att_ids,
+                    'practice_items': gen['items'],
+                },
+            },
+            'secondary_action': {
+                'action': 'save_wrong',
+                'label': '仅存错题本（明天再练）',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': '英语',
+                    'title': f'错题：英语单词 {", ".join(c["word"] for c in cards)}',
+                    'note': note,
+                    'day': today,
+                    'attachments': valid_att_ids,
+                },
+            },
+        }
+
+    # 3. Math prerequisite concept explanation (when explicitly asking how to explain, no photo)
+    math_help = any(k in raw for k in ('听不懂', '不明白', '不会讲', '怎么讲', '概念', '原理', '卡壳', '理解不了'))
+    subj = detect_subject(raw)
+    if math_help and not valid_att_ids and (subj == '数学' or any(k in raw for k in ('退位', '进位', '余数', '分数', '周长', '面积', '小数', '应用题'))):
+        card = scaffolds.math_concept_card(raw)
+        gen = practice_gen.generate_practice(cfg, child, '数学', raw)
+        card['practice_items'] = gen['items']
+        return {
+            'ok': True,
+            'intent': 'math_concept',
+            'reply': f'「{card["concept"]}」卡住时别急着硬刷题，先退回一步讲清前置概念，再派 {len(gen["items"])} 道超小步热身题：',
+            'card': card,
+            'confirm_action': {
+                'action': 'save_and_assign_practice',
+                'label': f'记下卡点并派 {len(gen["items"])} 道热身题给孩子',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': '数学',
+                    'title': f'错题：{card["concept"]}',
+                    'note': f'卡点：{raw}\n前置铺垫：{card["prereq_name"]}',
+                    'day': today,
+                    'attachments': [],
+                    'practice_items': gen['items'],
+                },
+            },
+            'secondary_action': {
+                'action': 'save_progress',
+                'label': '只记一条概念观察',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': '数学',
+                    'title': f'概念小步：{card["concept"]}',
+                    'note': f'卡点：{raw}\n前置铺垫：{card["prereq_name"]}',
+                    'day': today,
+                    'category': '学习进展',
+                },
+            },
+        }
+
+    # 4. Positive progress / praise / autonomy (when no photo or explicitly praising)
+    prog_kws = ('全对', '背完', '背会', '做对了', '独立完成', '进步', '主动', '表扬', '夸', '很专注', '搭了', '画了', '读了', '自己发现', '订正好')
+    wrong_kws = ('错题', '错了', '算成', '写成', '错字', '漏写', '漏加', '写反', '不会做', '答错', '忘进位', '忘退位', '没写对', '出题', '巩固', '试卷', '练习')
+    is_wrong = bool(valid_att_ids) or any(k in raw for k in wrong_kws)
+    is_progress = (not is_wrong) and any(k in raw for k in prog_kws)
+
+    if is_progress:
+        is_interest = any(k in raw for k in ('绘本', '科普', '画了', '搭了', '手工', '实验', '运动', '探索', '兴趣'))
+        cat = '兴趣' if is_interest else '学习进展'
+        title = _clean_short(raw)
+        praise = (
+            f'“我注意到你刚才在【{subj}】上「{title}」，愿意自己动脑坚持下来，这份踏实劲儿特别棒！”'
+            if subj != '科目待定'
+            else f'“我看到你刚才「{title}」，把每一步稳稳做好比考多少分都更可贵！”'
+        )
+        return {
+            'ok': True,
+            'intent': 'record_progress',
+            'reply': f'太好了！已整理成【{subj}】的{"自主探索" if is_interest else "学习进展"}，送你一句可以直接对孩子说的过程型肯定：',
+            'card': {
+                'kind': 'draft_progress',
+                'subject': subj,
+                'category': cat,
+                'title': title,
+                'praise_script': praise,
+            },
+            'confirm_action': {
+                'action': 'save_progress',
+                'label': '确认记入学习进展（同步点亮孩子成长墙）',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': subj,
+                    'title': title,
+                    'note': raw,
+                    'day': today,
+                    'category': cat,
+                    'attachments': valid_att_ids,
+                },
+            },
+            'secondary_action': None,
+        }
+
+    # 5. CORE M4 LOOP: Photo(s) + Voice/Text -> Wrong Draft + 2-3 Progressive Practice Questions -> 1-Click Assign!
+    if is_wrong or re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', raw) or subj != '科目待定':
+        gen = practice_gen.generate_practice(cfg, child, subj, raw, image_items=image_items)
+        final_subj = gen['subject']
+        title = gen['wrong_title']
+        tags = [t['name'] for t in tag_mod.extract_tags(final_subj, title, gen['wrong_summary'])[:2]]
+        note_lines = [f'题面与情况：{gen["wrong_summary"]}']
+        if valid_att_ids:
+            note_lines.append(f'原图：已附 {len(valid_att_ids)} 张试卷/作业照片')
+        note = '\n'.join(note_lines)
+        return {
+            'ok': True,
+            'intent': 'wrong_and_practice',
+            'reply': (
+                f'听懂了！已帮你整理好【{final_subj}】错题'
+                f'{"（已附 " + str(len(valid_att_ids)) + " 张原试卷图）" if valid_att_ids else ""}'
+                f'，并配套出了 {len(gen["items"])} 道由易到难的「改进巩固新题」（参考答案仅家长可见）：'
+            ),
+            'card': {
+                'kind': 'wrong_practice',
+                'subject': final_subj,
+                'title': title,
+                'summary': gen['wrong_summary'],
+                'encouragement': gen['encouragement'],
+                'tags': tags,
+                'attachments': uploads_meta,
+                'practice_items': gen['items'],
+                'practice_source': gen['source'],
+                'fsrs_hint': '保存后自动纳入优先巩固队列（建议 +1天 轻复测）',
+            },
+            'confirm_action': {
+                'action': 'save_and_assign_practice',
+                'label': f'存错题并派这 {len(gen["items"])} 道巩固题给孩子',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': final_subj,
+                    'title': title,
+                    'note': note,
+                    'day': today,
+                    'attachments': valid_att_ids,
+                    'practice_items': gen['items'],
+                },
+            },
+            'secondary_action': {
+                'action': 'save_wrong',
+                'label': '先存错题，巩固题明天再练',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': final_subj,
+                    'title': title,
+                    'note': note,
+                    'day': today,
+                    'attachments': valid_att_ids,
+                },
+            },
+        }
+
+    # Gentle fallback
+    return {
+        'ok': True,
+        'intent': 'clarify',
+        'reply': '我听到了！你可以直接点 📷 拍张试卷照，或试试下面这几种说法：',
+        'card': {
+            'kind': 'quick_hints',
+            'examples': [
+                '数学 42-15 算成 37 了，忘退位',
+                '英语单词 library 记不住',
+                '数学退位减法听不懂怎么讲',
+                '今天自己主动背完了古诗',
+                '今晚孩子有点累，帮我减点量',
+            ],
+        },
+        'confirm_action': None,
+        'secondary_action': None,
+    }
+
+
+def confirm(cfg, obj):
+    """Execute one explicit parent-confirmed assistant action atomically through guarded stores."""
+    if not isinstance(obj, dict):
+        raise AssistantError('确认请求格式不正确')
+    action = obj.get('action', '')
+    payload = obj.get('payload')
+    req_key = str(obj.get('request_key') or '').strip()[:80]
+    if not isinstance(payload, dict):
+        raise AssistantError('缺少操作内容')
+
+    cid = payload.get('child_id') or ''
+    conn = open_read_only(cfg.db_path)
+    child = None
+    if conn is not None:
+        try:
+            child = next((p for p in load_profiles(conn, cfg) if p['id'] == cid), None)
+        finally:
+            conn.close()
+    if child is None:
+        raise AssistantError('这个孩子的档案不存在，请刷新后重新选择', 404, 'child_missing')
+
+    today = cfg.today()
+    if action == 'save_and_assign_practice':
+        saved = rec_mod.save_record(cfg, child, dict(
+            day=payload.get('day') or today,
+            category='学习进展',
+            subject=payload.get('subject') or '科目待定',
+            title=payload.get('title') or '错题记录',
+            note=payload.get('note') or '',
+            source=rec_mod.WRONG_SOURCE,
+            attachments=payload.get('attachments') or [],
+            request_key=req_key,
+        ))
+        pset = camp_mod.assign_practice_set(
+            cfg, child,
+            record_id=saved['record_id'],
+            subject=payload.get('subject') or '科目待定',
+            title=payload.get('title') or '巩固小练习',
+            day=payload.get('day') or today,
+            items=payload.get('practice_items') or [],
+            uploads=payload.get('attachments') or [],
+            request_key=(req_key + ':pset') if req_key else '',
+        )
+        return dict(
+            ok=True, action=action,
+            record_id=saved['record_id'],
+            practice_set_id=pset['practice_set_id'],
+            message='已存进错题本（带原图），并把巩固新题派到孩子「成长营地」啦！孩子打开就能一步步练。',
+        )
+
+    if action in ('save_wrong', 'save_progress'):
+        saved = rec_mod.save_record(cfg, child, dict(
+            day=payload.get('day') or today,
+            category='学习进展' if action == 'save_wrong' else (payload.get('category') or '学习进展'),
+            subject=payload.get('subject') or '科目待定',
+            title=payload.get('title') or '',
+            note=payload.get('note') or '',
+            source=rec_mod.WRONG_SOURCE if action == 'save_wrong' else '家长网页记录',
+            attachments=payload.get('attachments') or [],
+            request_key=req_key,
+        ))
+        return dict(
+            ok=True, action=action, record_id=saved['record_id'],
+            message='已存进错题本（自动纳入复习优先级）。' if action == 'save_wrong' else '已记入学习进展，并同步点亮孩子成长墙！',
+        )
+
+    if action == 'defer_due_reviews':
+        res = rec_mod.defer_reviews_to_tomorrow(cfg, child, payload.get('event_ids') or [])
+        return dict(
+            ok=True, action=action, deferred=res['deferred'], next_day=res['next_day'],
+            message=f'已将 {res["deferred"]} 项家庭复习顺延到明天（{res["next_day"]}），今晚安心休息。',
+        )
+
+    raise AssistantError('不支持的确认操作')
+
+
+def child_helper_reply(text):
+    """Child-safe read-only helper: English syllable/TTS or Math life-analogy step-back."""
+    raw = re.sub(r'\s+', ' ', str(text or '')).strip()
+    if not raw:
+        raise AssistantError('写一个记不住的英语单词，或者一个有点糊涂的数学概念，我来陪你想！')
+    if len(raw) > 120:
+        raise AssistantError('每次发一个词或一句简短问题就好啦')
+    words = scaffolds.extract_english_words(raw)
+    if words:
+        card = scaffolds.english_word_card(words[0])
+        return {
+            'ok': True, 'intent': 'english_word',
+            'reply': f'把「{card["word"]}」切成小块来记会轻松很多，点一下喇叭跟着读两遍吧！',
+            'card': card,
+        }
+    card = scaffolds.math_concept_card(raw)
+    return {
+        'ok': True, 'intent': 'math_concept',
+        'reply': f'没关系，遇到「{card["concept"]}」卡壳很正常！我们先退回一小步，用生活里的小例子热热身：',
+        'card': card,
+    }

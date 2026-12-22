@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>我的成长营地</title>
+  <link rel="stylesheet" href="/child/child.css">
+</head>
+<body>
+  <header class="camp-head">
+    <div class="camp-head-inner">
+      <div class="camp-brand">🌱 <span id="childTitle">我的成长营地</span></div>
+      <nav class="camp-tabs" id="campTabs" hidden>
+        <button type="button" class="camp-tab is-active" data-tab="practice">今日练习</button>
+        <button type="button" class="camp-tab" data-tab="helper">学习小伙伴</button>
+        <button type="button" class="camp-tab" data-tab="wall">我的成长墙</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="camp-shell" id="campRoot">
+    <div class="camp-card camp-center">正在打开你的专属成长营地…</div>
+  </main>
+
+  <div id="campToast" class="camp-toast" role="status" aria-live="polite" hidden></div>
+  <script src="/child/child.js"></script>
+</body>
+</html>

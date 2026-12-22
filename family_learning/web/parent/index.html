@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>一起成长 · 家庭学习助手</title>
+  <link rel="stylesheet" href="/parent.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span class="brand-name">一起成长</span>
+        <div id="childSwitcher" class="child-switcher" role="group" aria-label="切换孩子"></div>
+      </div>
+      <nav class="nav-tabs" aria-label="主导航">
+        <button type="button" class="nav-tab is-active" data-tab="today">今天</button>
+        <button type="button" class="nav-tab" data-tab="learning">错题与巩固</button>
+        <button type="button" class="nav-tab" data-tab="settings">营地与设置</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell" id="appRoot">
+    <div class="loading-box">正在加载今日成长画布…</div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/parent.js"></script>
+</body>
+</html>
