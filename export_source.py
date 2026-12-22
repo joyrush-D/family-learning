@@ -13,7 +13,7 @@ import stat
 import tempfile
 import zipfile
 
-from family_backup import copy_hash, no_links, DOCUMENTS
+from family_learning.core.backup import copy_hash, no_links, DOCUMENTS
 
 
 def _allowed_public_file(name):
@@ -62,8 +62,8 @@ def public_files(root):
         if not path.is_file():
             raise ValueError('A listed public source file is missing')
         names.append(name)
-    if len(names) != len(set(names)) or not {'.gitignore', 'LICENSE', 'vendor/THREE-LICENSE.txt'} <= set(names):
-        raise ValueError('Duplicate entries or missing project/third-party license')
+    if len(names) != len(set(names)) or not {'.gitignore', 'LICENSE'} <= set(names):
+        raise ValueError('Duplicate entries or missing project license')
     return sorted(names)
 
 
