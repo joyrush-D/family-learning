@@ -34,11 +34,12 @@
 .study-autonomy-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px}
 .study-autonomy-head h3{margin:0}
 .study-autonomy-current{margin:8px 0 10px;padding:10px 14px;border-radius:12px;background:#e8f2e4;color:#24503f;font-weight:600;font-size:.9rem}
-.victory-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
-.victory-card{background:var(--paper);border:1px solid var(--line);border-radius:20px;padding:18px 20px;box-shadow:var(--shadow)}
+.victory-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:16px;min-width:0;max-width:100%}
+.victory-card{min-width:0;max-width:100%;overflow-wrap:anywhere;background:var(--paper);border:1px solid var(--line);border-radius:20px;padding:18px 20px;box-shadow:var(--shadow)}
 .victory-card.is-retest_win{border-color:#8cb89b;background:#f7fcf5}
 .victory-card.is-interest_spark{border-color:#e2c690;background:#fffcf4}
 .victory-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .victory-card h3{margin:0 0 8px;font-size:1.05rem}
 .victory-encourage{margin:0;font-size:.88rem;color:var(--muted)}
-@media(max-width:650px){.camp-mood-strip{padding:16px}.victory-grid{grid-template-columns:1fr}.camp-tool-btn{flex:1 1 auto}.camp-help-row button{width:100%}}
+@media(max-width:850px){.victory-grid{grid-template-columns:1fr}}
+@media(max-width:650px){.camp-mood-strip{padding:16px}.camp-tool-btn{flex:1 1 auto}.camp-help-row button{width:100%}}
