@@ -28,21 +28,26 @@ async function api(path, body, options = {}) {
 const guided={sequence:0,applied:0,sessions:[],selected:null,loaded:false,loading:false,busy:false,hint:null,hintBusy:false,pending:null,drafts:new Map(),writing:false,conflict:false};
 const study = {snapshot:null,day:'',readAt:0,loading:false,busy:false,pending:null,editor:null,add:{},conflict:false};
 let campArea = null;
+const mot = {busy:false, focusOne:null, pauseEnd:0, pauseTimer:null, microHint:''};
 const studyItem = id => study.snapshot?.items.find(item => String(item.id) === String(id));
 const today = () => state?.today || new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const minuteText = n => n === null || n === undefined ? '未记录' : n + ' 分钟';
 function showArea(area, focus=false) {
   if(guided.selected){renderGuide(false);return}
-  campArea = state?.study_enabled ? area : 'reading';
-  if (!state?.study_enabled) { window.FamilyHomework?.clear(); study.snapshot=null; $('study-items').replaceChildren(); $('study-summary').replaceChildren(); $('study-editor').replaceChildren(); }
-  $('camp-tabs').hidden = !state?.study_enabled;
+  campArea = (area === 'study' && !state?.study_enabled) ? 'reading' : area;
+  if (!state?.study_enabled) { window.FamilyHomework?.clear(); study.snapshot=null; $('study-items').replaceChildren(); $('study-summary').replaceChildren(); $('study-editor').replaceChildren(); $('study-focus-bar').hidden=true; $('study-autonomy').hidden=true; }
+  $('study-tab').hidden = !state?.study_enabled;
+  $('camp-tabs').hidden = false;
+  $('camp-mood-strip').hidden = (campArea === 'reading' && !!selected);
   $('study-tab').setAttribute('aria-pressed',String(campArea === 'study'));
   $('reading-tab').setAttribute('aria-pressed',String(campArea === 'reading'));
+  $('growth-tab').setAttribute('aria-pressed',String(campArea === 'growth'));
   $('child-study').hidden = campArea !== 'study';
+  $('camp-growth').hidden = campArea !== 'growth';
   $('journey').hidden = campArea !== 'reading' || !!selected;
   $('workshop').hidden = campArea !== 'reading' || !selected;
   if (campArea === 'study' && !study.snapshot && !study.loading) readStudy();
-  if (focus) (campArea === 'study' ? $('study-title') : selected ? $('work-title') : $('books-title')).scrollIntoView({block:'nearest'});
+  if (focus) (campArea === 'study' ? $('study-title') : campArea === 'growth' ? $('growth-wall-title') : selected ? $('work-title') : $('books-title')).scrollIntoView({block:'nearest'});
 }
 function studyStatus(text, error=false) {
   message(text,error,'study-status');
@@ -83,10 +88,20 @@ function studyRequirementHTML(item) {
   const next = item.source_task_next_action !== item.source_task_action ? item.source_task_next_action : '', label = next ? '要求：' : '<strong>要做：</strong>';
   return `${next?`<p class="study-requirement"><strong>要做：</strong>${esc(next)}</p>`:''}${lines.length?`<div class="study-requirement">${label}${lines.length > 1?`<ul class="study-requirement-lines">${lines.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`:`<p class="study-requirement-lines">${esc(lines[0])}</p>`}</div>`:''}`;
 }
-function studyCard(item) {
+function studyTimeInsight(item) {
+  const p = Number(item.planned_minutes), a = item.actual_minutes === null || item.actual_minutes === undefined ? null : Number(item.actual_minutes);
+  if (!(p > 0) || a === null || Number.isNaN(a)) return '';
+  if (a <= p) return `<p class="study-insight">✦ 预计 ${esc(p)} 分钟，实际用了 ${esc(a)} 分钟，节奏掌握得很稳！</p>`;
+  if (a <= p * 1.4) return `<p class="study-insight">✦ 预计 ${esc(p)} 分钟，实际用了 ${esc(a)} 分钟，估时越来越准了。</p>`;
+  return `<p class="study-insight">✦ 预计 ${esc(p)} 分钟，实际用了 ${esc(a)} 分钟——啃下硬骨头多花点时间很正常。</p>`;
+}
+function studyCard(item, opts = {}) {
   const running = item.status === 'running', finished = item.status === 'finished', active = !!study.snapshot.active_item;
   const waiting = item.result_actor === 'child' && !!item.result;
-  return `<article class="study-card ${running?'is-running':''}" data-study-item="${esc(item.id)}" tabindex="-1"><div class="study-card-heading"><div><p class="small">${esc(item.subject || '功课')}${waiting?' · 我的自述，待家长核对':''}</p><h3>${esc(item.title)}</h3></div>${running?'<span class="chip">正在做</span>':''}</div>${studyRequirementHTML(item)}${studyDays(item)?`<p class="small">${esc(studyDays(item))}</p>`:''}<div class="study-time-row"><span>预计 <strong>${item.planned_minutes === null?'待填写':esc(item.planned_minutes)+' 分钟'}</strong></span><span>实际 <strong>${esc(minuteText(item.actual_minutes))}</strong>${item.time_source==='manual'?' · 补录':''}</span>${running?`<span>当前计时 <strong class="running-clock" data-study-clock="${esc(item.id)}">${studyClock(item)}</strong> <span class="small">分:秒</span></span>`:''}</div>${item.result?`<p>${waiting?'我说：':'已记录：'}${esc(item.result)}${item.assistance?' · '+esc(item.assistance):''}</p>`:item.status==='paused'?'<p class="small">已暂停</p>':''}${window.FamilyHomework?.reportHTML(item.report,id=>new URL('upload/'+id,base).href)||''}${item.note?`<p class="study-requirement">${esc(item.note)}</p>`:''}${item.time_needs_review?'<p class="notice error">计时可能包含离开或跨日时间，请与家长核对后补录实际分钟。</p>':''}${!item.editable?'<p class="small">家长已确认或搁置，这里只作回看；需要调整时请告诉家长。</p>':`<div class="study-actions">${running?`<button data-study-action="pause" data-id="${esc(item.id)}" class="primary">暂停休息</button>`:!finished || item.result !== '完成'?`<button data-study-action="start" data-id="${esc(item.id)}" class="primary" ${study.day!==today()||active?'disabled':''}>${item.status==='paused'||finished?'继续这项':'开始这项'}</button>`:''}<button data-study-edit="finish" data-id="${esc(item.id)}">${finished?'补充结果':'我做得怎么样'}</button><button data-study-edit="item" data-id="${esc(item.id)}">改预计</button><button data-study-edit="manual" data-id="${esc(item.id)}">补记用时</button></div>`}${running?'<p class="small">关闭网页还会继续计时。离开前点“暂停休息”。</p>':''}</article>`;
+  const microMin = state?.motivation?.micro_start_minutes || 5;
+  const canPickFirst = !!opts.canPickFirst && item.editable && !running && item.result !== '完成' && study.day === today();
+  const isPicked = !!opts.isPicked && item.editable && item.result !== '完成';
+  return `<article class="study-card ${running?'is-running':''} ${isPicked?'is-picked':''}" data-study-item="${esc(item.id)}" tabindex="-1"><div class="study-card-heading"><div><p class="small">${esc(item.subject || '功课')}${waiting?' · 我的自述，待家长核对':''}${isPicked?' · 我选先做这项':''}</p><h3>${esc(item.title)}</h3></div>${running?'<span class="chip">正在做</span>':isPicked?'<span class="chip is-pick-chip">先做这项</span>':''}</div>${studyRequirementHTML(item)}${studyDays(item)?`<p class="small">${esc(studyDays(item))}</p>`:''}<div class="study-time-row"><span>预计 <strong>${item.planned_minutes === null?'待填写':esc(item.planned_minutes)+' 分钟'}</strong></span><span>实际 <strong>${esc(minuteText(item.actual_minutes))}</strong>${item.time_source==='manual'?' · 补录':''}</span>${running?`<span>当前计时 <strong class="running-clock" data-study-clock="${esc(item.id)}">${studyClock(item)}</strong> <span class="small">分:秒</span></span>`:''}</div>${finished?studyTimeInsight(item):''}${item.result?`<p>${waiting?'我说：':'已记录：'}${esc(item.result)}${item.assistance?' · '+esc(item.assistance):''}</p>`:item.status==='paused'?'<p class="small">已暂停</p>':''}${window.FamilyHomework?.reportHTML(item.report,id=>new URL('upload/'+id,base).href)||''}${item.note?`<p class="study-requirement">${esc(item.note)}</p>`:''}${item.time_needs_review?'<p class="notice error">计时可能包含离开或跨日时间，请与家长核对后补录实际分钟。</p>':''}${!item.editable?'<p class="small">家长已确认或搁置，这里只作回看；需要调整时请告诉家长。</p>':`<div class="study-actions">${running?`<button data-study-action="pause" data-id="${esc(item.id)}" class="primary">暂停休息</button>`:!finished || item.result !== '完成'?`<button data-study-action="start" data-id="${esc(item.id)}" class="primary" ${study.day!==today()||active?'disabled':''}>${item.status==='paused'||finished?'继续这项':'开始这项'}</button><button type="button" data-micro-start="${esc(item.id)}" ${study.day!==today()||active?'disabled':''}>先试 ${esc(microMin)} 分钟</button>`:''}${canPickFirst?`<button type="button" data-pick-first="${esc(item.id)}">排到第一先做</button>`:''}<button data-study-edit="finish" data-id="${esc(item.id)}">${finished?'补充结果':'我做得怎么样'}</button><button data-study-edit="item" data-id="${esc(item.id)}">改预计</button><button data-study-edit="manual" data-id="${esc(item.id)}">补记用时</button></div>`}${running?'<p class="small">关闭网页还会继续计时。离开前点“暂停休息”。</p>':''}</article>`;
 }
 function renderStudyEditor() {
   const editor = study.editor, item = editor && studyItem(editor.id);
@@ -100,11 +115,44 @@ function renderStudy() {
   const data = study.snapshot;
   $('study-date').value = study.day || today(); $('study-date').max = today();
   $('study-title').textContent = study.day === today() ? '今天要做什么' : '回看这天的功课';
-  if (!data) { $('study-summary').replaceChildren(); $('study-items').replaceChildren(); $('study-add').hidden = true; lockStudy(); return; }
+  if (!data) { $('study-summary').replaceChildren(); $('study-focus-bar').hidden = true; $('study-items').replaceChildren(); $('study-add').hidden = true; $('study-autonomy').hidden = true; lockStudy(); return; }
   const d = data.day, s = data.summary, otherActive = data.active_item && data.active_item.day !== d.day;
+  const focusId = state?.motivation?.checkin?.focus_item_id || '';
+  const sorted = [...data.items].sort((a,b) =>
+    Number(b.status==='running') - Number(a.status==='running')
+    || Number(String(b.id)===String(focusId) && b.result!=='完成') - Number(String(a.id)===String(focusId) && a.result!=='完成')
+    || Number(b.editable && b.result!=='完成') - Number(a.editable && a.result!=='完成')
+    || Number(b.editable) - Number(a.editable));
+  const unfinished = sorted.filter(i => i.editable && i.result !== '完成');
+  const isToday = study.day === today();
+  if (mot.focusOne === null) mot.focusOne = !!(state?.motivation?.focus_first_mode);
+  const canFocusOne = isToday && unfinished.length >= 2;
+  const activeFocusOne = canFocusOne && !!mot.focusOne;
+  const visibleItems = activeFocusOne ? [unfinished[0]] : sorted;
+  const hiddenCount = Math.max(0, sorted.length - visibleItems.length);
   $('study-summary').innerHTML = `${otherActive?`<p class="notice error">${esc(data.active_item.day)} 的“${esc(data.active_item.title)}”还在计时。<br><button type="button" data-study-day="${esc(data.active_item.day)}">打开那天，暂停并核对</button></p>`:''}<div class="study-summary"><span>${esc(s.unfinished_count ?? data.items.filter(i=>i.result!=='完成').length)} 项尚需跟进</span>${d.stop_time?`<span>停止学习 <strong>${esc(d.stop_time)}</strong></span>`:''}${d.bed_time?`<span>准备睡觉 <strong>${esc(d.bed_time)}</strong></span>`:''}</div>${s.warning?`<p class="notice error">${esc(s.warning)}</p>`:''}`;
-  $('study-items').innerHTML = studySubjectSections([...data.items].sort((a,b) => Number(b.status==='running')-Number(a.status==='running') || Number(b.editable)-Number(a.editable))) || '<p class="empty">今天还没有功课记录。先说一项要做的事吧。</p>';
-  $('study-add').hidden = study.day !== today();
+  if (canFocusOne) {
+    $('study-focus-bar').hidden = false;
+    $('study-focus-bar').innerHTML = activeFocusOne
+      ? `<span>🌱 轻启动聚焦：先专心看眼前这 1 件事，其余 ${esc(hiddenCount)} 项先收起来，不用着急。</span><button type="button" data-focus-toggle="all">展开全部 ${esc(sorted.length)} 项</button>`
+      : `<span>现在展开了全部 ${esc(sorted.length)} 项功课；觉得多时可以切回只看 1 件事。</span><button type="button" data-focus-toggle="one">一次只看 1 件事</button>`;
+  } else {
+    $('study-focus-bar').hidden = true;
+    $('study-focus-bar').replaceChildren();
+  }
+  const topId = unfinished[0]?.id || '';
+  if (activeFocusOne) {
+    $('study-items').innerHTML = visibleItems.map(item => studyCard(item, {isPicked: String(item.id) === String(focusId), canPickFirst: false})).join('');
+  } else if (sorted.length) {
+    const groups = new Map();
+    for (const item of visibleItems) { const k = String(item.subject || '').trim() || '科目待定'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(item); }
+    $('study-items').innerHTML = [...groups].sort(([a],[b]) => Number(a==='科目待定')-Number(b==='科目待定')).map(([k,list]) =>
+      `<section class="study-subject" data-subject="${esc(k)}"><h3 class="study-subject-title">${esc(k)} · ${list.length}</h3>${list.map(item => studyCard(item, {isPicked: String(item.id) === String(focusId), canPickFirst: canFocusOne && String(item.id) !== String(topId)})).join('')}</section>`).join('');
+  } else {
+    $('study-items').innerHTML = '<p class="empty">今天还没有功课记录。先说一项要做的事吧。</p>';
+  }
+  $('study-add').hidden = !isToday;
+  renderAutonomyCard(isToday);
   for (const [name,value] of Object.entries(study.add)) if ($('study-add').elements[name]) $('study-add').elements[name].value = value;
   renderStudyEditor(); lockStudy(); tickStudy();
 }
@@ -117,7 +165,7 @@ function lockStudy() {
   }
   const submit = $('study-edit-form')?.querySelector('[type="submit"]');
   if (submit) submit.disabled = locked || study.conflict || !studyItem(study.editor?.id)?.editable;
-  for (const id of ['study-tab','reading-tab','logout','refresh']) $(id).disabled = locked || loading;
+  for (const id of ['study-tab','reading-tab','growth-tab','logout','refresh']) $(id).disabled = locked || loading;
 }
 function verifyStudy(data, day) {
   if (data?.ok !== true || data.day?.day !== day || !Array.isArray(data.items) || !data.summary || data.items.some(item=>!item || typeof item.id!=='string' || typeof item.title!=='string' || !Number.isInteger(item.version) || typeof item.editable!=='boolean')) throw Error('功课回执暂时无法核对');
@@ -152,7 +200,8 @@ async function saveStudy() {
     study.pending=null; study.conflict=false; study.editor=null;
     if (request.path==='study/item' && !request.body.id) { study.add={}; $('study-add').reset(); }
     study.snapshot=result; study.readAt=Date.now(); renderStudy();
-    studyStatus(request.body.action==='finish'?'已告诉家长。这是你的自述，等家长一起核对。':'已保存。');
+    studyStatus(request.body.action==='finish'?'已告诉家长。这是你的自述，等家长一起核对。':mot.microHint||'已保存。');
+    mot.microHint='';
     const savedItem = request.body.id || result.items.find(item => item.title===request.body.title)?.id;
     [...$('study-items').querySelectorAll('[data-study-item]')].find(node=>node.dataset.studyItem===savedItem)?.focus({preventScroll:true});
   } catch (err) { if(generation!==identityGeneration)return;
@@ -166,8 +215,112 @@ async function saveStudy() {
   } finally { if(generation!==identityGeneration)return; study.busy=false; lockStudy(); const retry=$('study-status').querySelector('button'); if (retry && study.pending) retry.disabled=false; }
 }
 function hideSession() {
-  $('guided-home').hidden=true;  $('login').hidden=false; $('journey').hidden=true; $('workshop').hidden=true; $('child-study').hidden=true; $('camp-tabs').hidden=true; $('logout').hidden=true;
+  $('guided-home').hidden=true; $('login').hidden=false; $('journey').hidden=true; $('workshop').hidden=true; $('child-study').hidden=true; $('camp-growth').hidden=true; $('camp-tabs').hidden=true; $('camp-mood-strip').hidden=true; $('logout').hidden=true;
   message('请使用家长给你的专属邀请进入营地。');
+}
+function renderMotivation() {
+  const m = state?.motivation;
+  if (!m) { $('camp-mood-strip').hidden = true; return; }
+  $('camp-welcome-cue').textContent = m.welcome_cue || '一次只做一件小事，卡住了随时歇一会儿。';
+  $('camp-help-prompt').textContent = m.help_prompt || '卡住了可以告诉家长，一起想办法。';
+  const ck = m.checkin || {};
+  $('camp-mood-pills').innerHTML = (m.mood_options || []).map(o =>
+    `<button type="button" class="camp-mood-pill ${ck.mood===o.value?'is-on':''}" data-camp-mood="${esc(o.value)}" aria-pressed="${ck.mood===o.value}">${esc(o.label)}</button>`).join('');
+  const replyParts = [];
+  if (ck.mood_reply) replyParts.push(ck.mood_reply);
+  if (ck.pause_count > 0) replyParts.push(`今天已用暂停键放松 ${ck.pause_count} 次`);
+  if ((ck.help_requests || []).length > 0) replyParts.push(`已通知家长搭把手（${ck.help_requests.length} 次）`);
+  $('camp-mood-reply').textContent = replyParts.join(' · ');
+  $('growth-tab').textContent = m.victory_count ? `我的成长墙 (${m.victory_count})` : '我的成长墙';
+  $('growth-count').textContent = m.victory_count ? `已留下 ${m.victory_count} 个成长脚印` : '';
+  $('growth-note').textContent = m.growth_note || '';
+  const wins = m.victories || [];
+  $('growth-victories').innerHTML = wins.length
+    ? wins.map(w => `<article class="victory-card is-${esc(w.kind)}" data-victory="${esc(w.id)}"><div class="victory-head"><span class="chip">${esc(w.badge_label)}</span><span class="small">${esc([w.subject, w.day].filter(Boolean).join(' · '))}</span></div><h3>${esc(w.title)}</h3><p class="victory-encourage">${esc(w.encouragement)}</p></article>`).join('')
+    : '<div class="empty"><strong>成长墙已经为你准备好了</strong><p>每次订正错题、重新试对一题、或记下自己的探索发现，都会在这里长出新的脚印。</p></div>';
+  renderAutonomyCard(study.day === today() || !study.day);
+}
+function renderAutonomyCard(isToday) {
+  const m = state?.motivation;
+  if (!m || !state?.study_enabled || !isToday || !!study.editor) { $('study-autonomy').hidden = true; return; }
+  $('study-autonomy').hidden = false;
+  const saved = m.checkin?.autonomy_explore || '';
+  $('autonomy-saved-chip').hidden = !saved;
+  $('autonomy-current').hidden = !saved;
+  if (saved) $('autonomy-current').textContent = `今天我留给自己的小探索：${saved}`;
+  const pills = [...new Set([m.autonomy_pick, ...(m.autonomy_suggestions || [])].filter(Boolean))];
+  $('autonomy-pills').innerHTML = pills.map(p => `<button type="button" class="camp-mood-pill ${saved===p?'is-on':''}" data-autonomy-pill="${esc(p)}">${esc(p)}</button>`).join('');
+}
+function startPauseBreath() {
+  clearInterval(mot.pauseTimer);
+  mot.pauseEnd = Date.now() + 180000;
+  $('camp-pause-box').hidden = false;
+  const paint = () => {
+    const left = Math.max(0, Math.ceil((mot.pauseEnd - Date.now()) / 1000));
+    $('camp-pause-clock').textContent = `${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}`;
+    if (left <= 0) { clearInterval(mot.pauseTimer); mot.pauseTimer = null; $('camp-pause-clock').textContent = '歇好啦'; }
+  };
+  paint();
+  mot.pauseTimer = setInterval(paint, 1000);
+}
+async function sendCheckin(payload, onDone) {
+  if (mot.busy || !state) return;
+  const generation = identityGeneration;
+  mot.busy = true;
+  try {
+    const res = await api('motivation/checkin', {...payload, request_key: key()});
+    if (generation !== identityGeneration) return;
+    if (res.motivation) state.motivation = res.motivation;
+    renderMotivation();
+    if (campArea === 'study' && study.snapshot) renderStudy();
+    if (onDone) onDone(res);
+  } catch (err) {
+    if (generation !== identityGeneration) return;
+    if (err.status === 401) hideSession();
+    else message(err.message + ' 可以稍后再试。', true);
+  } finally {
+    if (generation === identityGeneration) mot.busy = false;
+  }
+}
+function wireMotivation() {
+  $('growth-tab').onclick = () => showArea('growth', true);
+  $('camp-mood-pills').onclick = e => {
+    const b = e.target.closest('[data-camp-mood]'); if (!b) return;
+    sendCheckin({kind: 'mood', mood: b.dataset.campMood});
+  };
+  $('camp-pause-btn').onclick = () => {
+    startPauseBreath();
+    sendCheckin({kind: 'pause', text: '使用暂停键歇 3 分钟'});
+  };
+  $('camp-pause-done').onclick = () => {
+    clearInterval(mot.pauseTimer); mot.pauseTimer = null; $('camp-pause-box').hidden = true;
+  };
+  $('camp-help-btn').onclick = () => {
+    const box = $('camp-help-box');
+    box.hidden = !box.hidden;
+    if (!box.hidden) $('camp-help-input').focus();
+  };
+  $('camp-help-cancel').onclick = () => { $('camp-help-box').hidden = true; };
+  $('camp-help-box').onsubmit = e => {
+    e.preventDefault();
+    const text = $('camp-help-input').value.trim();
+    sendCheckin({kind: 'help_request', text}, () => {
+      $('camp-help-input').value = '';
+      $('camp-help-box').hidden = true;
+      message('已告诉家长，等一会一起看，不用一个人硬扛。');
+    });
+  };
+  $('autonomy-pills').onclick = e => {
+    const b = e.target.closest('[data-autonomy-pill]'); if (!b) return;
+    $('autonomy-input').value = b.dataset.autonomyPill;
+    sendCheckin({kind: 'autonomy_explore', text: b.dataset.autonomyPill});
+  };
+  $('autonomy-form').onsubmit = e => {
+    e.preventDefault();
+    const text = $('autonomy-input').value.trim();
+    if (!text) { $('autonomy-input').focus(); return; }
+    sendCheckin({kind: 'autonomy_explore', text}, () => { $('autonomy-input').value = ''; });
+  };
 }
 function wireStudy() {
   $('study-report-material').onclick=()=>{if(!state?.study_enabled||study.busy||study.pending||operation||recorder||micPending)return;const day=study.day;window.FamilyHomework.open({key:'child:'+identityGeneration+':'+day,child:true,day,child_name:state.child?.name||'',request:(action,body)=>api('study/'+action,{...body,day},{timeout:120000}),upload:file=>api('upload',file,{raw:true,timeout:120000,headers:{'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(file.name)}}),transcribe:id=>api('transcribe',{attachment:id},{timeout:90000}),fileURL:id=>new URL('upload/'+id,base).href,onSaved:()=>readStudy()})};
@@ -184,6 +337,17 @@ function wireStudy() {
   });
   $('child-study').addEventListener('click',event=>{
     const b=event.target.closest('button'); if (!b || study.busy || study.pending || study.loading) return;
+    if (b.dataset.focusToggle) { mot.focusOne = b.dataset.focusToggle === 'one'; renderStudy(); return; }
+    if (b.dataset.pickFirst) { sendCheckin({kind: 'focus_order', item_id: b.dataset.pickFirst}); return; }
+    if (b.dataset.microStart) {
+      const mItem = studyItem(b.dataset.microStart);
+      if (mItem?.editable) {
+        const mins = state?.motivation?.micro_start_minutes || 5;
+        mot.microHint = `先试 ${mins} 分钟就好！顺了就继续，累了随时点暂停休息。`;
+        requestStudy('study/action', {id: mItem.id, version: mItem.version, action: 'start'});
+      }
+      return;
+    }
     const item=studyItem(b.dataset.id);
     if (b.hasAttribute('data-study-cancel')) { const id=study.editor?.id; study.editor=null; study.conflict=false; renderStudyEditor(); studyStatus(''); [...$('study-items').querySelectorAll('[data-study-item]')].find(node=>node.dataset.studyItem===id)?.focus({preventScroll:true}); }
     if (b.dataset.studyEdit && item?.editable) {
@@ -210,6 +374,8 @@ function wireStudy() {
 function clearIdentity() {
   identityGeneration++;window.FamilyHomework?.clear();Object.assign(guided,{sequence:0,applied:0,sessions:[],selected:null,loaded:false,loading:false,busy:false,hintBusy:false,pending:null,hint:null,conflict:false,writing:false});guided.drafts.clear();$('guided-assistance-input').value='';$('guided-home').hidden=true;for(const id of ['guided-cards','guided-problem','guided-actions','guided-step','guided-status'])$(id).replaceChildren();$('guided-history').querySelector('div').replaceChildren();
   loading=false;operation=false;drafts.clear(); state = null; selected = null; campArea = null;
+  clearInterval(mot.pauseTimer); Object.assign(mot, {busy:false, focusOne:null, pauseEnd:0, pauseTimer:null, microHint:''});
+  $('camp-pause-box').hidden=true; $('camp-help-box').hidden=true; $('camp-mood-strip').hidden=true; $('camp-growth').hidden=true; $('study-autonomy').hidden=true; $('study-focus-bar').hidden=true;
   Object.assign(study,{snapshot:null,day:'',readAt:0,loading:false,busy:false,pending:null,editor:null,add:{},conflict:false});
   $('study-add').reset(); $('study-items').replaceChildren(); $('study-summary').replaceChildren(); $('study-editor').replaceChildren();
   $('child-study').hidden=true; $('camp-tabs').hidden=true; studyStatus('');
@@ -227,7 +393,7 @@ function guideAccept(result,ticket){if(result.ok!==true||!Array.isArray(result.s
 async function readGuides(){if(guided.loading)return;const generation=identityGeneration,ticket=++guided.sequence;guided.loading=true;try{const result=await api('guided/state',{});if(generation!==identityGeneration)return;if(!guideAccept(result,ticket))return;if(guided.selected&&guideCurrent()&&guideDraft().dirty&&guideDraft().version!==guideCurrent().version)guided.conflict=true;message('',false,'guided-status');if(guided.selected)renderGuide(false)}catch(e){if(generation!==identityGeneration)return;message(e.message+' 可以稍后刷新题目。',true,'guided-status');if(e.status===401)hideSession()}finally{if(generation===identityGeneration)guided.loading=false}}
 function renderGuides(){if(!state)return;$('guided-home').hidden=!!guided.selected||!guided.sessions.length&&!guided.loading;$('guided-cards').innerHTML=guided.sessions.map(s=>`<article class="study-card" data-guided-card="${esc(s.id)}"><p class="small">${esc(s.subject||'一起试试')} · ${esc(({active:'可以尝试',paused:'正在休息',closed:'这次结束了',skipped:'这次跳过'}[s.state]||'准备中'))}</p><h3>${esc(s.title)}</h3><button type="button" data-guided-open="${esc(s.id)}">${s.events.some(e=>e.kind==='attempt')?'接着看这道题':'试一试'}</button></article>`).join('');$('guided-cards').querySelectorAll('[data-guided-open]').forEach(b=>b.onclick=()=>{if(operation||recorder||micPending||study.busy||study.pending||selected&&drafts.get(selected)?.pending)return;guided.selected=b.dataset.guidedOpen;selected=null;guided.writing=!guideCurrent().events.some(e=>e.kind==='attempt');guided.conflict=guideDraft().dirty&&guideDraft().version!==guideCurrent().version;renderGuide(true)})}
 function guideHistory(s){return s.events.filter(e=>['attempt','hint','pause','skip','finish'].includes(e.kind)).map(e=>`<article class="guided-event"><p class="small">${esc(e.kind==='attempt'?(e.attempt_kind==='first'?'第一次尝试':'再次表达'):({hint:'得到的提示',pause:'暂停',skip:'跳过',finish:'本次结束'}[e.kind]))}</p><p class="work-copy">${esc(e.kind==='hint'?(e.status==='ready'?[e.hint,e.question].filter(Boolean).join('\n'):e.status==='stale'?'这条提示已停止。':e.message||'提示尚未准备好'):e.text||e.message||'')}</p>${e.assistance?`<p class="small">帮助：${esc(e.assistance)}</p>`:''}${(e.attachments||[]).map(a=>`<a href="${esc(originalURL(a))}" target="_blank" rel="noopener noreferrer">${esc(a.name||'我的原件')}</a>`).join(' · ')}</article>`).join('')||'<p class="small">还没有保存自己的尝试。</p>'}
-function renderGuide(focus=false){const s=guideCurrent();setGuideMode(true);$('child-study').hidden=true;$('journey').hidden=true;$('camp-tabs').hidden=true;$('guided-home').hidden=true;$('workshop').hidden=false;$('saved-work').hidden=true;const d=guideDraft();
+function renderGuide(focus=false){const s=guideCurrent();setGuideMode(true);$('child-study').hidden=true;$('camp-growth').hidden=true;$('camp-mood-strip').hidden=true;$('journey').hidden=true;$('camp-tabs').hidden=true;$('guided-home').hidden=true;$('workshop').hidden=false;$('saved-work').hidden=true;const d=guideDraft();
  if(!s){$('work-title').textContent='这道题暂时没有分享';$('guided-problem').replaceChildren();$('guided-history').querySelector('div').replaceChildren();$('work-form').hidden=true;$('guided-actions').replaceChildren();message('家长调整了分享。你的输入仍保留，恢复分享后可以继续核对。',true,'work-status');return}
  $('work-title').textContent=s.title;$('guided-problem').innerHTML=`${s.learning_goal?`<section class="guided-goal" aria-label="这次学习目标"><strong>这次一起练</strong><p class="work-copy">${esc(s.learning_goal.goal)}</p><p class="small work-copy">试着做到：${esc(s.learning_goal.success_criteria)}</p></section>`:''}<p class="work-copy">${esc(s.question_text)}</p><div id="guided-question-originals"></div>${s.material_gaps.length?`<p class="small">${s.material_gaps.map(esc).join('；')}</p>`:''}`;renderAttachments(s.question_attachments.map(a=>({...a,status:'saved'})),'guided-question-originals',false);
  const attempts=s.events.filter(e=>e.kind==='attempt'),lastAttemptID=attempts.at(-1)?.id||0,hint=[...s.events].reverse().find(e=>e.kind==='hint'&&e.id>lastAttemptID);
@@ -257,7 +423,8 @@ function draftFor(t) {
 }
 function renderCamp() {
   $('greeting').textContent = (state.child.name || '我') + '的成长营地';
-  $('welcome').textContent = state.study_enabled ? '先做一项，休息一下，再看看进展。' : '选一条阅读路线，分享自己的发现。';
+  $('welcome').textContent = state.motivation?.welcome_cue || (state.study_enabled ? '先做一项，休息一下，再看看进展。' : '选一条阅读路线，分享自己的发现。');
+  renderMotivation();
   $('earned').textContent = state.tasks.reduce((n,t) => n + (t.award?.status === '已获得' ? t.award.amount : 0), 0);
   $('book-count').textContent = state.tasks.length ? state.tasks.length + ' 条路线' : '';
   $('books').innerHTML = state.tasks.map((t,i) => `<article class="book"><div class="book-visual" aria-hidden="true"><span class="book-number">ROUTE ${String(i+1).padStart(2,'0')}</span><div class="book-object">${esc(t.book || '阅读之旅')}<span>✦</span></div></div><div class="book-body"><div class="book-meta"><span class="chip">${esc(t.state)}</span><span class="small">约定 ${esc(t.stamps)} 枚</span></div><h3>${esc(t.book || '阅读之旅')}</h3><p class="book-scope">${esc(t.scope)}</p><p class="book-scope reading-method">怎么分享：${esc(t.method||'待商量')}</p><p class="book-scope reading-criteria">怎样算完成：${esc(t.criteria||'待商量')}</p>${t.planned_on?`<p class="small">约定回看 ${esc(t.planned_on)}</p>`:''}${t.award?.status === '已获得'?`<p class="earned">✦ 已获得 ${esc(t.award.amount)} 枚印章</p>`:''}<button type="button" data-open="${esc(t.id)}">${t.state === '待确认'?'查看已交的作品':t.state === '已完成'?'回看我的发现':t.state === '暂停'?'看看这条路线':'走进这条路线 →'}</button></div></article>`).join('') || '<div class="empty"><strong>营地准备好了，等一本书来</strong><p>家长还没有与你分享阅读任务。可以一起挑本书，再约定读哪里、怎么分享。</p></div>';
@@ -301,7 +468,7 @@ function lockWork() {
   $('submit').textContent = d?.pending ? '重试这份作品' : '交给家长看看';
   $('attachments').querySelectorAll('button').forEach(b => b.disabled = locked);
   lockStudy();
-  if (locked) { $('study-tab').disabled=true; $('reading-tab').disabled=true; }
+  if (locked) { $('study-tab').disabled=true; $('reading-tab').disabled=true; $('growth-tab').disabled=true; }
 }
 function renderAttachments(entries, target = 'attachments', canEdit = true) {
   $(target).innerHTML = entries.map((a,i) => {
@@ -317,6 +484,7 @@ function openWork(id, focus = true) {
   const t = state.tasks.find(t => t.id === id); if (!t) return;
   if (focus) message('');
   guided.selected=null;setGuideMode(false);renderGuides();selected = id; campArea = 'reading'; const d = draftFor(t);
+  $('camp-mood-strip').hidden = true; $('camp-growth').hidden = true;
   $('journey').hidden = true; $('workshop').hidden = false; $('transcript').hidden = true; renderAgreement(t);
   $('work-form').hidden = !editable(t); $('saved-work').hidden = editable(t);
   if (editable(t)) {
@@ -436,7 +604,7 @@ async function login(invite) {
 }
 function rest() { if(guided.selected){if(guided.pending){message('这次保存还未核对，请用原内容重试。',true,'work-status');return}guided.selected=null;setGuideMode(false);showSession();renderGuides();return}selected = null; $('workshop').hidden = true; $('journey').hidden = false; message('可以歇一会儿。没有标记完成，作品保留在这个页面里；关闭或刷新页面前请先提交。'); $('books-title').scrollIntoView({block:'start'}); }
 function start() {
-  wireStudy();wireGuided();
+  wireStudy();wireGuided();wireMotivation();
   $('refresh').onclick = e => { e.preventDefault(); loadState(); };
   $('login').onsubmit = e => { e.preventDefault(); login($('invite').value); };
   $('logout').onclick = async () => {

@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 import family_reading
 import family_study
 import family_guided
+import family_motivation
 
 COOKIE = 'family_child_session'
 TASK_FIELDS = ('id', 'version', 'state', 'book', 'edition', 'scope', 'method',
@@ -171,6 +172,17 @@ def _task(app, c, row):
     return result
 
 
+def _child_records(c, child_name):
+    has = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='records'").fetchone()
+    if not has:
+        return []
+    return [dict(r) for r in c.execute(
+        'SELECT id,child,day,category,subject,title,note,followup_kind,related_record_id '
+        'FROM records WHERE child=? ORDER BY day DESC,id DESC LIMIT 200',
+        (child_name,),
+    )]
+
+
 def _state(app, secret):
     app.reading_store()
     with _db(app) as c:
@@ -178,9 +190,23 @@ def _state(app, secret):
         child = _session(app, c, secret)
         rows = c.execute('''SELECT t.* FROM reading_tasks t JOIN child_shares s ON s.task_id=t.id
             WHERE t.child_id=? AND s.child_id=? AND s.shared=1 AND t.state<>'草案' ORDER BY t.updated DESC,t.id''', (child['id'], child['id']))
+        today_iso = family_study.dt.datetime.now(family_study.TZ).date().isoformat()
+        m_state = family_motivation.read_state(c, child['id'], today_iso)
+        m_snap = family_motivation.build_child_snapshot(child, _child_records(c, child['name']), today_iso, m_state)
         return dict(child=child, csrf=_csrf(secret), tasks=[_task(app, c, row) for row in rows],
-                    asr={'configured': bool(os.environ.get('FAMILY_ASR_URL'))},study_enabled=_study_enabled(c,child['id']),
-                    today=family_study.dt.datetime.now(family_study.TZ).date().isoformat())
+                    asr={'configured': bool(os.environ.get('FAMILY_ASR_URL'))}, study_enabled=_study_enabled(c, child['id']),
+                    today=today_iso, motivation=m_snap)
+
+
+def _motivation_checkin(app, secret, obj):
+    today_iso = family_study.dt.datetime.now(family_study.TZ).date().isoformat()
+    with _db(app) as c:
+        c.execute('BEGIN IMMEDIATE')
+        child = _session(app, c, secret)
+        event = family_motivation.record_child_event(c, child['id'], today_iso, obj)
+        m_state = family_motivation.read_state(c, child['id'], today_iso)
+        m_snap = family_motivation.build_child_snapshot(child, _child_records(c, child['name']), today_iso, m_state)
+        return {'ok': True, 'event': event, 'motivation': m_snap}
 
 
 def _study_enabled(c, child_id):
@@ -316,7 +342,7 @@ def _reply(handler, status, body, kind='application/json; charset=utf-8', cookie
 def _run(handler, operation):
     try:
         operation()
-    except (ChildError, family_reading.ReadingError, family_study.StudyError, family_guided.GuidedError) as exc:
+    except (ChildError, family_reading.ReadingError, family_study.StudyError, family_guided.GuidedError, family_motivation.MotivationError) as exc:
         _reply(handler, exc.status, {'error': str(exc), 'code': exc.code})
     except (ValueError, TypeError):
         _reply(handler, 400, {'error': '输入格式不正确，请保留作品并核对后重试', 'code': 'invalid_input'})
@@ -375,7 +401,7 @@ def dispatch_post(app, handler, path):
     # request ends. Unknown routes, malformed requests, invitations that fail their lookup, missing sessions and a wrong
     # CSRF are refused before it, so they leave that cache and its warmer alone.
     def action():
-        allowed = {'/child/api/' + item for item in ('login', 'logout', 'upload', 'submit', 'transcribe','study/state','study/item','study/action','study/draft','guided/state','guided/action')}
+        allowed = {'/child/api/' + item for item in ('login', 'logout', 'upload', 'submit', 'transcribe','study/state','study/item','study/action','study/draft','guided/state','guided/action','motivation/checkin')}
         if path not in allowed:
             raise ChildError('孩子入口没有这项操作', 404, 'not_found')
         if handler.headers.get('Transfer-Encoding') or len(handler.headers.get_all('Content-Length', [])) != 1:
@@ -446,6 +472,8 @@ def dispatch_post(app, handler, path):
             return _reply(handler,200,_study(app,secret,path.removeprefix('/child/api/study/'),obj))
         if path.startswith('/child/api/guided/'):
             return _reply(handler,200,_guided(app,secret,path.removeprefix('/child/api/guided/'),obj))
+        if path == '/child/api/motivation/checkin':
+            return _reply(handler, 200, _motivation_checkin(app, secret, obj))
         _fields(obj, ('attachment',))
         with _db(app) as c:
             current = _session(app, c, secret)['id']

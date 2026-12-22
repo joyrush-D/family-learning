@@ -27,15 +27,63 @@
       <button type="submit" class="primary">进入我的营地</button>
       <p class="small">每个邀请只使用一次。在公共设备上，用完记得退出。</p>
     </form>
+    <section id="camp-mood-strip" class="paper camp-mood-strip" hidden aria-label="今天的状态与暂停键">
+      <div class="camp-mood-head">
+        <div>
+          <p class="eyebrow">我的节奏我来做主</p>
+          <p id="camp-welcome-cue" class="camp-welcome-cue"></p>
+        </div>
+        <div class="camp-mood-tools">
+          <button id="camp-pause-btn" type="button" class="camp-tool-btn">⏸ 我的暂停键（歇 3 分钟）</button>
+          <button id="camp-help-btn" type="button" class="camp-tool-btn">✋ 卡住了，请家长搭把手</button>
+        </div>
+      </div>
+      <div class="camp-mood-pills" id="camp-mood-pills" role="group" aria-label="现在状态怎么样"></div>
+      <p id="camp-mood-reply" class="camp-mood-reply" role="status" aria-live="polite"></p>
+      <div id="camp-pause-box" class="camp-pause-box" hidden>
+        <div class="camp-pause-info">
+          <strong>先歇一会儿 · 跟着慢慢呼吸</strong>
+          <p class="small">吸气 4 秒 → 停 2 秒 → 慢慢呼气 6 秒。歇够了再回来，不扣分也不着急。</p>
+        </div>
+        <div class="camp-pause-side">
+          <span id="camp-pause-clock" class="camp-pause-clock">3:00</span>
+          <button id="camp-pause-done" type="button" class="primary">歇好了，继续</button>
+        </div>
+      </div>
+      <form id="camp-help-box" class="camp-help-box" hidden>
+        <p id="camp-help-prompt" class="small"></p>
+        <div class="camp-help-row">
+          <input id="camp-help-input" name="text" maxlength="200" placeholder="哪一题或哪一步卡住了？（可留空直接叫家长）" aria-label="卡住的地方">
+          <button type="submit" class="primary">告诉家长</button>
+          <button id="camp-help-cancel" type="button">先不用了</button>
+        </div>
+      </form>
+    </section>
     <nav id="camp-tabs" class="camp-tabs" aria-label="营地区域" hidden>
-      <button id="study-tab" type="button" aria-pressed="true" aria-controls="child-study">今天的功课</button><button id="reading-tab" type="button" aria-pressed="false" aria-controls="journey">阅读路线</button>
+      <button id="study-tab" type="button" aria-pressed="true" aria-controls="child-study">今天的功课</button><button id="reading-tab" type="button" aria-pressed="false" aria-controls="journey">阅读路线</button><button id="growth-tab" type="button" aria-pressed="false" aria-controls="camp-growth">我的成长墙</button>
     </nav>
     <section id="child-study" hidden aria-labelledby="study-title">
       <div class="section-heading study-heading"><h2 id="study-title">今天要做什么</h2><label for="study-date">查看日期<input id="study-date" type="date"></label></div>
       <p id="study-status" class="notice" role="status" aria-live="polite"></p>
       <div id="study-summary"></div>
+      <div id="study-focus-bar" class="study-focus-bar" hidden></div>
       <div id="study-items" class="study-items"></div>
       <div id="study-editor"></div>
+      <section id="study-autonomy" class="paper study-autonomy" hidden aria-labelledby="autonomy-title">
+        <div class="study-autonomy-head">
+          <div>
+            <p class="eyebrow">每天留一格给自己的好奇心</p>
+            <h3 id="autonomy-title">今天我自己想探索的小事</h3>
+          </div>
+          <span id="autonomy-saved-chip" class="chip" hidden>已记下</span>
+        </div>
+        <p id="autonomy-current" class="study-autonomy-current" hidden></p>
+        <div id="autonomy-pills" class="camp-mood-pills" role="group" aria-label="探索灵感"></div>
+        <form id="autonomy-form" class="camp-help-row">
+          <input id="autonomy-input" name="text" maxlength="120" placeholder="例如：读 10 分钟科普书、画一只小恐龙、研究一个问题…" aria-label="今天自己想探索的小事">
+          <button type="submit" class="primary">留给今天的自己</button>
+        </form>
+      </section>
       <form id="study-add" class="paper study-add">
         <h3>＋ 报一项功课</h3><button type="button" id="study-report-material">用登记本 / 语音来报</button>
         <label for="study-title-input">要做什么</label><input id="study-title-input" name="title" maxlength="200" placeholder="例如：完成数学练习第 3 页" required>
@@ -44,6 +92,17 @@
       </form>
     </section>
     <section id="guided-home" hidden aria-labelledby="guided-title"><div class="section-heading"><h2 id="guided-title">一起试一题</h2><button id="guided-refresh" type="button">刷新题目</button></div><p id="guided-status" class="notice" role="status"></p><div id="guided-cards" class="study-items"></div></section>
+    <section id="camp-growth" hidden aria-labelledby="growth-wall-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">每一次订正和再试，都在让大脑变强</p>
+          <h2 id="growth-wall-title">我攻克过的卡点与脚印</h2>
+        </div>
+        <span id="growth-count" class="small"></span>
+      </div>
+      <p id="growth-note" class="notice"></p>
+      <div id="growth-victories" class="victory-grid"></div>
+    </section>
     <div id="journey" hidden>
       <section class="stamp-bar" aria-label="我的约定印章"><div><span class="stamp-icon" aria-hidden="true">✦</span><strong id="earned">0</strong><span>枚路线印章</span></div><p id="stamp-note">这里只展示当前阅读路线已经获得的印章。作品由家长核对后发章。</p></section>
       <section aria-labelledby="books-title"><div class="section-heading"><div><p class="eyebrow">今天想去哪里探索？</p><h2 id="books-title">我的阅读路线</h2></div><span id="book-count" class="small"></span></div><div id="books" class="books"></div></section>

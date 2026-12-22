@@ -440,7 +440,48 @@ function groveLearningHTML(v){
 // 学习进展“记一笔”到列表后的原录入表单，光标放进它的第一项（错题或进展，按表单当前所选）；“回列表”回到列表开头。
 // 只滚动和移光标（尊重系统“减少动态效果”）：不重绘，不改已填内容、所选文件、草稿类型、孩子或筛选；
 // 原表单正在保存或转写时输入框暂不可用，光标停在表单区本身。
+function groveMotivationGuardHTML(v){
+ const m=v?.motivation;if(!m)return '';
+ const g=m.overload_guard||{},sig=m.today_signals||{},helps=sig.help_requests||[];
+ const hasSignal=!!(sig.mood_label||helps.length||sig.pause_count||sig.autonomy_explore);
+ if((!g.level||g.level==='ok')&&!hasSignal)return '';
+ const isAlert=g.level==='high'||g.level==='caution';
+ const head=isAlert?(g.level==='high'?'心理负荷守护（建议减量）':'情绪与节奏提示'):'孩子营地今日状态';
+ const detailParts=[];
+ if(sig.mood_label)detailParts.push('心情：'+sig.mood_label);
+ if(helps.length)detailParts.push('求助：'+(helps[helps.length-1].text||'请家长搭把手'));
+ if(sig.pause_count)detailParts.push(`暂停放松 ${sig.pause_count} 次`);
+ if(sig.autonomy_explore)detailParts.push('自主探索：'+sig.autonomy_explore);
+ if(isAlert&&g.suggestion)detailParts.push(g.suggestion);
+ return `<section class="grove-mot-guard is-${esc(g.level||'ok')}" data-motivation-guard role="status"><div class="grove-mot-guard-main"><strong>${esc(head)}</strong><span>${esc(detailParts.join(' · '))}</span></div><button type="button" class="grove-quiet" data-motivation-goto>看动力与反馈 ›</button></section>`;
+}
+function groveMotivationPanelHTML(v){
+ const m=v?.motivation;if(!m)return '';
+ const p=m.profile||{},g=m.overload_guard||{},sig=m.today_signals||{},helps=sig.help_requests||[];
+ const cat=m.catalog||{},cues=m.praise_cues||[],wins=m.victories||[];
+ const levelText=g.level==='high'?'建议先减量保休息':g.level==='caution'?'留意情绪与节奏':'负荷在舒适区间';
+ const sigChips=[
+  sig.mood_label?`<span class="grove-tag-pill">今日心情：${esc(sig.mood_label)}</span>`:'',
+  sig.pause_count?`<span class="grove-tag-pill">暂停键放松 ${esc(sig.pause_count)} 次</span>`:'',
+  helps.length?`<span class="grove-tag-pill is-due">需要搭把手：${esc(helps[helps.length-1].text||'请家长协助')}</span>`:'',
+  sig.autonomy_explore?`<span class="grove-tag-pill">自主探索：${esc(sig.autonomy_explore)}</span>`:'',
+  wins.length?`<span class="grove-tag-pill">成长墙已沉淀 ${esc(wins.length)} 个脚印</span>`:'',
+ ].filter(Boolean).join('');
+ const prefKeys=['sensitivity_care','curiosity_style','structure_need','social_energy'];
+ const prefHTML=prefKeys.filter(k=>cat[k]).map(k=>{
+  const spec=cat[k],cur=p[k]||'';
+  return `<div class="grove-mot-pref-row" data-mot-dim="${esc(k)}"><div class="grove-mot-pref-label"><strong>${esc(spec.label)}</strong><span class="small muted">${esc(spec.hint)}</span></div><div class="grove-mot-pills">${(spec.options||[]).map(o=>`<button type="button" class="grove-mot-pill${cur===o.value?' is-on':''}" data-mot-pref-key="${esc(k)}" data-mot-pref-val="${esc(o.value)}" aria-pressed="${cur===o.value}" title="${esc(o.desc)}">${esc(o.label)}</button>`).join('')}</div></div>`;
+ }).join('');
+ const autoPills=(m.autonomy_suggestions||[]).map(x=>`<button type="button" class="grove-mot-pill${p.autonomy_pick===x?' is-on':''}" data-mot-pref-key="autonomy_pick" data-mot-pref-val="${esc(x)}" aria-pressed="${p.autonomy_pick===x}">${esc(x)}</button>`).join('');
+ return `<section class="grove-mot-panel" id="groveMotivationPanel" data-motivation-panel tabindex="-1" aria-label="成长动力与情绪守护">`
+  +`<div class="grove-mot-head"><div><h2 class="grove-tag">成长动力与情绪守护<span>SDT 自决 × 成长型思维 × 气质适配</span></h2><p class="small muted">${esc(m.adaptations?.parent_strategy_tip||'')}</p></div><span class="grove-chip${g.level==='high'?' is-coral':g.level==='caution'?' is-soft':' is-leaf'}" data-mot-guard-level="${esc(g.level||'ok')}">${esc(levelText)}</span></div>`
+  +`<div class="grove-mot-guard-box is-${esc(g.level||'ok')}">${sigChips?`<div class="grove-tag-summary">${sigChips}</div>`:''}<p class="grove-mot-suggest"><strong>负荷守护：</strong>${esc(g.suggestion||'')}（待清逾期+到期复习 ${esc(g.active_load??0)} / 舒适阈值 ${esc(g.threshold??3)}）</p></div>`
+  +`<div class="grove-mot-cues"><h3>本周具体「过程型表扬」小抄</h3><p class="small muted">${esc(m.praise_rule||'')}</p><div class="grove-mot-cue-list">${cues.map(c=>`<article class="grove-mot-cue"><span class="grove-chip is-leaf">${esc(c.focus)}</span><p class="grove-mot-script">${esc(c.script)}</p><p class="small muted">${esc(c.evidence)}</p></article>`).join('')}</div></div>`
+  +`<details class="grove-mot-prefs" data-motivation-prefs open><summary>孩子气质与动力偏好（不贴标签，随时可随成长调整）</summary><div class="grove-mot-pref-grid">${prefHTML}<div class="grove-mot-pref-row" data-mot-dim="autonomy_pick"><div class="grove-mot-pref-label"><strong>每日自主探索默认推荐</strong><span class="small muted">每天留一格给孩子自己的好奇心</span></div><div class="grove-mot-pills">${autoPills}</div></div></div></details>`
+  +`</section>`;
+}
 function groveLearningGo(toEntry,kind){
+ if(kind==='motivation'){const panel=document.getElementById('groveMotivationPanel');if(!panel)return;panel.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});panel.focus({preventScroll:true});return}
  const entryId=kind==='wrong'?'groveWrongEntry':'groveLearningEntry',listId=kind==='wrong'?'groveWrongList':'groveLearningList';
  const to=document.getElementById(toEntry?entryId:listId);if(!to)return;
  to.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
@@ -1127,6 +1168,10 @@ document.addEventListener('click',e=>{
  if(e.target.closest('[data-learning-focus-clear]')){groveLearningFocus=null;render();return}
  const jump=e.target.closest('[data-learning-add],[data-learning-back],[data-wrong-add],[data-wrong-back]');
  if(jump){const isWrong=jump.hasAttribute('data-wrong-add')||jump.hasAttribute('data-wrong-back');groveLearningGo(jump.hasAttribute('data-learning-add')||jump.hasAttribute('data-wrong-add'),isWrong?'wrong':'progress');return}
+ if(e.target.closest('[data-motivation-jump]')){groveLearningGo(true,'motivation');return}
+ if(e.target.closest('[data-motivation-goto]')){groveLearningFocus=null;groveTab='learning';groveDetailOpen=false;grovePendingEntryFocus='motivation';render();return}
+ const motPref=e.target.closest('[data-mot-pref-key]');
+ if(motPref&&!motPref.disabled){groveSaveMotivationPref(motPref.dataset.motPrefKey,motPref.dataset.motPrefVal,motPref);return}
  const quick=e.target.closest('[data-quick-entry]');
  if(quick){const kind=quick.dataset.quickEntry==='wrong'?'wrong':'progress';groveLearningFocus=null;groveTab=kind==='wrong'?'wrong':'learning';groveDetailOpen=false;grovePendingEntryFocus=kind;render();return}
  const tab=e.target.closest('[data-grove-tab]');if(tab){groveLearningFocus=null;groveTab=tab.dataset.groveTab;groveDetailOpen=false;render();return}
@@ -1146,6 +1191,16 @@ document.addEventListener('click',e=>{
  const diagBtn=e.target.closest('[data-grove-diagnose]');
  if(diagBtn&&!diagBtn.disabled){groveRunSubjectDiagnosis(diagBtn.dataset.groveDiagnose,diagBtn);return}
 });
+async function groveSaveMotivationPref(key,val,btn){
+ const cid=currentChild()?.id;if(!cid||!key)return;
+ btn.disabled=true;
+ try{
+  const r=await apiFetch('/api/motivation/profile',{method:'POST',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Family-Token':data.token},body:JSON.stringify({child_id:cid,[key]:val})});
+  const out=await r.json().catch(()=>({}));if(!r.ok)throw Error(out.error||'偏好暂未保存');
+  await load();toast('已更新孩子成长动力偏好');
+ }catch(err){toast(err.message||'保存偏好失败，请重试')}
+ finally{if(btn.isConnected)btn.disabled=false}
+}
 function groveReviewHex(){const bytes=new Uint8Array(16);if(typeof crypto!=='undefined'&&crypto.getRandomValues)crypto.getRandomValues(bytes);else for(let i=0;i<16;i++)bytes[i]=Math.floor(Math.random()*256);return [...bytes].map(x=>x.toString(16).padStart(2,'0')).join('')}
 async function groveStartRemediation(recordId,btn){
  const cid=currentChild()?.id;if(!cid||!recordId)return;
@@ -1284,10 +1339,11 @@ function todayTasksHTML(){
  const body=groveTab==='wrong'?`${tabCal}<div class="grove-wrongbook" id="groveWrongList" tabindex="-1">${groveWrongHTML(view)}</div>`
    +`<section class="grove-learning-entry" id="groveWrongEntry" tabindex="-1" aria-label="记错题">${(view.wrong||[]).length?'<button type="button" class="grove-quiet grove-learning-back" data-wrong-back><span aria-hidden="true">↑</span> 回列表</button>':''}<div class="grove-manual" data-grove-manual-root data-kind="wrong"></div></section>`
   :groveTab==='learning'?`${tabCal}<div class="grove-learning-list" id="groveLearningList" tabindex="-1" aria-label="已存的学习记录">${groveLearningHTML(view)}</div>`
+   +groveMotivationPanelHTML(view)
    +`<section class="grove-learning-entry" id="groveLearningEntry" tabindex="-1" aria-label="记一笔">${view.learning?.subjects?.length?'<button type="button" class="grove-quiet grove-learning-back" data-learning-back><span aria-hidden="true">↑</span> 回列表</button>':''}<div class="grove-manual" data-grove-manual-root data-kind="progress"></div></section>`
-  :`${groveDeepNoticeHTML()}${mode==='desktop'?'':errorHTML}${mode==='desktop'?'':chipsAdd}${phoneCal}${mode==='desktop'?errorHTML:''}${groveDueReviewsHTML(view)}${upcomingStrip}${listHTML}${mode==='desktop'?'':phoneWeek}`;
+  :`${groveDeepNoticeHTML()}${mode==='desktop'?'':errorHTML}${mode==='desktop'?'':chipsAdd}${phoneCal}${mode==='desktop'?errorHTML:''}${groveMotivationGuardHTML(view)}${groveDueReviewsHTML(view)}${upcomingStrip}${listHTML}${mode==='desktop'?'':phoneWeek}`;
  const otherBar=groveTab==='wrong'||groveTab==='learning'
-  ?`<header class="grove-list-head grove-bar"><div class="grove-bar-main"><div class="grove-bar-title"><h1 id="groveListTitle" class="grove-bar-h">${groveTab==='wrong'?'错题本':'学习进展'}</h1><p class="grove-bar-sub">${groveTab==='wrong'?'该孩子全部错题，按科目；订正后仍保留原题与原作业。':'按科目看原错题、知识点线索与再试；线索不等于掌握。'}</p></div><div class="grove-bar-side grove-learning-side">${groveTab==='wrong'?'<button type="button" class="primary grove-add" data-wrong-add aria-controls="groveWrongEntry"><span aria-hidden="true">＋</span> 记错题</button>':'<button type="button" class="primary grove-add" data-learning-add aria-controls="groveLearningEntry"><span aria-hidden="true">＋</span> 记一笔</button>'}</div></div><p class="grove-summary grove-sr" data-grove-summary>${esc(day)}</p></header>`
+  ?`<header class="grove-list-head grove-bar"><div class="grove-bar-main"><div class="grove-bar-title"><h1 id="groveListTitle" class="grove-bar-h">${groveTab==='wrong'?'错题本':'学习进展'}</h1><p class="grove-bar-sub">${groveTab==='wrong'?'该孩子全部错题，按科目；订正后仍保留原题与原作业。':'按科目看原错题、知识点线索与再试；线索不等于掌握。'}</p></div><div class="grove-bar-side grove-learning-side">${groveTab==='wrong'?'<button type="button" class="primary grove-add" data-wrong-add aria-controls="groveWrongEntry"><span aria-hidden="true">＋</span> 记错题</button>':'<button type="button" class="grove-quiet" data-motivation-jump aria-controls="groveMotivationPanel">成长动力</button><button type="button" class="primary grove-add" data-learning-add aria-controls="groveLearningEntry"><span aria-hidden="true">＋</span> 记一笔</button>'}</div></div><p class="grove-summary grove-sr" data-grove-summary>${esc(day)}</p></header>`
   :bar;
  // Wide windows: the week spans the window above the board and the detail (r306 full-width top), not a narrow left rail.
  return (mode==='desktop'?`<div class="grove-weektop" data-grove-weektop>${groveWeekHTML(view,day)}</div>`:'')+`<div class="grove grove3" data-view="${groveDetailOpen?'detail':'list'}" data-tab="${esc(groveTab)}" data-layout="${mode}">`
