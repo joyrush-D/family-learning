@@ -8,11 +8,13 @@ Unifies:
 - Implicit motivation / overload guard (`growth/motivation.py`)
 - Group collection health alerts (e.g., silent QQ login expiry!)
 """
+import datetime as dt
 import json
 import re
 
-from ...core.config import load_profiles
+from ...core.config import TZ, load_profiles
 from ...core.db import open_read_only, table_exists
+from ...core.storage import list_uploads_map
 from ..growth import camp as camp_mod
 from ..growth import motivation
 from ..learning import records as rec_mod
@@ -140,33 +142,117 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                     'created': (r['created'] or '')[:16].replace('T', ' '),
                 })
 
-        # 4. Recent raw WeChat & QQ messages for this child's bound groups (so parent sees live sync!)
+        # 4. Recent raw WeChat & QQ messages + attachments + structured 48h digest for this child's bound groups
         recent_messages = []
         child_sources = {s['id']: s for s in health['sources'] if not s.get('child_id') or s['child_id'] == child['id']}
+        today_d = dt.date.fromisoformat(today)
+        cutoff_48h = (today_d - dt.timedelta(days=2)).isoformat()
+        cutoff_7d = (today_d - dt.timedelta(days=7)).isoformat()
+        msg_today_count = 0
+        msg_48h_count = 0
+        att_by_msg = {}
         if conn is not None and child_sources and table_exists(conn, 'agent_messages'):
             ph = ','.join('?' for _ in child_sources)
             rows = conn.execute(
-                f'SELECT source_id, id, payload, processed FROM agent_messages WHERE source_id IN ({ph}) ORDER BY rowid DESC LIMIT 12',
+                f'SELECT source_id, id, payload, processed FROM agent_messages WHERE source_id IN ({ph}) ORDER BY rowid DESC LIMIT 40',
                 list(child_sources.keys()),
             ).fetchall()
+            if rows and table_exists(conn, 'agent_message_attachments'):
+                mids = [r['id'] for r in rows]
+                mph = ','.join('?' for _ in mids)
+                arows = conn.execute(
+                    f'SELECT source_id, message_id, upload_id FROM agent_message_attachments WHERE message_id IN ({mph})',
+                    mids,
+                ).fetchall()
+                all_uids = [ar['upload_id'] for ar in arows]
+                umap = list_uploads_map(conn, all_uids) if (all_uids and table_exists(conn, 'uploads')) else {}
+                for ar in arows:
+                    if ar['upload_id'] in umap:
+                        att_by_msg.setdefault((ar['source_id'], ar['message_id']), []).append(umap[ar['upload_id']])
+
             for r in rows:
                 try:
                     p = json.loads(r['payload'] or '{}')
                 except ValueError:
                     continue
                 txt = str(p.get('text') or '').strip()
-                if not txt:
+                atts = att_by_msg.get((r['source_id'], r['id']), [])
+                if not txt and not atts:
                     continue
                 src_info = child_sources.get(r['source_id'], {})
+                t_str = str(p.get('time') or '')
+                day_part = t_str[:10]
+                if day_part == today:
+                    msg_today_count += 1
+                if day_part >= cutoff_48h:
+                    msg_48h_count += 1
                 recent_messages.append({
+                    'id': r['id'],
                     'source_id': r['source_id'],
                     'platform': src_info.get('platform', 'wechat'),
                     'platform_label': src_info.get('platform_label', '微信群'),
                     'group_name': src_info.get('name', r['source_id']),
                     'sender': str(p.get('sender') or '')[:40],
-                    'time': str(p.get('time') or '')[:16].replace('T', ' '),
-                    'text': txt[:220],
+                    'time': t_str[:16].replace('T', ' '),
+                    'day': day_part,
+                    'subject': _subject_from_text(txt),
+                    'text': txt[:280],
+                    'attachments': atts,
                 })
+
+        # Build clean WeChat & QQ Digest (today + recent 48h notices + actionable messages, zero clutter)
+        recent_notices = [n for n in pending_notices if (n.get('created', '')[:10] >= cutoff_48h) or not n.get('created')]
+        digest_highlights = []
+        seen_hl = set()
+        for n in recent_notices[:8]:
+            key = n['title'][:28]
+            if key in seen_hl:
+                continue
+            seen_hl.add(key)
+            digest_highlights.append({
+                'kind': 'notice', 'id': n['id'], 'subject': n['subject'],
+                'title': n['title'], 'body': n['body'][:220], 'due': n['due'],
+                'time': n['created'], 'channel': '群通知整理', 'attachments': [],
+            })
+        for m in recent_messages:
+            if m['day'] < cutoff_48h and len(digest_highlights) >= 5:
+                continue
+            # Prefer substantive teacher notices or messages with attachments
+            if len(m['text']) < 12 and not m['attachments']:
+                continue
+            if any(skip in m['text'] for skip in ('收到', '谢谢老师', '辛苦老师', '好的老师')) and len(m['text']) < 24:
+                continue
+            key = m['text'][:24]
+            if key in seen_hl:
+                continue
+            seen_hl.add(key)
+            digest_highlights.append({
+                'kind': 'message', 'id': m['id'], 'subject': m['subject'],
+                'title': m['text'].splitlines()[0][:64],
+                'body': m['text'][:260], 'due': '',
+                'time': m['time'], 'sender': m['sender'],
+                'channel': f'{m["platform_label"]} · {m["group_name"]}',
+                'platform': m['platform'],
+                'attachments': m['attachments'],
+            })
+            if len(digest_highlights) >= 10:
+                break
+
+        digest = {
+            'today_message_count': msg_today_count,
+            'recent_48h_message_count': msg_48h_count,
+            'pending_notice_count': len(pending_notices),
+            'channels': [
+                {
+                    'id': s['id'], 'platform': s['platform'], 'platform_label': s['platform_label'],
+                    'name': s['name'], 'status': s['status'], 'msg_count': s['msg_count'],
+                    'last_message_time': (s.get('last_message_time') or '')[:16].replace('T', ' '),
+                    'alert': s.get('alert', ''),
+                }
+                for s in child_sources.values()
+            ],
+            'highlights': digest_highlights,
+        }
 
         # 5. Learning snapshot, due family reviews, assigned practice sets, and implicit motivation
         learning = rec_mod.learning_snapshot(conn, child, today) if conn is not None else {
@@ -188,15 +274,19 @@ def parent_day_snapshot(cfg, child_id='', day=''):
             conn.close()
 
     open_tasks.sort(key=lambda t: (0 if t['overdue'] else 1, t['due'] or '9999-99-99', t['id']))
+    # Separate recent actionable tasks (due within last 7 days or undated/upcoming) from older historical backlog
+    recent_open = [t for t in open_tasks if not t['due'] or t['due'] >= cutoff_7d]
+    older_open = [t for t in open_tasks if t['due'] and t['due'] < cutoff_7d]
     return {
         'ok': True,
         'today': today,
         'day': target_day,
         'children': children,
         'child': child,
-        'tasks': {'open': open_tasks[:30], 'done': done_tasks[:15]},
+        'tasks': {'open': recent_open[:20], 'older': older_open[:30], 'done': done_tasks[:15]},
+        'digest': digest,
         'notices': pending_notices,
-        'recent_messages': recent_messages,
+        'recent_messages': recent_messages[:20],
         'due_reviews': due_reviews,
         'practice_sets': practice_sets,
         'learning': learning,

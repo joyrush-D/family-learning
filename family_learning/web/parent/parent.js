@@ -328,6 +328,21 @@
         <div class="script-box">💬 可以先这样对孩子说：${esc(c.say_to_child || '')}</div>
         <div class="small muted">当前到期家庭复习 ${esc(c.due_review_count || 0)} 项</div>
       `;
+    } else if (c.kind === 'inbox_digest') {
+      const chs = (c.channels || []).map((ch) => `<span class="badge${ch.status === 'ok' ? '' : ' is-warm'}">${esc(ch.platform_label)} · ${esc(ch.name)}（${ch.status === 'ok' ? ('同步至 ' + esc(ch.last_message_time || '最新')) : '待恢复'}）</span>`).join(' ');
+      const hls = (c.highlights || []).length
+        ? `<div class="item-list">${c.highlights.map((h) => `
+            <div class="row-item">
+              <div class="row-main">
+                <div class="row-title">${esc(h.title)}</div>
+                <div class="row-meta"><span class="badge is-soft">${esc(h.subject)}</span><span>${esc(h.channel)}</span>${h.sender ? `<span>${esc(h.sender)}</span>` : ''}${h.time ? `<span>${esc(h.time)}</span>` : ''}${h.due ? `<span class="badge is-warm">截止 ${esc(h.due)}</span>` : ''}</div>
+                ${h.body && h.body !== h.title ? `<p class="row-body">${esc(h.body)}</p>` : ''}
+              </div>
+              ${h.kind === 'notice' ? `<div class="row-acts"><button type="button" class="btn btn-primary" data-notice-act="accept" data-notice-id="${esc(h.id)}">加入今日</button><button type="button" class="btn btn-quiet" data-notice-act="dismiss" data-notice-id="${esc(h.id)}">忽略</button></div>` : ''}
+            </div>
+          `).join('')}</div>`
+        : '<p class="small muted">近 48 小时暂未发现新的群作业或重要通知。</p>';
+      body = `<div class="row-meta">${chs}</div>${hls}`;
     } else if (c.kind === 'quick_hints') {
       body = `<div class="asst-starters">${(c.examples || []).map((ex) => `<button type="button" class="starter-chip" data-starter="${esc(ex)}">${esc(ex)}</button>`).join('')}</div>`;
     }
@@ -361,6 +376,7 @@
     const guard = mot?.overload_guard || {};
     const sig = mot?.today_signals || {};
     const starters = [
+      ['📣 汇总今天群通知', '汇总今天微信和QQ群通知'],
       ['错题 + 出巩固题', '数学 42-15 算成 37 了，忘退位'],
       ['单词记不住', '英语单词 library 记不住'],
       ['概念听不懂', '数学退位减法听不懂怎么讲'],
@@ -381,7 +397,9 @@
     }
 
     const openTasks = d.tasks?.open || [];
+    const olderTasks = d.tasks?.older || [];
     const doneTasks = d.tasks?.done || [];
+    const dig = d.digest || { channels: [], highlights: [], today_message_count: 0, recent_48h_message_count: 0 };
     const notices = d.notices || [];
     const msgs = d.recent_messages || [];
     const psets = d.practice_sets || [];
@@ -444,10 +462,71 @@
         </section>
       ` : ''}
 
+      <section class="card" data-inbox-digest>
+        <div class="card-head">
+          <h2 class="card-title">📣 微信 &amp; QQ 群通知实时汇总 <span class="badge">今日 ${dig.today_message_count || 0} 条 · 近48h ${dig.recent_48h_message_count || 0} 条</span></h2>
+          <button type="button" class="btn btn-quiet" data-starter="汇总今天微信和QQ群通知">重新汇总</button>
+        </div>
+        ${(dig.channels || []).length ? `
+          <div class="row-meta" style="margin-bottom:10px">
+            ${dig.channels.map((ch) => `
+              <span class="badge${ch.status === 'ok' ? '' : ' is-warm'}">
+                ${esc(ch.platform_label)} · ${esc(ch.name)}：${ch.status === 'ok' ? ('已同步 ' + esc(ch.last_message_time || '实时')) : '待扫码恢复'}（${ch.msg_count}条）
+              </span>
+            `).join('')}
+          </div>
+        ` : ''}
+        ${(dig.highlights || []).length ? `
+          <div class="item-list">
+            ${dig.highlights.slice(0, 6).map((h) => `
+              <div class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(h.title)}</div>
+                  <div class="row-meta">
+                    <span class="badge is-soft">${esc(h.subject)}</span>
+                    <span>${esc(h.channel)}</span>
+                    ${h.sender ? `<span>${esc(h.sender)}</span>` : ''}
+                    ${h.time ? `<span>${esc(h.time)}</span>` : ''}
+                    ${h.due ? `<span class="badge is-warm">截止 ${esc(h.due)}</span>` : ''}
+                  </div>
+                  ${h.body && h.body !== h.title ? `<p class="row-body">${esc(h.body)}</p>` : ''}
+                  ${(h.attachments || []).length ? `<div class="photo-strip">${h.attachments.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener">${a.mime && a.mime.startsWith('image/') ? `<img src="${esc(a.url)}" alt="${esc(a.name)}">` : `<span class="small" style="padding:6px;display:block">📎 ${esc(a.name)}</span>`}</a>`).join('')}</div>` : ''}
+                </div>
+                ${h.kind === 'notice' ? `
+                  <div class="row-acts">
+                    <button type="button" class="btn btn-primary" data-notice-act="accept" data-notice-id="${esc(h.id)}">加入今日</button>
+                    <button type="button" class="btn btn-quiet" data-notice-act="dismiss" data-notice-id="${esc(h.id)}">忽略</button>
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : '<p class="small muted">近 48 小时暂无新的微信/QQ 群老师通知。</p>'}
+        ${msgs.length ? `
+          <details class="fold" style="margin-top:10px">
+            <summary>展开全部最近群消息原文（${msgs.length} 条）</summary>
+            <div class="fold-body">
+              ${msgs.map((m) => `
+                <div class="row-item">
+                  <div class="row-main">
+                    <div class="row-meta">
+                      <span class="badge is-soft">${esc(m.platform_label)} · ${esc(m.group_name)}</span>
+                      <span>${esc(m.sender)}</span>
+                      <span>${esc(m.time)}</span>
+                    </div>
+                    <p class="row-body">${esc(m.text)}</p>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </details>
+        ` : ''}
+      </section>
+
       <section class="card" data-today-tasks>
         <div class="card-head">
-          <h2 class="card-title">今日学校通知与待办 <span class="badge">${openTasks.length} 项待办</span></h2>
-          <span class="small muted">微信/QQ 群自动汇总，无需手录</span>
+          <h2 class="card-title">今日与近期要做的事 <span class="badge">${openTasks.length} 项</span></h2>
+          <span class="small muted">只突出近 7 天重点，不刷屏</span>
         </div>
         ${openTasks.length ? `
           <div class="item-list">
@@ -469,43 +548,19 @@
               </div>
             `).join('')}
           </div>
-        ` : '<p class="small muted">今天没有未完成的学校事项，轻松安排自主探索吧。</p>'}
+        ` : '<p class="small muted">近 7 天没有未完成事项，可轻松安排巩固或自主探索。</p>'}
 
-        ${notices.length ? `
-          <details class="fold" style="margin-top:12px" open>
-            <summary>待确认的微信/QQ 群新通知（${notices.length} 条）</summary>
-            <div class="fold-body">
-              ${notices.slice(0, 6).map((n) => `
-                <div class="row-item">
-                  <div class="row-main">
-                    <div class="row-title">${esc(n.title)}</div>
-                    <div class="row-meta"><span class="badge is-soft">${esc(n.subject)}</span>${n.due ? `<span>截止 ${esc(n.due)}</span>` : ''}<span>${esc(n.created)}</span></div>
-                    ${n.body ? `<p class="row-body">${esc(n.body)}</p>` : ''}
-                  </div>
-                  <div class="row-acts">
-                    <button type="button" class="btn btn-primary" data-notice-act="accept" data-notice-id="${esc(n.id)}">加入今日</button>
-                    <button type="button" class="btn btn-quiet" data-notice-act="dismiss" data-notice-id="${esc(n.id)}">忽略</button>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          </details>
-        ` : ''}
-
-        ${msgs.length ? `
+        ${olderTasks.length ? `
           <details class="fold" style="margin-top:12px">
-            <summary>最近采集到的微信/QQ 群消息原文（${msgs.length} 条）</summary>
+            <summary>更早的历史未完事项（${olderTasks.length} 项）</summary>
             <div class="fold-body">
-              ${msgs.map((m) => `
+              ${olderTasks.map((t) => `
                 <div class="row-item">
                   <div class="row-main">
-                    <div class="row-meta">
-                      <span class="badge is-soft">${esc(m.platform_label)} · ${esc(m.group_name)}</span>
-                      <span>${esc(m.sender)}</span>
-                      <span>${esc(m.time)}</span>
-                    </div>
-                    <p class="row-body">${esc(m.text)}</p>
+                    <div class="row-title">${esc(t.title)}</div>
+                    <div class="row-meta"><span class="badge is-soft">${esc(t.subject)}</span><span>原截止 ${esc(t.due)}</span></div>
                   </div>
+                  <div class="row-acts"><button type="button" class="btn btn-quiet" data-task-done="${esc(t.id)}">✓ 归档完成</button></div>
                 </div>
               `).join('')}
             </div>

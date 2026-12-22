@@ -100,6 +100,43 @@ def ask(cfg, obj):
 
     valid_att_ids = [m['id'] for m in uploads_meta]
 
+    # 0. WeChat & QQ school notice digest / "今天群里发了什么通知/作业"
+    if not valid_att_ids and any(k in raw for k in (
+        '群通知', '微信群', 'QQ群', 'qq群', '汇总', '总结一下', '发了什么', '有什么作业', '今日通知', '老师通知', '群消息', '群里',
+    )):
+        from ..inbox import agenda as agenda_mod
+        day_snap = agenda_mod.parent_day_snapshot(cfg, child['id'], today)
+        dig = day_snap.get('digest') or {}
+        highlights = dig.get('highlights') or []
+        channels = dig.get('channels') or []
+        alerts = (day_snap.get('sources_health') or {}).get('alerts') or []
+        summary_lines = []
+        if highlights:
+            for idx, h in enumerate(highlights[:6], 1):
+                due_part = f'（截止 {h["due"]}）' if h.get('due') else ''
+                summary_lines.append(f'{idx}. 【{h["subject"]}】{h["title"]}{due_part} — {h["channel"]}')
+        reply_txt = (
+            f'已为你汇总 {child["name"]} 今日及近 48 小时微信/QQ 群通知：共收到 {dig.get("today_message_count", 0)} 条今日消息、提炼出 {len(highlights)} 条关键要点。'
+            if highlights
+            else f'已查过 {child["name"]} 绑定的微信/QQ 群，近 48 小时暂时没有新的学校作业或通知。'
+        )
+        if alerts:
+            reply_txt += f' 另外提醒：{alerts[0]}'
+        return {
+            'ok': True,
+            'intent': 'inbox_summary',
+            'reply': reply_txt,
+            'card': {
+                'kind': 'inbox_digest',
+                'channels': channels,
+                'highlights': highlights[:8],
+                'summary_lines': summary_lines,
+                'alerts': alerts,
+            },
+            'confirm_action': None,
+            'secondary_action': None,
+        }
+
     # 1. Evening load lightening / tired / stuck (unless photo explicitly attached)
     if not valid_att_ids and any(k in raw for k in (
         '太累', '累了', '有点累', '很累', '好累', '困了', '太晚',
@@ -325,6 +362,7 @@ def ask(cfg, obj):
         'card': {
             'kind': 'quick_hints',
             'examples': [
+                '汇总今天微信和QQ群通知',
                 '数学 42-15 算成 37 了，忘退位',
                 '英语单词 library 记不住',
                 '数学退位减法听不懂怎么讲',

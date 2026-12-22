@@ -255,7 +255,14 @@ class TestV2CleanArchitecture(unittest.TestCase):
         snap = agenda.parent_day_snapshot(self.cfg, 'child-1')
         self.assertEqual(len(snap['notices']), 1)
         self.assertEqual(len(snap['recent_messages']), 1)
+        self.assertGreaterEqual(len(snap['digest']['highlights']), 1)
+        self.assertEqual(snap['digest']['today_message_count'], 1)
         self.assertTrue(any('QQ' in a for a in snap['sources_health']['alerts']))
+
+        # Assistant inbox_summary intent summarizes WeChat & QQ notices cleanly (0-DDL)
+        sum_res = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': '汇总今天微信和QQ群通知'})
+        self.assertEqual(sum_res['intent'], 'inbox_summary')
+        self.assertGreaterEqual(len(sum_res['card']['highlights']), 1)
 
         # Parent accepts notice -> turns into open task
         nid = snap['notices'][0]['id']
