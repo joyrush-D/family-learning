@@ -205,8 +205,14 @@ details.fold > .fold-body { margin-top: 10px; display: flex; flex-direction: col
   .row-acts { width: 100%; }
 }
 
+/* Dual-mode printable worksheet (wrong-notebook inspired: blank student sheet vs parent answer key) */
+.print-sheet { display: none; }
+.print-q { margin: 14px 0; padding: 10px 0; border-bottom: 1px dashed #ccc; }
+.print-blank-space { height: 76px; border: 1px dashed #d0d7d2; border-radius: 8px; margin-top: 8px; }
+
 @media print {
-  .topbar, .asst-hero, .alert-strip, .btn, .row-acts, .toast { display: none !important; }
+  .topbar, .asst-hero, .alert-strip, .btn, .row-acts, .toast, body.is-print-sheet .shell { display: none !important; }
   body { background: #fff; }
   .card { border: 0; box-shadow: none; padding: 0; }
+  body.is-print-sheet .print-sheet { display: block !important; padding: 16px 24px; color: #111; }
 }

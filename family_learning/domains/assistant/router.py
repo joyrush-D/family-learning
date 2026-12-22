@@ -13,7 +13,7 @@ from ..growth import camp as camp_mod
 from ..growth import motivation
 from ..learning import records as rec_mod
 from ..learning import tags as tag_mod
-from . import practice_gen, scaffolds
+from . import math_verifier, practice_gen, scaffolds
 
 
 class AssistantError(ValueError):
@@ -181,6 +181,9 @@ def ask(cfg, obj):
     subj = detect_subject(raw)
     if math_help and not valid_att_ids and (subj == '数学' or any(k in raw for k in ('退位', '进位', '余数', '分数', '周长', '面积', '小数', '应用题'))):
         card = scaffolds.math_concept_card(raw)
+        tax = math_verifier.lookup_local_taxonomy_prereqs(cfg.root, raw)
+        if tax and tax.get('prereqs'):
+            card['prereq_name'] = ' / '.join(tax['prereqs']) + '（来自本地知识点依赖图）'
         gen = practice_gen.generate_practice(cfg, child, '数学', raw)
         card['practice_items'] = gen['items']
         return {

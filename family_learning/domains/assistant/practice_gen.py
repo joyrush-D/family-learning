@@ -12,7 +12,7 @@ SECURITY & PEDAGOGY INVARIANT:
 import re
 
 from ...core import llm
-from . import scaffolds
+from . import math_verifier, scaffolds
 
 
 _PRACTICE_SCHEMA = {
@@ -64,20 +64,23 @@ def _norm_items(raw_items):
     return [x for x in out if x['prompt']]
 
 
-def _local_math_practice(text):
-    """Deterministic tailored math practice when offline or LLM is unconfigured."""
+def _local_math_practice(text, seen_prompts=()):
+    """Deterministic tailored math practice when offline or LLM is unconfigured.
+
+    Honors `seen_prompts` (DeepTutor unseen-exposure principle) so regenerating practice
+    for the same mistake rotates fresh numbers instead of repeating memorized items.
+    """
+    seen_blob = ' '.join(str(p) for p in (seen_prompts or ()))
     # Detect subtraction with borrowing like 42-15
     m_sub = re.search(r'(\d{2,3})\s*[-−]\s*(\d{1,3})', text)
     if m_sub or any(k in text for k in ('退位', '借位', '减法')):
-        a = int(m_sub.group(1)) if m_sub else 42
-        b = int(m_sub.group(2)) if m_sub else 15
-        # Construct a fresh nearby borrowing pair
-        v1 = max(31, min(94, (a // 10 + 1) * 10 + max(1, min(4, a % 10))))
-        v2 = max(15, min(v1 - 12, (b // 10) * 10 + max(6, min(9, (b % 10) or 7))))
-        if v1 % 10 >= v2 % 10:
-            v1, v2 = 52, 17
+        candidates = [(52, 17, 43, 18), (61, 26, 54, 19), (73, 28, 62, 27), (84, 39, 71, 25)]
+        v1, v2, t1, t2 = candidates[0]
+        for pair in candidates:
+            if f'{pair[0]} - {pair[1]}' not in seen_blob:
+                v1, v2, t1, t2 = pair
+                break
         ans = v1 - v2
-        t1, t2 = 43, 18
         return _norm_items([
             {
                 'role': 'warmup', 'role_label': '热身超小步',
@@ -223,17 +226,21 @@ def _local_chinese_practice(text):
     ])
 
 
-def generate_practice(cfg, child, subject, text, *, image_items=()):
+def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts=()):
     """Generate wrong summary + 2-3 progressive improvement questions.
 
     Tries configured multimodal LLM first (especially powerful when test-paper photos are attached);
-    gracefully falls back to instant deterministic local generator if LLM is unconfigured or fails.
+    applies deterministic math verification (`math_verifier`) and DeepTutor-style unseen-item
+    deduplication (`seen_prompts`); gracefully falls back locally when LLM is unconfigured.
     """
     raw_text = re.sub(r'\s+', ' ', str(text or '')).strip()
     state = llm.model_state(cfg.data)
 
     if state.get('configured') and (image_items or raw_text):
         user_parts = []
+        avoid_note = ''
+        if seen_prompts:
+            avoid_note = '\n请务必换新数字/新情境，避免重复孩子以前已经做过的这些题：' + '；'.join(str(p)[:60] for p in list(seen_prompts)[:6])
         sys_prompt = (
             '你是一位温和、懂儿童心理学（成长型思维与自决理论）的小学/初中家庭学习助教。'
             '家长刚刚上传了错题照片和/或语音文字描述。请完成两件事并严格返回 JSON：\n'
@@ -248,6 +255,7 @@ def generate_practice(cfg, child, subject, text, *, image_items=()):
         desc = (
             f'孩子年级：{child.get("grade") or "小学"}；学科线索：{subject}。\n'
             f'家长语音/文字说明：{raw_text or "（家长只拍了试卷照片，请直接看图识别最明显的一道错题并出巩固题）"}'
+            f'{avoid_note}'
         )
         user_parts.append({'type': 'text', 'text': desc})
         for raw_bytes, mime in list(image_items)[:3]:
@@ -265,7 +273,7 @@ def generate_practice(cfg, child, subject, text, *, image_items=()):
                 timeout=45,
                 max_tokens=2000,
             )
-            items = _norm_items(res.get('items'))
+            items = math_verifier.verify_and_sanitize_items(_norm_items(res.get('items')))
             if items:
                 title = str(res.get('wrong_title') or '').strip()
                 if title and not title.startswith('错题：'):
@@ -290,7 +298,7 @@ def generate_practice(cfg, child, subject, text, *, image_items=()):
         items = _local_chinese_practice(raw_text)
     elif subject == '数学' or re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', raw_text) or any(k in raw_text for k in ('退位', '进位', '除法', '余数', '分数', '周长', '面积', '小数', '应用题', '口算', '竖式')):
         subj = '数学'
-        items = _local_math_practice(raw_text)
+        items = _local_math_practice(raw_text, seen_prompts=seen_prompts)
     else:
         subj = subject if subject and subject != '科目待定' else '综合'
         items = _norm_items([
@@ -307,6 +315,8 @@ def generate_practice(cfg, child, subject, text, *, image_items=()):
                 'parent_reference': '做对后重点表扬孩子主动找卡点和复查的方法。',
             },
         ])
+
+    items = math_verifier.verify_and_sanitize_items(items)
 
     short = raw_text[:38] + ('…' if len(raw_text) > 38 else '') if raw_text else '试卷拍照错题'
     title = short if short.startswith('错题：') else f'错题：{short}'

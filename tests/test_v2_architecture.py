@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 from family_learning.core import auth, backup, config, db, storage
-from family_learning.domains.assistant import router as assistant
+from family_learning.domains.assistant import math_verifier, practice_gen, router as assistant
 from family_learning.domains.growth import camp, motivation
 from family_learning.domains.inbox import agenda, store as inbox_store, worker
 from family_learning.domains.learning import calendar as cal_mod, records as rec_mod
@@ -273,6 +273,53 @@ class TestV2CleanArchitecture(unittest.TestCase):
         restore_dir = self.root / 'restored'
         backup.restore(archive, restore_dir)
         self.assertTrue((restore_dir / 'private' / 'family.sqlite3').is_file())
+
+    def test_06_oss_upgrades_math_verifier_unseen_dedup_socratic_coach_and_reflection(self):
+        # 1. Deterministic math verifier catches LLM arithmetic slips & verifies fractions
+        self.assertEqual(math_verifier.verify_equation_claim('参考结果：52 - 17 = 35；1/4 + 2/4 = 3/4'), [])
+        slips = math_verifier.verify_equation_claim('参考结果：52 - 17 = 45')
+        self.assertEqual(len(slips), 1)
+        self.assertIn('35', slips[0])
+
+        # 2. Optional local cn-math-taxonomy prerequisite pack lookup (read-only)
+        kdir = self.root / 'knowledge'
+        kdir.mkdir()
+        (kdir / 'topics.json').write_text(json.dumps([
+            {'id': 't_base', 'name': '20以内进退位口算'},
+            {'id': 't_sub', 'name': '两位数退位减法'},
+        ], ensure_ascii=False), encoding='utf-8')
+        (kdir / 'dependencies.json').write_text(json.dumps([
+            {'source': 't_base', 'target': 't_sub'},
+        ], ensure_ascii=False), encoding='utf-8')
+        tax = math_verifier.lookup_local_taxonomy_prereqs(self.root, '孩子两位数退位减法老卡住')
+        self.assertEqual(tax['prereqs'], ['20以内进退位口算'])
+
+        # 3. DeepTutor-style unseen variant deduplication rotates fresh numbers
+        child = {'id': 'child-1', 'name': '示例甲', 'grade': '三年级'}
+        g1 = practice_gen.generate_practice(self.cfg, child, '数学', '42-15 忘退位')
+        seen = [it['prompt'] for it in g1['items']]
+        g2 = practice_gen.generate_practice(self.cfg, child, '数学', '42-15 忘退位', seen_prompts=seen)
+        self.assertNotEqual(g1['items'][1]['prompt'], g2['items'][1]['prompt'])
+        self.assertTrue(all(it.get('verified') for it in g2['items']))
+
+        # 4. Socratic coach + Mahara child reflection saved to Victory Wall without leaking parent_reference
+        pset = camp.assign_practice_set(
+            self.cfg, child, record_id=None, subject='数学',
+            title='错题：两位数退位减法', day=self.cfg.today(), items=g1['items'],
+        )
+        coach = camp.practice_socratic_coach(self.cfg, child, pset['practice_set_id'], g1['items'][0]['id'], '我觉得要把十位拆开')
+        self.assertTrue(coach['ok'])
+        self.assertTrue(coach['nudge'])
+        self.assertTrue(coach['question'])
+        self.assertNotIn('parent_reference', json.dumps(coach, ensure_ascii=False))
+        self.assertNotIn('参考结果', json.dumps(coach, ensure_ascii=False))
+
+        for idx, it in enumerate(g1['items']):
+            refl = '拆开1捆十就好算多了' if idx == len(g1['items']) - 1 else ''
+            snap = camp.practice_submit_answer(self.cfg, child, pset['practice_set_id'], it['id'], '35', reflection=refl)
+        self.assertTrue(snap['just_completed_set'])
+        wall_blob = json.dumps(snap['motivation']['victories'], ensure_ascii=False)
+        self.assertIn('拆开1捆十就好算多了', wall_blob)
 
 
 if __name__ == '__main__':

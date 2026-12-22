@@ -355,7 +355,9 @@ class FamilyHandler(BaseHTTPRequestHandler):
                 if path == '/child/api/practice/hint':
                     return self._json(200, camp_mod.practice_request_hint(self.cfg, child, obj.get('practice_set_id', ''), obj.get('item_id', '')))
                 if path == '/child/api/practice/submit':
-                    return self._json(200, camp_mod.practice_submit_answer(self.cfg, child, obj.get('practice_set_id', ''), obj.get('item_id', ''), obj.get('answer', '')))
+                    return self._json(200, camp_mod.practice_submit_answer(self.cfg, child, obj.get('practice_set_id', ''), obj.get('item_id', ''), obj.get('answer', ''), reflection=obj.get('reflection', '')))
+                if path == '/child/api/practice/coach':
+                    return self._json(200, camp_mod.practice_socratic_coach(self.cfg, child, obj.get('practice_set_id', ''), obj.get('item_id', ''), obj.get('thought', '')))
                 if path == '/child/api/helper':
                     return self._json(200, assistant_router.child_helper_reply(obj.get('text', '')))
                 return self._json(404, {'error': '未找到孩子端接口'})
@@ -417,15 +419,18 @@ class FamilyHandler(BaseHTTPRequestHandler):
                 cid = str(obj.get('child_id') or '').strip()
                 rid = obj.get('record_id')
                 conn = open_read_only(self.cfg.db_path)
+                seen_prompts = []
                 try:
                     child = next((p for p in load_profiles(conn, self.cfg) if p['id'] == cid), None) if conn else None
                     rec = conn.execute('SELECT * FROM records WHERE id=?', (rid,)).fetchone() if (conn and isinstance(rid, int)) else None
+                    if conn and child and rec:
+                        seen_prompts = camp_mod.collect_seen_prompts(conn, child['id'], record_id=rec['id'])
                 finally:
                     if conn is not None:
                         conn.close()
                 if child is None or rec is None or rec['child'] != child['name']:
                     return self._json(404, {'error': '找不到对应错题'})
-                gen = practice_gen.generate_practice(self.cfg, child, rec['subject'] or '科目待定', f"{rec['title']} {rec['note']}")
+                gen = practice_gen.generate_practice(self.cfg, child, rec['subject'] or '科目待定', f"{rec['title']} {rec['note']}", seen_prompts=seen_prompts)
                 pset = camp_mod.assign_practice_set(
                     self.cfg, child, record_id=rec['id'], subject=gen['subject'],
                     title=rec['title'], day=self.cfg.today(), items=gen['items'],
