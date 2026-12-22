@@ -68,14 +68,22 @@ class TestAssistantAndImplicitAdaptation(unittest.TestCase):
         self.assertEqual(r_math['intent'], 'math_concept')
         self.assertIn('余数', r_math['card']['concept'])
 
-        # 5. Evening load lightening with due reviews
-        r_light = family_assistant.parent_reply(
-            child, '今晚孩子太累了，帮我减点量', today, [],
-            due_reviews=[{'id': 'ev1', 'title': '家庭复习：英语单词'}],
-        )
-        self.assertEqual(r_light['intent'], 'lighten_load')
-        self.assertEqual(r_light['confirm_action']['action'], 'defer_due_reviews')
-        self.assertEqual(r_light['confirm_action']['payload']['event_ids'], ['ev1'])
+        # 5. Evening load lightening with due reviews (including colloquial starter phrasing)
+        for phrase in ('今晚太累了，帮我减点量', '今晚孩子有点累，帮我减点量', '写不完想少做点，推迟到明天'):
+            r_light = family_assistant.parent_reply(
+                child, phrase, today, [],
+                due_reviews=[{'id': 'ev1', 'title': '家庭复习：英语单词'}],
+            )
+            self.assertEqual(r_light['intent'], 'lighten_load', phrase)
+            self.assertEqual(r_light['confirm_action']['action'], 'defer_due_reviews', phrase)
+            self.assertEqual(r_light['confirm_action']['payload']['event_ids'], ['ev1'], phrase)
+
+        # Every fallback example must route to a concrete intent (never loop back to clarify)
+        clarify = family_assistant.parent_reply(child, '你好', today, [])
+        self.assertEqual(clarify['intent'], 'clarify')
+        for ex in clarify['card']['examples']:
+            res = family_assistant.parent_reply(child, ex, today, [], due_reviews=[{'id': 'ev1', 'title': '复习'}])
+            self.assertNotEqual(res['intent'], 'clarify', ex)
 
     def test_child_helper_is_safe_and_isolated(self):
         r_en = family_assistant.child_helper_reply('beautiful')

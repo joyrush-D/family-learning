@@ -299,7 +299,11 @@ def parent_reply(child, text, today, records, due_reviews=None, overdue_count=0,
     en_words = [w for w in _EN_WORD_RE.findall(raw) if w.lower() not in ('unit', 'page', 'book', 'test')]
 
     # 1. Evening load lightening / tired / stuck support
-    if any(k in raw for k in ('太累', '累了', '减量', '减压', '压力大', '写不完', '顺延', '不想写', '发脾气', '崩溃', '抗拒')):
+    if any(k in raw for k in (
+        '太累', '累了', '有点累', '很累', '好累', '困了', '太晚',
+        '减量', '减点量', '减负', '减压', '少写点', '少做点', '压力大',
+        '写不完', '顺延', '推迟', '延到明天', '不想写', '发脾气', '崩溃', '抗拒', '烦躁', '歇一歇',
+    )):
         pending_ids = [r['id'] for r in due_reviews if r.get('id')]
         keep_tip = '今晚先保睡眠和亲子关系：只挑 1 件学校最要紧的小事（先试 5 分钟），其余到期复习顺延到明天。'
         confirm = None
