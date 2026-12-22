@@ -1452,31 +1452,33 @@ body.grove-wide[data-page="home"] aside nav.grove-rail-sets button{min-height:0!
 .tasktabs button[aria-pressed="true"]{background:var(--green,#1F4A1C);color:#fff;border-color:var(--green,#1F4A1C);font-weight:600}
 
 /* M2 家长侧：成长动力与情绪守护 */
-.grove3 .grove-mot-guard{max-width:940px;margin:6px auto 10px;padding:9px 12px;border-radius:12px;border:1px solid #d4e5da;background:#f4faf6;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--g-ink)}
+.grove3 .grove-mot-guard{box-sizing:border-box;max-width:min(940px,100%);min-width:0;margin:6px auto 10px;padding:9px 12px;border-radius:12px;border:1px solid #d4e5da;background:#f4faf6;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--g-ink);overflow-wrap:anywhere}
 .grove3 .grove-mot-guard.is-caution{border-color:#e9d3b0;background:#fdf7ed}
 .grove3 .grove-mot-guard.is-high{border-color:#e8c4b8;background:#fdf3ef}
-.grove3 .grove-mot-guard-main{flex:1 1 240px;min-width:0;display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}
-.grove3 .grove-mot-panel{max-width:940px;margin:14px auto;padding:14px 16px;border-radius:14px;border:1px solid #d4e5da;background:#f8fbf7}
+.grove3 .grove-mot-guard-main{flex:1 1 200px;min-width:0;display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}
+.grove3 .grove-mot-panel{box-sizing:border-box;max-width:min(940px,100%);min-width:0;margin:14px auto;padding:14px 16px;border-radius:14px;border:1px solid #d4e5da;background:#f8fbf7;overflow-wrap:anywhere}
 .grove3 .grove-mot-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
 .grove3 .grove-mot-head .grove-tag{margin:0 0 4px}
-.grove3 .grove-mot-guard-box{padding:10px 12px;border-radius:10px;background:#fff;border:1px solid var(--g-line);margin-bottom:12px}
+.grove3 .grove-mot-guard-box{padding:10px 12px;border-radius:10px;background:#fff;border:1px solid var(--g-line);margin-bottom:12px;min-width:0}
 .grove3 .grove-mot-guard-box.is-caution{border-color:#e9d3b0;background:#fffbf3}
 .grove3 .grove-mot-guard-box.is-high{border-color:#e8c4b8;background:#fff6f3}
 .grove3 .grove-mot-suggest{margin:0;font-size:13px;line-height:1.55;color:var(--g-ink)}
-.grove3 .grove-mot-cues{margin-bottom:12px}
+.grove3 .grove-mot-cues{margin-bottom:12px;min-width:0}
 .grove3 .grove-mot-cues h3{margin:0 0 4px;font-size:14px;color:var(--g-ink)}
-.grove3 .grove-mot-cue-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:8px}
-.grove3 .grove-mot-cue{padding:10px 12px;border-radius:10px;background:#fff;border:1px solid var(--g-line)}
+.grove3 .grove-mot-cue-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px;margin-top:8px;min-width:0}
+.grove3 .grove-mot-cue{padding:10px 12px;border-radius:10px;background:#fff;border:1px solid var(--g-line);min-width:0}
 .grove3 .grove-mot-script{margin:6px 0 4px;font-size:13.5px;line-height:1.55;color:var(--g-ink);font-weight:500}
 .grove3 .grove-mot-prefs summary{cursor:pointer;font-weight:600;font-size:13.5px;color:var(--g-ink);padding:6px 0}
-.grove3 .grove-mot-pref-grid{display:flex;flex-direction:column;gap:10px;margin-top:8px}
-.grove3 .grove-mot-pref-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:#fff;border:1px solid var(--g-line)}
-.grove3 .grove-mot-pref-label{display:flex;flex-direction:column;gap:2px;min-width:170px}
+.grove3 .grove-mot-pref-grid{display:flex;flex-direction:column;gap:10px;margin-top:8px;min-width:0}
+.grove3 .grove-mot-pref-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:#fff;border:1px solid var(--g-line);min-width:0}
+.grove3 .grove-mot-pref-label{display:flex;flex-direction:column;gap:2px;flex:1 1 180px;min-width:0}
 .grove3 .grove-mot-pref-label strong{font-size:13px;color:var(--g-ink)}
-.grove3 .grove-mot-pills{display:flex;gap:6px;flex-wrap:wrap}
-.grove3 .grove-mot-pill{min-height:34px;padding:0 11px;border-radius:99px;border:1px solid var(--g-line2);background:var(--g-surface2);color:var(--g-ink2);font-size:12.5px;font-weight:500;white-space:nowrap}
+.grove3 .grove-mot-pills{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
+.grove3 .grove-mot-pill{min-height:34px;padding:4px 11px;border-radius:99px;border:1px solid var(--g-line2);background:var(--g-surface2);color:var(--g-ink2);font-size:12.5px;font-weight:500;white-space:nowrap}
 .grove3 .grove-mot-pill.is-on{background:var(--g-accent,#2f5d4b);border-color:var(--g-accent,#2f5d4b);color:#fff;font-weight:600}
 @media (max-width:899px){
  .grove3 .grove-mot-panel{padding:12px}
+ .grove3 .grove-mot-cue-list{grid-template-columns:1fr}
+ .grove3 .grove-mot-pref-row{flex-direction:column;align-items:flex-start}
  .grove3 .grove-mot-pill{min-height:38px;font-size:13px}
 }
