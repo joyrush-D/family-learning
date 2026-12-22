@@ -33,7 +33,7 @@ MODEL_ENV = {
     'reasoning_effort': 'FAMILY_LLM_REASONING_EFFORT',
     'light_reasoning_effort': 'FAMILY_LLM_LIGHT_REASONING_EFFORT',
 }
-REASONING_EFFORTS = ('minimal', 'low', 'medium', 'high')
+REASONING_EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MODEL_FILE_SHAPES = (
     frozenset(('base_url', 'model', 'api_key', 'reasoning_effort')),
     frozenset(('base_url', 'model', 'light_model', 'api_key', 'reasoning_effort')),
