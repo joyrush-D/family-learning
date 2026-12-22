@@ -108,7 +108,7 @@
   }
 
   function renderMoodCard() {
-    const sig = S.data?.motivation?.today_signals || {};
+    const sig = S.data?.motivation?.checkin || S.data?.motivation?.today_signals || {};
     const checked = Boolean(sig.mood_label) && !S.editingMood;
     const moods = [
       ['ready', '😊 精力不错'],
@@ -155,7 +155,7 @@
     const psets = S.data?.practices || [];
     const mot = S.data?.motivation || {};
     const autoPicks = mot.autonomy_suggestions || ['自由阅读', '画画与手工', '科普小实验', '户外运动'];
-    const pickedAuto = mot.today_signals?.autonomy_explore || '';
+    const pickedAuto = (mot.checkin || mot.today_signals || {}).autonomy_explore || '';
 
     const psetsHTML = psets.length ? psets.map((ps) => `
       <section class="camp-card pset-card" data-practice-set="${esc(ps.id)}">
@@ -254,25 +254,23 @@
       stage = `
         <div class="lab-controls">
           <span>切几等份：</span>
-          ${[2, 4, 8].map((d) => `<button type="button" class="chip${den === d ? ' cbtn-primary' : ''}" data-lab-den="${d}">${d} 份</button>`).join('')}
+          ${[2, 4, 8].map((d) => `<button type="button" class="chip${den === d ? ' is-active' : ''}" data-lab-den="${d}">${d} 份</button>`).join('')}
           <span>选几块：</span>
           <button type="button" class="chip" data-lab-num="-1">－</button>
           <strong>${num}/${den}</strong>
           <button type="button" class="chip" data-lab-num="1">＋</button>
         </div>
-        <svg class="lab-svg" viewBox="0 0 320 124" role="img" aria-label="分数披萨切块图">
-          ${slices}
-          <text x="150" y="54" font-size="16" font-weight="700" fill="#1e3127">涂色占整个披萨的 ${num} / ${den}</text>
-          <text x="150" y="80" font-size="13" fill="#4a5e53">试试把 1/2 切成 4 份（2/4）和 8 份（4/8）！</text>
-        </svg>
+        <svg class="lab-svg" viewBox="0 0 140 124" style="max-width:140px" role="img" aria-label="分数披萨切块图">${slices}</svg>
+        <div class="small">涂色部分占整个披萨的 <strong>${num} / ${den}</strong>。试试把 1/2 切成 4 份（2/4）和 8 份（4/8），看面积大小一模一样！</div>
       `;
     } else {
       const w = L.rectW, h = L.rectH;
-      const cell = 28;
+      const cell = 30;
+      const svgW = w * cell + 28, svgH = h * cell + 28;
       let cells = '';
       for (let r = 0; r < h; r++) {
         for (let c = 0; c < w; c++) {
-          cells += `<rect x="${24 + c * cell}" y="${16 + r * cell}" width="${cell}" height="${cell}" fill="#dff2e4" stroke="#8cb89b" stroke-width="1"/>`;
+          cells += `<rect x="${14 + c * cell}" y="${14 + r * cell}" width="${cell}" height="${cell}" fill="#dff2e4" stroke="#8cb89b" stroke-width="1"/>`;
         }
       }
       const peri = 2 * (w + h), area = w * h;
@@ -285,13 +283,15 @@
           <button type="button" class="chip" data-lab-rh="-1">－</button>
           <button type="button" class="chip" data-lab-rh="1">＋</button>
         </div>
-        <svg class="lab-svg" viewBox="0 0 360 156" role="img" aria-label="周长和面积示意图">
+        <svg class="lab-svg" viewBox="0 0 ${svgW} ${svgH}" style="max-width:${svgW}px" role="img" aria-label="周长和面积示意图">
           ${cells}
-          <rect x="24" y="16" width="${w * cell}" height="${h * cell}" fill="none" stroke="#b4532a" stroke-width="4" rx="2"/>
-          <text x="200" y="48" font-size="14" font-weight="700" fill="#b4532a">外圈红栅栏（周长）= ${peri} 米</text>
-          <text x="200" y="78" font-size="14" font-weight="700" fill="#2f654e">里面绿草砖（面积）= ${area} 块</text>
-          <text x="200" y="106" font-size="12" fill="#4a5e53">外圈算一圈长度，里面数铺满多少块！</text>
+          <rect x="14" y="14" width="${w * cell}" height="${h * cell}" fill="none" stroke="#b4532a" stroke-width="4" rx="2"/>
         </svg>
+        <div class="small">
+          <span style="color:#b4532a;font-weight:700">外圈红栅栏（周长）= ${peri} 米</span> ·
+          <span style="color:#2f654e;font-weight:700">里面绿草砖（面积）= ${area} 块</span><br>
+          外圈量一圈长度，里面数铺满多少块，永远不串公式！
+        </div>
       `;
     }
 
@@ -299,9 +299,9 @@
       <section class="camp-card" data-visual-lab>
         <h2 class="camp-h2">🧪 动手小实验室（亲眼看见原理）</h2>
         <div class="lab-tabs">
-          <button type="button" class="chip${L.active === 'borrow' ? ' cbtn-primary' : ''}" data-lab-tab="borrow">退位减法拆捆</button>
-          <button type="button" class="chip${L.active === 'fraction' ? ' cbtn-primary' : ''}" data-lab-tab="fraction">分数切披萨</button>
-          <button type="button" class="chip${L.active === 'area' ? ' cbtn-primary' : ''}" data-lab-tab="area">周长 vs 面积</button>
+          <button type="button" class="chip${L.active === 'borrow' ? ' is-active' : ''}" data-lab-tab="borrow">退位减法拆捆</button>
+          <button type="button" class="chip${L.active === 'fraction' ? ' is-active' : ''}" data-lab-tab="fraction">分数切披萨</button>
+          <button type="button" class="chip${L.active === 'area' ? ' is-active' : ''}" data-lab-tab="area">周长 vs 面积</button>
         </div>
         <div class="lab-stage">${stage}</div>
       </section>
