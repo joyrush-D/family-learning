@@ -29,8 +29,11 @@ def private_json(path):
         return json.load(stream)
 
 
+APP_ROOT = Path(__file__).resolve().parents[3]
+
+
 def config():
-    path = Path(os.environ.get('FAMILY_QQ_NAPCAT_CONFIG', Path(__file__).resolve().parent / 'private' / 'qq-napcat.json'))
+    path = Path(os.environ.get('FAMILY_QQ_NAPCAT_CONFIG', APP_ROOT / 'private' / 'qq-napcat.json'))
     cfg = private_json(path)
     collect.checked(isinstance(cfg, dict) and set(cfg) == {'endpoint', 'onebot_config', 'app_url', 'source_id', 'account_id', 'bridge'},
                     'invalid_config')
@@ -149,7 +152,7 @@ def history(cfg, before=''):
 
 
 def collect_once(cfg):
-    lock = Path(os.environ.get('FAMILY_DATA', Path(__file__).resolve().parent / 'private')) / '.qq-napcat.lock'
+    lock = Path(os.environ.get('FAMILY_DATA', APP_ROOT / 'private')) / '.qq-napcat.lock'
     with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), 'r+') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         client = collect.Client(cfg['app_url'])
@@ -164,7 +167,7 @@ def collect_once(cfg):
         try:
             # ponytail: 20 bounded pages cover the verified current gap; a larger outage still fails closed.
             collect.QQ_MAX_PAGES = 20
-            messages, cursor, latest = collect.qq_history({'qq_cli': str(Path(__file__).resolve())}, source,
+            messages, cursor, latest = collect.qq_history({'qq_cli': str(APP_ROOT / 'family_qq_napcat.py')}, source,
                 collect.cli_json, deadline - collect.QQ_RECEIPT_SECONDS)
             messages, cursor, latest = collect.ingest_page(messages, source['cursor'])
             body.update(messages=messages, cursor=cursor, last_message_time=latest)

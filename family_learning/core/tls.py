@@ -221,7 +221,7 @@ def ca_certificate(data):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--data', type=Path, default=Path(__file__).resolve().parent / 'private', help='应用私有目录')
+    parser.add_argument('--data', type=Path, default=Path(__file__).resolve().parents[2] / 'private', help='应用私有目录')
     commands = parser.add_subparsers(dest='command', required=True)
     issuing = commands.add_parser('issue', help='签发或续签家庭内网证书；家庭 CA 已存在时沿用')
     issuing.add_argument('--host', action='append', required=True, help='家庭电脑的内网 IP 或 .local 名称，可重复')

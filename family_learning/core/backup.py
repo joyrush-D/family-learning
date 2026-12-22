@@ -340,16 +340,16 @@ def restore(archive, destination, deadline=None):
     return destination
 
 
-if __name__ == '__main__':
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[2])
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('create').add_argument('output', type=Path)
     commands.add_parser('daily', help='verify or create one bounded backup for the local date')
     recovery = commands.add_parser('restore')
     recovery.add_argument('archive', type=Path)
     recovery.add_argument('destination', type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == 'daily':
             result = json.dumps(daily(args.root))
@@ -358,3 +358,8 @@ if __name__ == '__main__':
     except (OSError, ValueError, sqlite3.Error, zipfile.BadZipFile, RuntimeError) as error:
         parser.exit(1, f'Backup/restore failed: {error}\n')
     print(result)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
