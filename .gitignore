@@ -444,6 +444,10 @@
 !/designs/family-grove/_d_meta.json
 !/designs/family-grove/design-notes.md
 
+!/docs/
+/docs/*
+!/docs/顾问意见-节奏与P1b退出.md
+
 !/test_native_context_ui.cjs
 
 !/family_cleanup_pending.py
