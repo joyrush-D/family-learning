@@ -21,6 +21,7 @@ import tempfile
 import zipfile
 import family_llm
 import family_growth
+import family_motivation
 import family_print
 import family_reading
 import family_preview
@@ -684,8 +685,10 @@ def snapshot():
         try:
             week=week_days(today);cal,schedule_error=schedule_read(week[0],week[-1])
             with connect() as c:
-                c.execute('BEGIN');learning={p['id']:learning_view(c,p,ts,today) for p in children}
-            today_view={p['id']:day_projection(today_calendar['inbox'],cal,schedule_error,ts,records,p,today,today,learning[p['id']]) for p in children}
+                c.execute('BEGIN')
+                learning={p['id']:learning_view(c,p,ts,today) for p in children}
+                mot_states={p['id']:family_motivation.read_state(c,p['id'],today) for p in children}
+            today_view={p['id']:day_projection(today_calendar['inbox'],cal,schedule_error,ts,records,p,today,today,learning[p['id']],mot_states[p['id']]) for p in children}
         except (KeyError,TypeError,ValueError,AttributeError,OSError,sqlite3.Error): today_view={}
     return dict(today_view=today_view,asr=dict(configured=bool(os.environ.get('FAMILY_ASR_URL'))),llm=dict(configured=settings_store().model_state()['configured']),children=children, tasks=ts, records=records, sync=sync, sync_error=sync_error, attachments=attachments, uploads=uploads, care=care,
                 growth=read('学习与成长.md'), sources=read('消息来源.md'), token=TOKEN, record_categories=CATEGORIES,
@@ -712,13 +715,14 @@ def day_view(child_id,day):
             # 与 /api/state 同一只读范围守卫：同孩子/原件字节/原依据仍成立才是 current，否则只作历史。
             family_wrong_review.read_regions(SimpleNamespace(**globals()),c,records,child_names(c))
         learning=learning_view(c,child,ts,today) if child else None
+        mot_state=family_motivation.read_state(c,child['id'],today) if child else None
     for r in records: r['attachments']=json.loads(r['attachments'])
     listed=[dict(id=p['id'],name=p['name']) for p in children]
     if child is None: return dict(today=today,day=day,child_id='',children=listed,token=TOKEN,groups=[],closed=[],wrong=[],counts=dict(open=0,closed=0))
     week=week_days(day)
     cal,schedule_error=schedule_read(week[0],week[-1])
     inbox=family_agenda.snapshot(SimpleNamespace(**globals()),week[0],week[-1])['inbox']
-    view=day_projection(inbox,cal,schedule_error,ts,records,child,day,today,learning)
+    view=day_projection(inbox,cal,schedule_error,ts,records,child,day,today,learning,mot_state)
     coverage=school_coverage(child['id'])
     return dict(today=today,day=day,child_id=child['id'],child_name=child['name'],children=listed,token=TOKEN,source_error=(cal or {}).get('source_error',''),**view,
                 **(dict(school_unknown=True) if coverage is None else coverage))
@@ -920,7 +924,7 @@ def due_family_reviews(child_id,day,today):
     finally:
         c.close()
 
-def day_projection(inbox,cal,schedule_error,ts,records,child,day,today,learning=None):
+def day_projection(inbox,cal,schedule_error,ts,records,child,day,today,learning=None,motivation_state=None):
     """One child's day for the web home and the Mac alike (/api/day and /api/state.today_view): the list
     (family_agenda.day_view), its lessons and plans, and the Monday-Sunday counts from the same rule run in memory over the
     same reads (never seven requests). Counts only, no rate or judgement. Nothing is collected, called or written."""
@@ -943,7 +947,46 @@ def day_projection(inbox,cal,schedule_error,ts,records,child,day,today,learning=
                 if not ev: continue
                 if ev.get('review_plan') is not None: w['review_plan']=ev['review_plan']
                 if ev.get('tags'): w['tags']=ev['tags']
+    if motivation_state is not None:
+        overdue_n=int((out.get('counts') or {}).get('overdue') or 0)
+        due_n=len(out.get('due_reviews') or [])
+        out['motivation']=family_motivation.build_parent_snapshot(
+            child,records,today,motivation_state,overdue_count=overdue_n,due_review_count=due_n)
     return out
+
+def motivation_snapshot_for_child(child_id):
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+    with connect() as c:
+        c.execute('BEGIN')
+        children=profiles(c)
+        child=next((p for p in children if p['id']==child_id),None) if child_id else (children[0] if children else None)
+        if child is None:
+            raise family_motivation.MotivationError('这个孩子的档案不存在，请刷新后重新选择',404,'child_missing')
+        records=[dict(r) for r in c.execute('SELECT * FROM records WHERE child=? ORDER BY day DESC,id DESC',(child['name'],))]
+        mot_state=family_motivation.read_state(c,child['id'],today)
+    due_n=len(due_family_reviews(child['id'],today,today))
+    return dict(ok=True,motivation=family_motivation.build_parent_snapshot(
+        child,records,today,mot_state,overdue_count=0,due_review_count=due_n))
+
+def save_motivation_profile(obj):
+    if not isinstance(obj,dict):
+        raise family_motivation.MotivationError('偏好设置格式不正确')
+    child_id=obj.get('child_id')
+    if not isinstance(child_id,str) or not child_id.strip():
+        raise family_motivation.MotivationError('请先选择孩子')
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        children=profiles(c)
+        child=next((p for p in children if p['id']==child_id),None)
+        if child is None:
+            raise family_motivation.MotivationError('这个孩子的档案不存在，请刷新后重新选择',404,'child_missing')
+        family_motivation.save_profile(c,child['id'],obj)
+        records=[dict(r) for r in c.execute('SELECT * FROM records WHERE child=? ORDER BY day DESC,id DESC',(child['name'],))]
+        mot_state=family_motivation.read_state(c,child['id'],today)
+    due_n=len(due_family_reviews(child['id'],today,today))
+    return dict(ok=True,motivation=family_motivation.build_parent_snapshot(
+        child,records,today,mot_state,overdue_count=0,due_review_count=due_n))
 
 RETRY_WORDS={'independent_correct':'独立作答 · 对','independent_wrong':'独立作答 · 错','not_independent':'有帮助，不算独立',
              'parent_check':'待家长核对，不算独立','not_new':'题目见过，不算新题'}
@@ -3209,6 +3252,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,body,'application/pdf',"attachment; filename*=UTF-8''"+quote(name,safe=''))
                 return self.reply(404,{'error':'不存在'})
             if path=='/api/child-access': return self.reply(200,family_child.parent_action(SimpleNamespace(**globals()),'state',{}))
+            if path=='/api/motivation':
+                query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
+                if set(query)-{'child_id'} or any(len(v)!=1 or len(v[0])>100 for v in query.values()):
+                    return self.reply(400,{'error':'请只选择一个孩子','code':'motivation_query_invalid'})
+                return self.reply(200,motivation_snapshot_for_child(query.get('child_id',[''])[0]))
             if path=='/api/calendar/timetables': return self.reply(200,dict(timetables=family_calendar.Store(connect,profiles,DATA,initialize=False).saved_timetables()))
             if path=='/api/cache-stats': return self.reply(200,_projection_stats())
             if path=='/api/state': return self.reply(200,_cached_projection('state',None,None,snapshot,serialize=True))
@@ -3421,7 +3469,7 @@ class Handler(BaseHTTPRequestHandler):
                 if p.parent!=base or not p.is_file(): return self.reply(404,{'error':'附件不存在'})
                 return self.reply(200,p.read_bytes(),'application/octet-stream')
             return self.reply(404,{'error':'不存在'})
-        except (family_print.PrintError,family_reading.ReadingError,family_calendar.CalendarError,ProfileError,family_child.ChildError,family_agent.AgentError,family_study.StudyError,family_settings.SettingsError,family_teachers.TeacherError) as e: return self.reply(e.status,dict(error=str(e),code=e.code))
+        except (family_print.PrintError,family_reading.ReadingError,family_calendar.CalendarError,ProfileError,family_child.ChildError,family_agent.AgentError,family_study.StudyError,family_settings.SettingsError,family_teachers.TeacherError,family_motivation.MotivationError) as e: return self.reply(e.status,dict(error=str(e),code=e.code))
         except (OSError,sqlite3.Error,json.JSONDecodeError): return self.reply(500,{'error':'读取失败，记录未更改'})
     def do_POST(self):
         # An accepted POST may write. Clear when it is accepted and again when it ends, so a concurrent poll can neither
@@ -3484,6 +3532,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404,{'error':'不存在'})
             if path.startswith('/api/child-access/'):
                 return self.reply(200,family_child.parent_action(SimpleNamespace(**globals()),path.removeprefix('/api/child-access/'),obj))
+            if path=='/api/motivation/profile':
+                return self.reply(200,save_motivation_profile(obj))
             if path=='/api/agent/ingest': return self.reply(200,agent_store().ingest(obj))
             if path=='/api/agent/collector/check':
                 if obj: raise ValueError('检查请求不需要额外参数')
@@ -3671,7 +3721,7 @@ class Handler(BaseHTTPRequestHandler):
             else: return self.reply(404,{'error':'不存在'})
             self.reply(200,{'ok':True})
         except RecordError as e: self.reply(e.status,dict(error=str(e),code=e.code,not_saved=e.not_saved,request_known=e.request_known))
-        except (family_print.PrintError,family_reading.ReadingError,family_calendar.CalendarError,ProfileError,TaskError,family_child.ChildError,family_agent.AgentError,family_study.StudyError,family_settings.SettingsError,family_teachers.TeacherError,family_task_focus.FocusError,family_guided.GuidedError) as e: self.reply(e.status,dict(error=str(e),code=e.code))
+        except (family_print.PrintError,family_reading.ReadingError,family_calendar.CalendarError,ProfileError,TaskError,family_child.ChildError,family_agent.AgentError,family_study.StudyError,family_settings.SettingsError,family_teachers.TeacherError,family_task_focus.FocusError,family_guided.GuidedError,family_motivation.MotivationError) as e: self.reply(e.status,dict(error=str(e),code=e.code))
         except (ValueError,TypeError): self.reply(400,{'error':'输入不完整或格式不正确；完成事项必须填写依据'})
         except (sqlite3.Error,OSError): self.reply(500,{'error':'保存失败，请重试；请保留当前输入'})
 
