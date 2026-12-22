@@ -152,13 +152,15 @@ def parent_day_snapshot(cfg, child_id='', day=''):
         msg_48h_count = 0
         att_by_msg = {}
         if conn is not None and child_sources and table_exists(conn, 'agent_messages'):
-            ph = ','.join('?' for _ in child_sources)
-            rows = conn.execute(
-                f'SELECT source_id, id, payload, processed FROM agent_messages WHERE source_id IN ({ph}) ORDER BY rowid DESC LIMIT 40',
-                list(child_sources.keys()),
-            ).fetchall()
+            # Fetch latest 25 messages PER source so a historical backfill on one channel never crowds out today's messages on another.
+            rows = []
+            for sid in child_sources:
+                rows.extend(conn.execute(
+                    'SELECT source_id, id, payload, processed FROM agent_messages WHERE source_id=? ORDER BY rowid DESC LIMIT 25',
+                    (sid,),
+                ).fetchall())
             if rows and table_exists(conn, 'agent_message_attachments'):
-                mids = [r['id'] for r in rows]
+                mids = list({r['id'] for r in rows})
                 mph = ','.join('?' for _ in mids)
                 arows = conn.execute(
                     f'SELECT source_id, message_id, upload_id FROM agent_message_attachments WHERE message_id IN ({mph})',
@@ -199,6 +201,7 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                     'text': txt[:280],
                     'attachments': atts,
                 })
+            recent_messages.sort(key=lambda m: m.get('time') or '', reverse=True)
 
         # Build clean WeChat & QQ Digest (today + recent 48h notices + actionable messages, zero clutter)
         recent_notices = [n for n in pending_notices if (n.get('created', '')[:10] >= cutoff_48h) or not n.get('created')]
