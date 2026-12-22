@@ -27,19 +27,28 @@
       <button type="submit" class="primary">进入我的营地</button>
       <p class="small">每个邀请只使用一次。在公共设备上，用完记得退出。</p>
     </form>
-    <section id="camp-mood-strip" class="paper camp-mood-strip" hidden aria-label="今天的状态与暂停键">
-      <div class="camp-mood-head">
-        <div>
-          <p class="eyebrow">我的节奏我来做主</p>
-          <p id="camp-welcome-cue" class="camp-welcome-cue"></p>
+    <section id="camp-mood-strip" class="paper camp-mood-strip" hidden aria-label="成长小伙伴对话">
+      <div id="camp-step-ask" class="camp-step-ask">
+        <div class="camp-mood-head">
+          <div>
+            <p class="eyebrow">✦ 成长小伙伴</p>
+            <p id="camp-welcome-cue" class="camp-welcome-cue"></p>
+          </div>
         </div>
-        <div class="camp-mood-tools">
-          <button id="camp-pause-btn" type="button" class="camp-tool-btn">⏸ 我的暂停键（歇 3 分钟）</button>
-          <button id="camp-help-btn" type="button" class="camp-tool-btn">✋ 卡住了，请家长搭把手</button>
+        <div class="camp-mood-pills" id="camp-mood-pills" role="group" aria-label="现在状态怎么样"></div>
+        <div class="camp-quiet-links">
+          <button id="camp-pause-btn" type="button" class="camp-link-btn">⏸ 先歇 3 分钟</button>
+          <button id="camp-help-btn" type="button" class="camp-link-btn">✋ 请家长搭把手</button>
         </div>
       </div>
-      <div class="camp-mood-pills" id="camp-mood-pills" role="group" aria-label="现在状态怎么样"></div>
-      <p id="camp-mood-reply" class="camp-mood-reply" role="status" aria-live="polite"></p>
+      <div id="camp-step-done" class="camp-step-done" hidden>
+        <p id="camp-mood-reply" class="camp-mood-reply" role="status" aria-live="polite"></p>
+        <div class="camp-quiet-links">
+          <button id="camp-mood-change" type="button" class="camp-link-btn">换一下状态</button>
+          <button id="camp-pause-btn-2" type="button" class="camp-link-btn">⏸ 歇 3 分钟</button>
+          <button id="camp-help-btn-2" type="button" class="camp-link-btn">✋ 请家长搭把手</button>
+        </div>
+      </div>
       <div id="camp-pause-box" class="camp-pause-box" hidden>
         <div class="camp-pause-info">
           <strong>先歇一会儿 · 跟着慢慢呼吸</strong>
@@ -69,6 +78,25 @@
       <div id="study-focus-bar" class="study-focus-bar" hidden></div>
       <div id="study-items" class="study-items"></div>
       <div id="study-editor"></div>
+      <section id="study-helper" class="paper study-helper" hidden aria-labelledby="helper-title">
+        <div class="study-autonomy-head">
+          <div>
+            <p class="eyebrow">✦ 学习小伙伴帮帮忙</p>
+            <h3 id="helper-title">记不住单词，或数学概念有点糊涂？</h3>
+          </div>
+        </div>
+        <form id="child-helper-form" class="camp-help-row">
+          <input id="child-helper-input" name="text" maxlength="120" placeholder="发一个英语单词（如 library）或数学概念（如 退位减法）…" aria-label="问学习小伙伴">
+          <button type="submit" class="primary">帮我拆小步</button>
+        </form>
+        <div class="camp-mood-pills" id="child-helper-presets">
+          <button type="button" class="camp-mood-pill" data-child-helper-preset="library">拆单词 library</button>
+          <button type="button" class="camp-mood-pill" data-child-helper-preset="because">拆单词 because</button>
+          <button type="button" class="camp-mood-pill" data-child-helper-preset="退位减法">讲讲退位减法</button>
+          <button type="button" class="camp-mood-pill" data-child-helper-preset="有余数除法">讲讲有余数除法</button>
+        </div>
+        <div id="child-helper-result" class="child-helper-result" hidden></div>
+      </section>
       <section id="study-autonomy" class="paper study-autonomy" hidden aria-labelledby="autonomy-title">
         <div class="study-autonomy-head">
           <div>

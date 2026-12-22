@@ -22,6 +22,7 @@ import zipfile
 import family_llm
 import family_growth
 import family_motivation
+import family_assistant
 import family_print
 import family_reading
 import family_preview
@@ -987,6 +988,77 @@ def save_motivation_profile(obj):
     due_n=len(due_family_reviews(child['id'],today,today))
     return dict(ok=True,motivation=family_motivation.build_parent_snapshot(
         child,records,today,mot_state,overdue_count=0,due_review_count=due_n))
+
+def assistant_ask(obj):
+    """Read-only local intent parsing for the parent interactive assistant (0-DDL)."""
+    if not isinstance(obj,dict):
+        raise family_assistant.AssistantError('请求格式不正确')
+    if set(obj)-{'child_id','text'}:
+        raise family_assistant.AssistantError('包含未允许的字段')
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+    child_id=obj.get('child_id','')
+    with connect() as c:
+        c.execute('BEGIN')
+        children=profiles(c)
+        child=next((p for p in children if p['id']==child_id),None) if child_id else (children[0] if children else None)
+        if child is None:
+            raise family_assistant.AssistantError('这个孩子的档案不存在，请刷新后重新选择',404,'child_missing')
+        records=[dict(r) for r in c.execute('SELECT * FROM records WHERE child=? ORDER BY day DESC,id DESC LIMIT 80',(child['name'],))]
+        mot_state=family_motivation.read_state(c,child['id'],today)
+    due_list=due_family_reviews(child['id'],today,today)
+    return family_assistant.parent_reply(child,obj.get('text',''),today,records,due_reviews=due_list,overdue_count=0,mot_snap=mot_state)
+
+def assistant_confirm(obj):
+    """Execute one explicit parent-confirmed assistant action through existing guarded stores."""
+    if not isinstance(obj,dict):
+        raise family_assistant.AssistantError('确认请求格式不正确')
+    action=obj.get('action','')
+    payload=obj.get('payload')
+    req_key=obj.get('request_key','')
+    if not isinstance(payload,dict):
+        raise family_assistant.AssistantError('缺少操作内容')
+    child_id=payload.get('child_id','')
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+    with connect() as c:
+        c.execute('BEGIN')
+        child=next((p for p in profiles(c) if p['id']==child_id),None)
+    if child is None:
+        raise family_assistant.AssistantError('这个孩子的档案不存在，请刷新后重新选择',404,'child_missing')
+    if action in ('save_wrong','save_progress'):
+        title=str(payload.get('title') or '').strip()
+        note=str(payload.get('note') or '').strip()
+        subj=str(payload.get('subject') or '科目待定').strip() or '科目待定'
+        day=str(payload.get('day') or today).strip()
+        if not title:
+            raise family_assistant.AssistantError('缺少记录标题')
+        cat='学习进展' if action=='save_wrong' else (payload.get('category') if payload.get('category') in ('学习进展','兴趣') else '学习进展')
+        src=family_wrong_review.SOURCE if action=='save_wrong' else '家长网页记录'
+        rec_payload=dict(child=child['name'],day=day,category=cat,subject=subj,title=title[:120],note=note[:1000],source=src)
+        if isinstance(req_key,str) and req_key.strip():
+            rec_payload['request_key']=req_key.strip()[:80]
+        saved=save_record(rec_payload)
+        return dict(ok=True,action=action,record_id=saved.get('record_id'),message='已记入错题本（自动纳入复习优先级）。' if action=='save_wrong' else '已记入学习进展，并同步点亮孩子成长墙。')
+    if action=='defer_due_reviews':
+        ids=payload.get('event_ids')
+        if not isinstance(ids,list) or not ids:
+            raise family_assistant.AssistantError('今天没有可顺延的到期复习')
+        tomorrow=(dt.date.fromisoformat(today)+dt.timedelta(days=1)).isoformat()
+        due_map={x['id']:x for x in due_family_reviews(child['id'],today,today)}
+        cal_store=family_calendar.Store(connect,profiles,DATA)
+        deferred=0
+        for eid in ids[:10]:
+            ev=due_map.get(eid)
+            if not ev: continue
+            cal_store.save(dict(
+                id=ev['id'],version=ev.get('version',0),child_ids=ev.get('child_ids') or [child['id']],
+                title=ev['title'],category='study',day=tomorrow,
+                start_time=ev.get('start_time',''),end_time=ev.get('end_time',''),
+                location=ev.get('location',''),note=ev.get('note',''),
+                status=ev.get('status','confirmed'),repeat='none',until='',
+            ),review_check=calendar_review_check)
+            deferred+=1
+        return dict(ok=True,action=action,deferred=deferred,next_day=tomorrow,message=f'已将 {deferred} 项家庭复习顺延到明天（{tomorrow}），今晚安心减压休息。')
+    raise family_assistant.AssistantError('不支持的确认操作')
 
 RETRY_WORDS={'independent_correct':'独立作答 · 对','independent_wrong':'独立作答 · 错','not_independent':'有帮助，不算独立',
              'parent_check':'待家长核对，不算独立','not_new':'题目见过，不算新题'}
@@ -3534,6 +3606,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,family_child.parent_action(SimpleNamespace(**globals()),path.removeprefix('/api/child-access/'),obj))
             if path=='/api/motivation/profile':
                 return self.reply(200,save_motivation_profile(obj))
+            if path=='/api/assistant/ask':
+                return self.reply(200,assistant_ask(obj))
+            if path=='/api/assistant/confirm':
+                return self.reply(200,assistant_confirm(obj))
             if path=='/api/agent/ingest': return self.reply(200,agent_store().ingest(obj))
             if path=='/api/agent/collector/check':
                 if obj: raise ValueError('检查请求不需要额外参数')
@@ -3721,7 +3797,7 @@ class Handler(BaseHTTPRequestHandler):
             else: return self.reply(404,{'error':'不存在'})
             self.reply(200,{'ok':True})
         except RecordError as e: self.reply(e.status,dict(error=str(e),code=e.code,not_saved=e.not_saved,request_known=e.request_known))
-        except (family_print.PrintError,family_reading.ReadingError,family_calendar.CalendarError,ProfileError,TaskError,family_child.ChildError,family_agent.AgentError,family_study.StudyError,family_settings.SettingsError,family_teachers.TeacherError,family_task_focus.FocusError,family_guided.GuidedError,family_motivation.MotivationError) as e: self.reply(e.status,dict(error=str(e),code=e.code))
+        except (family_print.PrintError,family_reading.ReadingError,family_calendar.CalendarError,ProfileError,TaskError,family_child.ChildError,family_agent.AgentError,family_study.StudyError,family_settings.SettingsError,family_teachers.TeacherError,family_task_focus.FocusError,family_guided.GuidedError,family_motivation.MotivationError,family_assistant.AssistantError) as e: self.reply(e.status,dict(error=str(e),code=e.code))
         except (ValueError,TypeError): self.reply(400,{'error':'输入不完整或格式不正确；完成事项必须填写依据'})
         except (sqlite3.Error,OSError): self.reply(500,{'error':'保存失败，请重试；请保留当前输入'})
 

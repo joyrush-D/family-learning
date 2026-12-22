@@ -13,6 +13,7 @@ import family_reading
 import family_study
 import family_guided
 import family_motivation
+import family_assistant
 
 COOKIE = 'family_child_session'
 TASK_FIELDS = ('id', 'version', 'state', 'book', 'edition', 'scope', 'method',
@@ -209,6 +210,14 @@ def _motivation_checkin(app, secret, obj):
         return {'ok': True, 'event': event, 'motivation': m_snap}
 
 
+def _child_helper(app, secret, obj):
+    _fields(obj, ('text',))
+    with _db(app) as c:
+        child = _session(app, c, secret)
+        grade = next((p.get('grade', '') for p in app.profiles(c) if p['id'] == child['id']), '')
+    return family_assistant.child_helper_reply(obj.get('text', ''), grade=grade)
+
+
 def _study_enabled(c, child_id):
     row=c.execute('SELECT enabled FROM child_study_access WHERE child_id=?',(child_id,)).fetchone()
     return bool(row and row['enabled'])
@@ -342,7 +351,7 @@ def _reply(handler, status, body, kind='application/json; charset=utf-8', cookie
 def _run(handler, operation):
     try:
         operation()
-    except (ChildError, family_reading.ReadingError, family_study.StudyError, family_guided.GuidedError, family_motivation.MotivationError) as exc:
+    except (ChildError, family_reading.ReadingError, family_study.StudyError, family_guided.GuidedError, family_motivation.MotivationError, family_assistant.AssistantError) as exc:
         _reply(handler, exc.status, {'error': str(exc), 'code': exc.code})
     except (ValueError, TypeError):
         _reply(handler, 400, {'error': '输入格式不正确，请保留作品并核对后重试', 'code': 'invalid_input'})
@@ -401,7 +410,7 @@ def dispatch_post(app, handler, path):
     # request ends. Unknown routes, malformed requests, invitations that fail their lookup, missing sessions and a wrong
     # CSRF are refused before it, so they leave that cache and its warmer alone.
     def action():
-        allowed = {'/child/api/' + item for item in ('login', 'logout', 'upload', 'submit', 'transcribe','study/state','study/item','study/action','study/draft','guided/state','guided/action','motivation/checkin')}
+        allowed = {'/child/api/' + item for item in ('login', 'logout', 'upload', 'submit', 'transcribe','study/state','study/item','study/action','study/draft','guided/state','guided/action','motivation/checkin','helper')}
         if path not in allowed:
             raise ChildError('孩子入口没有这项操作', 404, 'not_found')
         if handler.headers.get('Transfer-Encoding') or len(handler.headers.get_all('Content-Length', [])) != 1:
@@ -464,6 +473,8 @@ def dispatch_post(app, handler, path):
             with _db(app) as c:
                 c.execute('DELETE FROM child_sessions WHERE hash=?', (_digest(secret),))
             return _reply(handler, 200, {'ok': True}, cookie=_cookie('', 0))
+        if path == '/child/api/helper':
+            return _reply(handler, 200, _child_helper(app, secret, obj))
         if path != '/child/api/transcribe':
             handler.accept_post()   # submit, study and guided check their own fields and ownership inside their writes
         if path == '/child/api/submit':
