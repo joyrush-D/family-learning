@@ -173,12 +173,44 @@ def check_child_answer(child_ans, expected_answer, answer_type='open'):
             return {'checked': False}
         if norm_ans == norm_exp:
             return {'checked': True, 'correct': True, 'feedback': '拼写完全准确！'}
-        # Gentle non-spoiling clue comparing length & first letter
+        # Gentle letter-level diff clue without spoiling the missing letters
+        masked = []
+        wrong_pos = 0
+        for i, ch in enumerate(norm_exp):
+            if i < len(norm_ans) and norm_ans[i] == ch:
+                masked.append(ch)
+            else:
+                masked.append('_')
+                wrong_pos += 1
+        pattern = ' '.join(masked)
         if len(norm_ans) != len(norm_exp):
-            hint = f'字母个数差了一点点（目标词共有 {len(norm_exp)} 个字母），再按音节轻声拼一遍试试！'
+            hint = f'字母个数差了一点点（共 {len(norm_exp)} 个字母，当前对上的位置：{pattern}），再慢速听一遍按音节拼！'
         else:
-            hint = '有 1–2 个字母位置不太一样，先点一下提示或慢速听一遍再改改看！'
-        return {'checked': True, 'correct': False, 'feedback': hint}
+            hint = f'有 {wrong_pos} 处字母位置不太一样（已对上：{pattern}），看看提示或慢速听一遍再改！'
+        return {'checked': True, 'correct': False, 'feedback': hint, 'diff_pattern': pattern}
+
+    if atype == 'chinese_exact':
+        norm_exp = re.sub(r'[\s，,。\.！!？?；;：:、“”""‘’\'\(\)（）《》]', '', exp)
+        norm_ans = re.sub(r'[\s，,。\.！!？?；;：:、“”""‘’\'\(\)（）《》]', '', ans)
+        if not norm_exp:
+            return {'checked': False}
+        if norm_ans == norm_exp:
+            return {'checked': True, 'correct': True, 'feedback': '字形和顺序完全准确！'}
+        # Highlight matching characters vs blanks without spoiling target chars
+        masked = []
+        diff_n = 0
+        for i, ch in enumerate(norm_exp):
+            if i < len(norm_ans) and norm_ans[i] == ch:
+                masked.append(ch)
+            else:
+                masked.append('□')
+                diff_n += 1
+        pattern = ''.join(masked)
+        if len(norm_ans) != len(norm_exp):
+            hint = f'字数差了一点点（应有 {len(norm_exp)} 字，已写对：{pattern}），检查一下有没有漏字或多字！'
+        else:
+            hint = f'有 {diff_n} 个字和原句不一样（已对上：{pattern}），重点看看方框处的偏旁和字形！'
+        return {'checked': True, 'correct': False, 'feedback': hint, 'diff_pattern': pattern}
 
     if atype == 'remainder':
         exp_pair = _parse_remainder_pair(exp)

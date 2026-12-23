@@ -6,56 +6,223 @@ _EN_WORD_RE = re.compile(r'\b[A-Za-z]{3,24}\b')
 
 _ENGLISH_CARDS = {
     'library': {
-        'syllables': 'li · brar · y', 'meaning': '图书馆',
-        'memory_tip': '三拍节奏 li-brar-y，结尾 -ry 像“书屋里”',
+        'syllables': 'li · brar · y', 'ipa': '/ˈlaɪbrəri/', 'meaning': '图书馆',
+        'memory_tip': '三拍节奏 li-brar-y，注意中间是 brar（有 r），结尾 -ry',
         'sentence': 'We read picture books in the school library.',
     },
     'because': {
-        'syllables': 'be · cause', 'meaning': '因为',
-        'memory_tip': '拆成 be + cause（原因），注意中间是 au 不是 o',
+        'syllables': 'be · cause', 'ipa': '/bɪˈkɔːz/', 'meaning': '因为',
+        'memory_tip': '拆成 be + cause（原因），组合 au 发 /ɔː/ 音',
         'sentence': 'I like science because we can do fun experiments.',
     },
     'different': {
-        'syllables': 'dif · fer · ent', 'meaning': '不同的',
+        'syllables': 'dif · fer · ent', 'ipa': '/ˈdɪfrənt/', 'meaning': '不同的',
         'memory_tip': '双 f 记作“两个不一样的 f”，读三拍 dif-fer-ent',
         'sentence': 'Every child learns in a different way.',
     },
     'favorite': {
-        'syllables': 'fa · vor · ite', 'meaning': '最喜欢的',
-        'memory_tip': '三拍 fa-vor-ite，记中间的 vor（像“我最爱”）',
+        'syllables': 'fa · vor · ite', 'ipa': '/ˈfeɪvərɪt/', 'meaning': '最喜欢的',
+        'memory_tip': '三拍 fa-vor-ite，结尾 -ite 对应不发音的 e',
         'sentence': 'Drawing is my favorite weekend activity.',
     },
     'tomorrow': {
-        'syllables': 'to · mor · row', 'meaning': '明天',
-        'memory_tip': '口诀：一个 m 两个 r（to-mor-row），明天要跑快一点',
+        'syllables': 'to · mor · row', 'ipa': '/təˈmɔːroʊ/', 'meaning': '明天',
+        'memory_tip': '一个 m 两个 r（to-mor-row），组合 ow 发 /oʊ/',
         'sentence': 'We will try this math puzzle again tomorrow.',
     },
     'beautiful': {
-        'syllables': 'beau · ti · ful', 'meaning': '美丽的',
-        'memory_tip': '开头 b-e-a-u 读“比优”，后面接 ti-ful',
+        'syllables': 'beau · ti · ful', 'ipa': '/ˈbjuːtɪfl/', 'meaning': '美丽的',
+        'memory_tip': '开头 beau 发 /bjuː/，后面接 ti-ful（单 l）',
         'sentence': 'Look at the beautiful rainbow after the rain.',
     },
     'vegetable': {
-        'syllables': 'veg · e · ta · ble', 'meaning': '蔬菜',
+        'syllables': 'veg · e · ta · ble', 'ipa': '/ˈvedʒtəbl/', 'meaning': '蔬菜',
         'memory_tip': '把后面看成 table（餐桌）：把 veg 端上 table 就是蔬菜',
         'sentence': 'Carrots are a crunchy orange vegetable.',
     },
     'Wednesday': {
-        'syllables': 'Wed · nes · day', 'meaning': '星期三',
+        'syllables': 'Wed · nes · day', 'ipa': '/ˈwenzdeɪ/', 'meaning': '星期三',
         'memory_tip': '拼写藏着不发音的 d：拆成 Wed + nes + day 默写最稳',
         'sentence': 'We have music class every Wednesday morning.',
     },
     'together': {
-        'syllables': 'to · geth · er', 'meaning': '一起',
-        'memory_tip': '拆成 to + get + her：去把伙伴聚在一起',
+        'syllables': 'to · geth · er', 'ipa': '/təˈɡeðər/', 'meaning': '一起',
+        'memory_tip': '拆成 to + get + her，组合 th 发 /ð/，er 发 /ər/',
         'sentence': 'Let us solve the first small step together.',
     },
     'remember': {
-        'syllables': 're · mem · ber', 'meaning': '记住',
-        'memory_tip': '三拍 re-mem-ber，像“一次次（re）放进记忆（mem）里”',
-        'sentence': 'Clapping syllables helps me remember long words.',
+        'syllables': 're · mem · ber', 'ipa': '/rɪˈmembər/', 'meaning': '记住',
+        'memory_tip': '前缀 re-（再次）+ mem（记忆）+ ber',
+        'sentence': 'Breaking words into syllables helps me remember them.',
+    },
+    'February': {
+        'syllables': 'Feb · ru · ar · y', 'ipa': '/ˈfebrueri/', 'meaning': '二月',
+        'memory_tip': '注意中间藏着两个 r：Feb + ru + ar + y，别漏掉第一个 r',
+        'sentence': 'Spring Festival often comes in January or February.',
+    },
+    'breakfast': {
+        'syllables': 'break · fast', 'ipa': '/ˈbrekfəst/', 'meaning': '早餐',
+        'memory_tip': '复合词 break（打破）+ fast（禁食），ea 在这里发短音 /e/',
+        'sentence': 'I had warm milk and eggs for breakfast.',
+    },
+    'weather': {
+        'syllables': 'weath · er', 'ipa': '/ˈweðər/', 'meaning': '天气',
+        'memory_tip': 'ea 发短音 /e/，th 发 /ð/，注意和 whether 区分',
+        'sentence': 'What is the weather like this afternoon?',
+    },
+    'hospital': {
+        'syllables': 'hos · pi · tal', 'ipa': '/ˈhɒspɪtl/', 'meaning': '医院',
+        'memory_tip': '三拍 hos-pi-tal，结尾是 -al 而不是 -le',
+        'sentence': 'The new hospital is next to the park.',
+    },
+    'interesting': {
+        'syllables': 'in · ter · est · ing', 'ipa': '/ˈɪntrəstɪŋ/', 'meaning': '有趣的',
+        'memory_tip': '词根 interest（兴趣）+ ing，默写时别漏中间的 e',
+        'sentence': 'That science story is really interesting.',
+    },
+    'important': {
+        'syllables': 'im · por · tant', 'ipa': '/ɪmˈpɔːrtnt/', 'meaning': '重要的',
+        'memory_tip': '三拍 im-por-tant，组合 or 发 /ɔːr/，结尾 -ant',
+        'sentence': 'Getting enough sleep is important for learning.',
+    },
+    'restaurant': {
+        'syllables': 'res · tau · rant', 'ipa': '/ˈrestrɒnt/', 'meaning': '餐厅',
+        'memory_tip': '三拍 res + tau（au 组合）+ rant，中间的 au 最容易漏',
+        'sentence': 'Our family had noodles at a quiet restaurant.',
+    },
+    'dictionary': {
+        'syllables': 'dic · tion · ar · y', 'ipa': '/ˈdɪkʃəneri/', 'meaning': '词典',
+        'memory_tip': 'dic + tion（发 /ʃən/）+ ary，先记高频后缀 -tion',
+        'sentence': 'You can look up the new word in a dictionary.',
+    },
+    'environment': {
+        'syllables': 'en · vi · ron · ment', 'ipa': '/ɪnˈvaɪrənmənt/', 'meaning': '环境',
+        'memory_tip': 'en + vi + ron（藏着不显眼的 n）+ ment',
+        'sentence': 'Planting trees helps protect our environment.',
+    },
+    'knowledge': {
+        'syllables': 'knowl · edge', 'ipa': '/ˈnɒlɪdʒ/', 'meaning': '知识',
+        'memory_tip': 'know（开头 k 不发音）+ ledge，dge 组合发 /dʒ/',
+        'sentence': 'Asking good questions builds real knowledge.',
+    },
+    'science': {
+        'syllables': 'sci · ence', 'ipa': '/ˈsaɪəns/', 'meaning': '科学',
+        'memory_tip': '开头 sc 一起发 /s/，中间 i-e，结尾 -nce',
+        'sentence': 'We made a simple circuit in science class.',
+    },
+    'question': {
+        'syllables': 'ques · tion', 'ipa': '/ˈkwestʃən/', 'meaning': '问题',
+        'memory_tip': 'qu 固定搭档发 /kw/ + es + tion',
+        'sentence': 'Feel free to ask any question when you get stuck.',
+    },
+    'friend': {
+        'syllables': 'friend', 'ipa': '/frend/', 'meaning': '朋友',
+        'memory_tip': '口诀 fri + end（朋友陪到最后 end），别把 ie 写反成 ei',
+        'sentence': 'My best friend likes playing basketball.',
+    },
+    'believe': {
+        'syllables': 'be · lieve', 'ipa': '/bɪˈliːv/', 'meaning': '相信',
+        'memory_tip': '规则 i before e：be + lie + ve（组合 ie 发 /iː/）',
+        'sentence': 'I believe practice makes tricky steps easier.',
+    },
+    'exercise': {
+        'syllables': 'ex · er · cise', 'ipa': '/ˈeksərsaɪz/', 'meaning': '练习；锻炼',
+        'memory_tip': 'ex + er + cise（ci 发 /saɪ/，结尾 silent-e）',
+        'sentence': 'Morning exercise wakes up my brain.',
+    },
+    'calendar': {
+        'syllables': 'cal · en · dar', 'ipa': '/ˈkælɪndər/', 'meaning': '日历',
+        'memory_tip': '三拍 cal-en-dar，注意结尾是 -dar（a）不是 -der',
+        'sentence': 'We marked the school trip on the calendar.',
+    },
+    'chocolate': {
+        'syllables': 'choc · o · late', 'ipa': '/ˈtʃɒklət/', 'meaning': '巧克力',
+        'memory_tip': 'ch 发 /tʃ/，中间别漏 o，结尾 -late',
+        'sentence': 'We shared a small piece of dark chocolate.',
+    },
+    'country': {
+        'syllables': 'coun · try', 'ipa': '/ˈkʌntri/', 'meaning': '国家；乡村',
+        'memory_tip': 'ou 在这里发短音 /ʌ/，复数是去 y 变 ies（countries）',
+        'sentence': 'Pandas are a famous treasure of our country.',
+    },
+    'through': {
+        'syllables': 'through', 'ipa': '/θruː/', 'meaning': '穿过；通过',
+        'memory_tip': 'th + r + ough（gh 不发音），注意区分 though（虽然）少一个 r',
+        'sentence': 'Sunlight came through the classroom window.',
+    },
+    'enough': {
+        'syllables': 'e · nough', 'ipa': '/ɪˈnʌf/', 'meaning': '足够的',
+        'memory_tip': 'e + n + ough（这里 gh 发 /f/ 音）',
+        'sentence': 'We have enough time to check every step.',
+    },
+    'language': {
+        'syllables': 'lan · guage', 'ipa': '/ˈlæŋɡwɪdʒ/', 'meaning': '语言',
+        'memory_tip': 'lan + gu + age，注意中间的 u 发 /w/ 音别漏写',
+        'sentence': 'Reading stories is a fun way to learn a language.',
+    },
+    'mountain': {
+        'syllables': 'moun · tain', 'ipa': '/ˈmaʊntən/', 'meaning': '山；山脉',
+        'memory_tip': 'moun（ou 发 /aʊ/）+ tain（ai 组合）',
+        'sentence': 'We climbed a green mountain last Sunday.',
+    },
+    'surprise': {
+        'syllables': 'sur · prise', 'ipa': '/sərˈpraɪz/', 'meaning': '惊喜；使惊讶',
+        'memory_tip': '前缀 sur-（别漏第一个 r）+ prise',
+        'sentence': 'The clean solution was a nice surprise.',
+    },
+    'usually': {
+        'syllables': 'u · su · al · ly', 'ipa': '/ˈjuːʒuəli/', 'meaning': '通常',
+        'memory_tip': 'usual（平常的）+ ly，所以结尾有两个 l',
+        'sentence': 'I usually finish my warm-up question in five minutes.',
+    },
+    'before': {
+        'syllables': 'be · fore', 'ipa': '/bɪˈfɔːr/', 'meaning': '在……之前',
+        'memory_tip': 'be + fore（ore 组合发 /ɔːr/，结尾 e 不发音）',
+        'sentence': 'Check the units before writing the final answer.',
     },
 }
+
+_PHONICS_PATTERNS = (
+    ('tion', '/ʃən/'), ('sion', '/ʒən/'), ('igh', '/aɪ/'), ('ough', '特殊组合'),
+    ('ea', '/iː/或/e/'), ('ee', '/iː/'), ('ai', '/eɪ/'), ('ay', '/eɪ/'),
+    ('oa', '/oʊ/'), ('ou', '/aʊ/'), ('ow', '/aʊ/或/oʊ/'), ('oo', '/uː/或/ʊ/'),
+    ('ar', '/ɑːr/'), ('or', '/ɔːr/'), ('ir', '/ɜːr/'), ('er', '/ər/'), ('ur', '/ɜːr/'),
+    ('sh', '/ʃ/'), ('ch', '/tʃ/'), ('th', '/θ/或/ð/'), ('ph', '/f/'), ('ck', '/k/'), ('ng', '/ŋ/'),
+)
+
+
+def extract_phonics_chunks(word):
+    """Identify high-frequency K12 Phonics letter combinations inside an English word."""
+    low = re.sub(r'[^a-z]', '', str(word or '').lower())
+    found = []
+    seen = set()
+    for pat, sound in _PHONICS_PATTERNS:
+        if pat in low and pat not in seen:
+            seen.add(pat)
+            found.append({'chunk': pat, 'sound': sound})
+            if len(found) >= 3:
+                break
+    return found
+
+
+def detect_english_kind(text):
+    """Distinguish English grammar/morphology mistakes from vocabulary spelling mistakes."""
+    s = str(text or '').lower()
+    grammar_cues = ('时态', '过去式', '现在进行', '一般现在', '将来时', '三单', '第三人称', '单复数', '复数',
+                    '介词', '冠词', '比较级', '最高级', '代词', '宾格', '所有格', '语法', '句型', '连词成句', '被动', '定语从句')
+    return 'grammar' if any(k in s for k in grammar_cues) else 'vocab'
+
+
+def detect_chinese_kind(text):
+    """Classify Chinese mistakes into typo / poetry / reading / writing for targeted scaffolds."""
+    s = str(text or '')
+    if any(k in s for k in ('古诗', '诗', '背诵', '默写', '文言', '名句', '课文背')):
+        return 'poetry'
+    if any(k in s for k in ('阅读', '短文', '段意', '中心', '修辞', '比喻', '拟人', '排比', '赏析', '理解')):
+        return 'reading'
+    if any(k in s for k in ('作文', '习作', '写话', '病句', '造句', '仿写', '标点', '扩句', '缩句')):
+        return 'writing'
+    return 'typo'
 
 _MATH_SCAFFOLDS = (
     {
@@ -157,23 +324,29 @@ def english_word_card(word, context=''):
     raw = re.sub(r'[^A-Za-z]', '', str(word or '')).strip()
     if not raw:
         return None
+    phonics = extract_phonics_chunks(raw)
     curated = next((v for k, v in _ENGLISH_CARDS.items() if k.lower() == raw.lower()), None)
     if curated:
         return {
             'word': raw,
             'syllables': curated['syllables'],
+            'ipa': curated.get('ipa', ''),
             'meaning': curated['meaning'],
+            'phonics': phonics,
             'memory_tip': curated['memory_tip'],
             'sentence': curated['sentence'],
             'tts_lang': 'en-US',
             'schedule_hint': '建议间隔听读拼写：明天(+1天) → 3天后 → 7天后 → 14天后',
         }
     syl = split_syllables(raw)
+    ph_hint = ('；重点字母组合：' + '、'.join(f'{p["chunk"]}({p["sound"]})' for p in phonics)) if phonics else ''
     return {
         'word': raw,
         'syllables': syl,
+        'ipa': '',
         'meaning': '',
-        'memory_tip': f'按节奏拆成「{syl}」边拍手边读 2 遍，遮住后试着按音节拼出来。',
+        'phonics': phonics,
+        'memory_tip': f'按自然拼读拆成「{syl}」读两遍{ph_hint}，再遮住默写一次。',
         'sentence': f'I can spell the word "{raw}" step by step.',
         'tts_lang': 'en-US',
         'schedule_hint': '建议间隔听读拼写：明天(+1天) → 3天后 → 7天后 → 14天后',

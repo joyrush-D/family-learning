@@ -152,6 +152,13 @@ img { max-width: 100%; display: block; }
 .practice-ref { margin-top: 6px; font-size: 12.5px; color: var(--ink-2); }
 .practice-ref summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .child-ans-box { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: #fff; border: 1px solid #d7e3db; font-size: 13px; color: var(--ink); white-space: pre-wrap; }
+.mistake-draft-card { padding: 10px 12px; border-radius: 12px; border: 1px solid #cfe0d4; background: #fbfdfa; display: flex; flex-direction: column; gap: 8px; }
+.mistake-draft-card.is-dim { opacity: 0.52; }
+.mistake-draft-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.edit-mini { width: 100%; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line-strong); background: #fff; font-size: 13.5px; color: var(--ink); }
+.edit-mini:focus { outline: 2px solid rgba(44, 94, 74, 0.22); border-color: var(--accent); }
+.edit-select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line-strong); background: #fff; font-size: 13px; color: var(--ink); min-height: 32px; }
+.deink-box { padding: 8px 10px; border-radius: 10px; background: #f8faf8; border: 1px dashed var(--line-strong); }
 
 /* English & Math cards */
 .word-card { padding: 10px 12px; border-radius: 10px; background: #f9fbf9; border: 1px solid #dde7df; }
@@ -196,8 +203,16 @@ details.fold > .fold-body { margin-top: 10px; display: flex; flex-direction: col
 }
 
 @media (max-width: 720px) {
+  .topbar { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(247, 245, 239, 0.98); }
   .topbar-inner { padding: 8px 12px; }
-  .shell { padding: 12px 10px 44px; gap: 12px; }
+  .nav-tabs {
+    position: fixed; left: 10px; right: 10px; bottom: max(10px, env(safe-area-inset-bottom)); z-index: 35;
+    justify-content: space-around; background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(10px);
+    border: 1px solid var(--line-strong); box-shadow: 0 4px 18px rgba(30, 45, 38, 0.14); padding: 4px;
+  }
+  .nav-tab { flex: 1 1 0; text-align: center; padding: 8px 6px; font-size: 13px; }
+  .shell { padding: 12px 10px 84px; gap: 12px; }
+  .toast { bottom: 68px; }
   .card, .asst-hero { padding: 13px; }
   .asst-bar { flex-wrap: wrap; }
   .asst-input { flex: 1 1 100%; order: -1; }

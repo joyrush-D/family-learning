@@ -211,7 +211,7 @@ def _sanitize_practice_for_child(row):
         is_done = bool(resp.get('done'))
         if is_done:
             done_count += 1
-        safe_items.append({
+        safe_item = {
             'id': qid,
             'role': it.get('role', 'variant'),
             'role_label': motivation.sanitize_child_text(it.get('role_label') or '练一练', 24),
@@ -225,7 +225,13 @@ def _sanitize_practice_for_child(row):
             'attempts': int(resp.get('attempts') or 0),
             'last_feedback': motivation.sanitize_child_text(resp.get('last_feedback') or '', 180),
             'coach_turns': int(resp.get('coach_turns') or 0),
-        })
+            'answer_type': str(it.get('answer_type') or 'open'),
+        }
+        if isinstance(it.get('lab_spec'), dict) and it['lab_spec'].get('type'):
+            safe_item['lab_spec'] = it['lab_spec']
+        if it.get('audio_text'):
+            safe_item['audio_text'] = motivation.sanitize_child_text(it['audio_text'], 120)
+        safe_items.append(safe_item)
     parent_review = responses.get('_parent_review') if isinstance(responses, dict) else None
     safe_verdict = ''
     if isinstance(parent_review, dict) and parent_review.get('verdict'):
@@ -243,8 +249,34 @@ def _sanitize_practice_for_child(row):
     }
 
 
+def short_code_for_pset(pset_id):
+    s = re.sub(r'[^A-Za-z0-9]', '', str(pset_id or ''))
+    return '#P' + (s[-4:].upper() if len(s) >= 4 else s.upper())
+
+
+def find_practice_set(conn, child_id, *, practice_set_id='', hint_text=''):
+    """Locate a child's practice set by exact id, printable short code (`#PXXXX`), or latest active set (0-DDL)."""
+    if conn is None or not table_exists(conn, 'practice_sets'):
+        return None
+    psets = list_practice_sets_parent(conn, child_id, limit=25)
+    if not psets:
+        return None
+    if practice_set_id:
+        found = next((p for p in psets if p['id'] == practice_set_id), None)
+        if found:
+            return found
+    m_code = re.search(r'#?P([A-Za-z0-9]{4})\b', str(hint_text or ''), flags=re.IGNORECASE)
+    if m_code:
+        code = '#P' + m_code.group(1).upper()
+        found = next((p for p in psets if p.get('short_code') == code), None)
+        if found:
+            return found
+    # Prefer latest non-completed set, else latest set
+    return next((p for p in psets if p.get('status') != 'completed'), psets[0])
+
+
 def list_practice_sets_parent(conn, child_id, limit=20):
-    """Parent view of assigned practice sets (includes parent_reference, child responses & review verdict, 0-DDL)."""
+    """Parent view of assigned practice sets (includes parent_reference, short_code, child responses & verdict, 0-DDL)."""
     if not table_exists(conn, 'practice_sets'):
         return []
     rows = conn.execute(
@@ -264,7 +296,8 @@ def list_practice_sets_parent(conn, child_id, limit=20):
         done_n = sum(1 for it in items if isinstance(resps.get(it.get('id')), dict) and resps[it['id']].get('done'))
         preview = resps.get('_parent_review') if isinstance(resps, dict) else None
         out.append({
-            'id': r['id'], 'record_id': r['record_id'], 'subject': r['subject'],
+            'id': r['id'], 'short_code': short_code_for_pset(r['id']),
+            'record_id': r['record_id'], 'subject': r['subject'],
             'title': r['title'], 'day': r['day'], 'status': r['status'],
             'done_count': done_n, 'total_count': len(items),
             'items': items, 'child_responses': resps,

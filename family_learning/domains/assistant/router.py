@@ -107,10 +107,10 @@ def ask(cfg, obj):
         elif meta.get('mime') == 'application/pdf':
             try:
                 _, raw_bytes = storage.read_upload(cfg, meta['id'])
-                rendered = pdf_mod.render_pages(raw_bytes, max_pages=3)
+                rendered = pdf_mod.render_first_pages(raw_bytes, max_pages=3)
                 for p in rendered.get('pages') or []:
-                    if p.get('bytes'):
-                        image_items.append((p['bytes'], 'image/png'))
+                    if p.get('data'):
+                        image_items.append((p['data'], 'image/png'))
                 total_p = int(rendered.get('page_count') or len(rendered.get('pages') or []))
                 read_p = len(rendered.get('pages') or [])
                 if read_p:
@@ -186,10 +186,57 @@ def ask(cfg, obj):
             'secondary_action': None,
         }
 
-    # 2. English multisensory word card + practice generation (when no photo or English word focus)
+    # 1.5. Paper-screen spoken/coded worksheet return (`打印卷 #PXXXX 做完了，全对/第2题错`)
+    has_sheet_code = bool(re.search(r'#P[A-Za-z0-9]{4}\b', raw, flags=re.IGNORECASE))
+    sheet_ref_kws = ('打印卷', '空白卷', '巩固卷', '巩固题', '练习卷', '那份卷', '刚才派的')
+    sheet_res_kws = ('做完', '写完', '全对', '做对', '独立对', '批改', '核对', '错', '卡住', '提示')
+    if (not valid_att_ids) and (has_sheet_code or (any(k in raw for k in sheet_ref_kws) and any(k in raw for k in sheet_res_kws))):
+        c2 = open_read_only(cfg.db_path)
+        matched_pset = None
+        try:
+            matched_pset = camp_mod.find_practice_set(c2, child['id'], hint_text=raw)
+        finally:
+            if c2 is not None:
+                c2.close()
+        if matched_pset is not None:
+            if any(k in raw for k in ('还有错', '错了一', '错了两', '错1', '错2', '错第', '第1题错', '第2题错', '第3题错', '没做对', '仍错', '不会', '卡住')):
+                verdict, vlabel = 'still_wrong', '还有卡点（缩短复习间隔）'
+            elif any(k in raw for k in ('提示', '讲了', '讲解', '帮了一', '订正')):
+                verdict, vlabel = 'helped_pass', '提示/讲解后懂了（+1天再轻复测）'
+            else:
+                verdict, vlabel = 'independent_pass', '独立做对（推进 FSRS-5 记忆间隔）'
+            return {
+                'ok': True,
+                'intent': 'review_practice',
+                'reply': f'已定位到巩固练习「{matched_pset["title"]}」（{matched_pset["short_code"]}），根据你的反馈预选为「{vlabel}」：',
+                'card': {
+                    'kind': 'paper_review_preview',
+                    'practice_set_id': matched_pset['id'],
+                    'short_code': matched_pset['short_code'],
+                    'subject': matched_pset['subject'],
+                    'title': matched_pset['title'],
+                    'verdict': verdict,
+                    'verdict_label': vlabel,
+                    'note': raw,
+                },
+                'confirm_action': {
+                    'action': 'review_practice_set',
+                    'label': f'确认回写：{vlabel}',
+                    'payload': {
+                        'child_id': child['id'],
+                        'practice_set_id': matched_pset['id'],
+                        'verdict': verdict,
+                        'note': raw,
+                    },
+                },
+                'secondary_action': None,
+            }
+
+    # 2. English multisensory word card + practice generation (when single-item English focus, not multi-mistake list)
+    is_multi_input = len(practice_gen._split_local_multi_text(raw)) >= 2
     en_words = scaffolds.extract_english_words(raw)
     en_intent = any(k in raw for k in ('记不住', '背不住', '背不下', '单词', '怎么记', '拼不', '拼错'))
-    if en_words and not valid_att_ids and (en_intent or len(raw.split()) <= 3):
+    if en_words and not valid_att_ids and not is_multi_input and (en_intent or len(raw.split()) <= 3):
         cards = [scaffolds.english_word_card(w, context=raw) for w in en_words[:3]]
         gen = practice_gen.generate_practice(cfg, child, '英语', raw, seen_prompts=seen_prompts)
         note = '\n'.join([
@@ -235,10 +282,10 @@ def ask(cfg, obj):
             },
         }
 
-    # 3. Math prerequisite concept explanation (when explicitly asking how to explain, no photo)
+    # 3. Math prerequisite concept explanation (when explicitly asking how to explain, single item, no photo)
     math_help = any(k in raw for k in ('听不懂', '不明白', '不会讲', '怎么讲', '概念', '原理', '卡壳', '理解不了'))
     subj = detect_subject(raw)
-    if math_help and not valid_att_ids and (subj == '数学' or any(k in raw for k in ('退位', '进位', '余数', '分数', '周长', '面积', '小数', '应用题'))):
+    if math_help and not valid_att_ids and not is_multi_input and (subj == '数学' or any(k in raw for k in ('退位', '进位', '余数', '分数', '周长', '面积', '小数', '应用题'))):
         card = scaffolds.math_concept_card(raw)
         tax = math_verifier.lookup_local_taxonomy_prereqs(cfg.root, raw)
         if tax and tax.get('prereqs'):
@@ -319,71 +366,119 @@ def ask(cfg, obj):
             'secondary_action': None,
         }
 
-    # 5. CORE M4 LOOP: Photo(s) + Voice/Text -> Wrong Draft + 2-3 Progressive Practice Questions -> 1-Click Assign!
+    # 5. CORE M6 LOOP: Single Photo/Voice -> 1-5 Editable Mistakes + Cognitive Causes + BBoxes + Practice!
     if is_wrong or re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', raw) or subj != '科目待定':
-        gen = practice_gen.generate_practice(cfg, child, subj, raw, image_items=image_items, seen_prompts=seen_prompts)
-        final_subj = gen['subject']
-        title = gen['wrong_title']
-        tags = [t['name'] for t in tag_mod.extract_tags(final_subj, title, gen['wrong_summary'])[:2]]
-        note_lines = [f'题面与情况：{gen["wrong_summary"]}']
-        if valid_att_ids:
-            note_lines.append(f'原图：已附 {len(valid_att_ids)} 份试卷/作业原件')
-        if pdf_notes:
-            note_lines.append('；'.join(pdf_notes))
-        note = '\n'.join(note_lines)
+        multi = practice_gen.generate_multi_mistakes(cfg, child, subj, raw, image_items=image_items, seen_prompts=seen_prompts)
+        mistakes = multi['mistakes']
+        src_kind = multi['source']
+        enriched = []
+        for m in mistakes:
+            m_tags = [t['name'] for t in tag_mod.extract_tags(m['subject'], m['wrong_title'], m['wrong_summary'])[:2]]
+            note_lines = [
+                f'题面与情况：{m["wrong_summary"]}',
+                f'认知错因：{m["error_cause_label"]}',
+            ]
+            if valid_att_ids:
+                note_lines.append(f'原图：已附 {len(valid_att_ids)} 份试卷/作业原件')
+            if pdf_notes:
+                note_lines.append('；'.join(pdf_notes))
+            enriched.append({
+                'id': m['id'],
+                'selected': True,
+                'subject': m['subject'],
+                'title': m['wrong_title'],
+                'summary': m['wrong_summary'],
+                'note': '\n'.join(note_lines),
+                'error_cause': m['error_cause'],
+                'error_cause_label': m['error_cause_label'],
+                'bbox': m.get('bbox') or [],
+                'encouragement': m['encouragement'],
+                'tags': m_tags,
+                'practice_items': m['items'],
+            })
 
-        assign_act = {
-            'action': 'save_and_assign_practice',
-            'label': f'存错题并派这 {len(gen["items"])} 道巩固题给孩子',
-            'payload': {
-                'child_id': child['id'],
-                'subject': final_subj,
-                'title': title,
-                'note': note,
-                'day': today,
-                'attachments': valid_att_ids,
-                'practice_items': gen['items'],
-            },
-        }
-        save_only_act = {
-            'action': 'save_wrong',
-            'label': '先存错题，巩固题明天再练',
-            'payload': {
-                'child_id': child['id'],
-                'subject': final_subj,
-                'title': title,
-                'note': note,
-                'day': today,
-                'attachments': valid_att_ids,
-            },
-        }
-        # Gentle overload guard friction: when child reported tired/stuck today, prioritize saving for tomorrow
+        first = enriched[0]
+        is_multi = len(enriched) > 1
+        total_qs = sum(len(x['practice_items']) for x in enriched)
+
+        if is_multi:
+            assign_act = {
+                'action': 'save_multi_and_assign',
+                'label': f'保存已选 {len(enriched)} 道错题并派发 {total_qs} 道巩固题',
+                'payload': {
+                    'child_id': child['id'], 'day': today, 'attachments': valid_att_ids,
+                    'mistakes': enriched,
+                },
+            }
+            save_only_act = {
+                'action': 'save_multi_wrong',
+                'label': f'先存这 {len(enriched)} 道错题，巩固题明天再练',
+                'payload': {
+                    'child_id': child['id'], 'day': today, 'attachments': valid_att_ids,
+                    'mistakes': enriched,
+                },
+            }
+        else:
+            assign_act = {
+                'action': 'save_and_assign_practice',
+                'label': f'存错题并派这 {len(first["practice_items"])} 道巩固题给孩子',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': first['subject'],
+                    'title': first['title'],
+                    'note': first['note'],
+                    'day': today,
+                    'attachments': valid_att_ids,
+                    'practice_items': first['practice_items'],
+                },
+            }
+            save_only_act = {
+                'action': 'save_wrong',
+                'label': '先存错题，巩固题明天再练',
+                'payload': {
+                    'child_id': child['id'],
+                    'subject': first['subject'],
+                    'title': first['title'],
+                    'note': first['note'],
+                    'day': today,
+                    'attachments': valid_att_ids,
+                },
+            }
+
         if child_tired_today:
             primary_act = dict(save_only_act, label='先存错题，明天再练（孩子今天反馈有点累）')
-            secondary_act = dict(assign_act, label=f'今晚仍派这 {len(gen["items"])} 道巩固题')
+            secondary_act = dict(assign_act, label=f'今晚仍派这 {total_qs} 道巩固题')
         else:
             primary_act = assign_act
             secondary_act = save_only_act
 
         pdf_suffix = (' · ' + '；'.join(pdf_notes)) if pdf_notes else ''
+        reply_lead = (
+            f'一次识别出 {len(enriched)} 道错题（共配套 {total_qs} 道阶梯巩固题，可在下方勾选或原地修改题面）：'
+            if is_multi
+            else (
+                f'听懂了！已帮你整理好【{first["subject"]}】错题'
+                f'{"（已附 " + str(len(valid_att_ids)) + " 份原件" + pdf_suffix + "）" if valid_att_ids else ""}'
+                f'，并配套出了 {len(first["practice_items"])} 道「改进巩固新题」（支持原地微调后再派给孩子）：'
+            )
+        )
         return {
             'ok': True,
             'intent': 'wrong_and_practice',
-            'reply': (
-                f'听懂了！已帮你整理好【{final_subj}】错题'
-                f'{"（已附 " + str(len(valid_att_ids)) + " 份原件" + pdf_suffix + "）" if valid_att_ids else ""}'
-                f'，并配套出了 {len(gen["items"])} 道由易到难的「改进巩固新题」（参考答案仅家长可见）：'
-            ),
+            'reply': reply_lead,
             'card': {
                 'kind': 'wrong_practice',
-                'subject': final_subj,
-                'title': title,
-                'summary': gen['wrong_summary'],
-                'encouragement': gen['encouragement'],
-                'tags': tags,
+                'subject': first['subject'],
+                'title': first['title'],
+                'summary': first['summary'],
+                'error_cause': first['error_cause'],
+                'error_cause_label': first['error_cause_label'],
+                'encouragement': first['encouragement'],
+                'tags': first['tags'],
                 'attachments': uploads_meta,
-                'practice_items': gen['items'],
-                'practice_source': gen['source'],
+                'practice_items': first['practice_items'],
+                'mistakes': enriched,
+                'practice_source': src_kind,
                 'child_tired_today': child_tired_today,
                 'fsrs_hint': '保存后将按 FSRS-5 记忆曲线自动出现在首页「今日到期轻复测」',
             },
@@ -476,6 +571,53 @@ def confirm(cfg, obj):
         return dict(
             ok=True, action=action, record_id=saved['record_id'],
             message='已存进错题本（自动纳入复习优先级）。' if action == 'save_wrong' else '已记入学习进展，并同步点亮孩子成长墙！',
+        )
+
+    if action in ('save_multi_and_assign', 'save_multi_wrong'):
+        raw_list = [m for m in (payload.get('mistakes') or []) if isinstance(m, dict) and m.get('selected', True)]
+        if not raw_list:
+            raise AssistantError('请至少勾选 1 道错题再保存')
+        saved_ids = []
+        pset_ids = []
+        day = payload.get('day') or today
+        atts = payload.get('attachments') or []
+        for idx, m in enumerate(raw_list[:5], 1):
+            subj = str(m.get('subject') or '科目待定')[:24]
+            title = str(m.get('title') or f'错题：{idx}')[:100]
+            if not title.startswith('错题：'):
+                title = '错题：' + title
+            note = str(m.get('note') or m.get('summary') or '')[:3000]
+            saved = rec_mod.save_record(cfg, child, dict(
+                day=day, category='学习进展', subject=subj, title=title, note=note,
+                source=rec_mod.WRONG_SOURCE, attachments=atts,
+                request_key=f'{req_key}:m{idx}' if req_key else '',
+            ))
+            saved_ids.append(saved['record_id'])
+            if action == 'save_multi_and_assign' and m.get('practice_items'):
+                pset = camp_mod.assign_practice_set(
+                    cfg, child, record_id=saved['record_id'], subject=subj, title=title, day=day,
+                    items=m['practice_items'], uploads=atts,
+                    request_key=f'{req_key}:pset{idx}' if req_key else '',
+                )
+                pset_ids.append(pset['practice_set_id'])
+        return dict(
+            ok=True, action=action,
+            record_ids=saved_ids, practice_set_ids=pset_ids,
+            record_id=saved_ids[0], practice_set_id=pset_ids[0] if pset_ids else '',
+            message=(
+                f'已批量保存 {len(saved_ids)} 道错题，并把 {len(pset_ids)} 组巩固新题派到孩子「成长营地」啦！'
+                if action == 'save_multi_and_assign'
+                else f'已批量保存 {len(saved_ids)} 道错题，自动纳入 FSRS-5 复习队列。'
+            ),
+        )
+
+    if action == 'review_practice_set':
+        res = camp_mod.parent_review_practice(
+            cfg, child, payload.get('practice_set_id', ''), payload.get('verdict', ''), note=payload.get('note', ''),
+        )
+        return dict(
+            res, ok=True, action=action,
+            message=f'已回写巩固结果：{res["label"]}，FSRS-5 记忆间隔已同步更新！',
         )
 
     if action == 'defer_due_reviews':

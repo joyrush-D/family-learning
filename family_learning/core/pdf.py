@@ -215,3 +215,11 @@ def render_pages(body, page_numbers, deadline=DEADLINE_SECONDS):
         "omitted_pages": omitted,
         "complete": not omitted,
     }
+
+
+def render_first_pages(body, max_pages=MAX_REQUESTED_PAGES, deadline=DEADLINE_SECONDS):
+    """Convenience bounded wrapper: inspect page_count then render pages 1..min(max_pages, total)."""
+    limit = max(1, min(int(max_pages or 1), MAX_REQUESTED_PAGES))
+    total = page_count(body, deadline=deadline)
+    wanted = list(range(1, min(limit, total) + 1))
+    return render_pages(body, wanted, deadline=deadline)

@@ -553,6 +553,177 @@ class TestV2CleanArchitecture(unittest.TestCase):
             self.assertEqual(r.status, 200)
             self.assertIn(b'BEGIN CERTIFICATE', r.read())
 
+    def test_11_m6_multi_mistake_editable_batch_and_char_diffs(self):
+        # 1. Single input containing 3 multi-subject mistakes splits cleanly into 3 editable cards
+        ask_res = assistant.ask(self.cfg, {
+            'child_id': 'child-1',
+            'text': '1. 数学 42-15 算成 37 了忘退位；2. 英语单词 February 拼错；3. 语文古诗「床前明月光」默错',
+        })
+        self.assertEqual(ask_res['intent'], 'wrong_and_practice')
+        mistakes = ask_res['card']['mistakes']
+        self.assertEqual(len(mistakes), 3)
+        self.assertEqual([m['subject'] for m in mistakes], ['数学', '英语', '语文'])
+        self.assertTrue(all(m.get('error_cause_label') for m in mistakes))
+        # Math carries inline lab_spec, English carries audio_text, Chinese carries chinese_exact
+        self.assertEqual(mistakes[0]['practice_items'][0]['lab_spec']['type'], 'borrow')
+        self.assertEqual(mistakes[1]['practice_items'][0]['audio_text'], 'February')
+        self.assertEqual(mistakes[2]['practice_items'][1]['answer_type'], 'chinese_exact')
+
+        # 2. Uncheck mistake #3, edit mistake #1 title, and batch-confirm the 2 selected mistakes
+        edited = [dict(m) for m in mistakes]
+        edited[0]['title'] = '错题：两位数退位减法（家长微调）'
+        edited[2]['selected'] = False
+        conf = assistant.confirm(self.cfg, {
+            'action': 'save_multi_and_assign',
+            'payload': {'child_id': 'child-1', 'day': self.cfg.today(), 'attachments': [], 'mistakes': edited},
+            'request_key': 'm6-multi-001',
+        })
+        self.assertEqual(len(conf['record_ids']), 2)
+        self.assertEqual(len(conf['practice_set_ids']), 2)
+
+        # 3. Child camp receives lab_spec & audio_text, NEVER expected_answer or parent_reference
+        inv = camp.create_invite(self.cfg, 'child-1')
+        sess = camp.redeem_invite(self.cfg, inv['invite'])
+        child = camp.resolve_session(self.cfg, sess['secret'])
+        csnap = camp.child_snapshot(self.cfg, child)
+        blob = json.dumps(csnap, ensure_ascii=False)
+        for forbidden in ('expected_answer', 'parent_reference', '参考答案'):
+            self.assertNotIn(forbidden, blob)
+        self.assertIn('lab_spec', blob)
+        self.assertIn('audio_text', blob)
+
+        # 4. Character/letter diff feedback for Chinese exact & English spelling
+        en_bad = math_verifier.check_child_answer('Febuary', 'February', 'english_spell')
+        self.assertFalse(en_bad['correct'])
+        self.assertIn('_', en_bad['diff_pattern'])
+        cn_bad = math_verifier.check_child_answer('床前民月光', '床前明月光', 'chinese_exact')
+        self.assertFalse(cn_bad['correct'])
+        self.assertEqual(cn_bad['diff_pattern'], '床前□月光')
+        cn_ok = math_verifier.check_child_answer('床前明月光！', '床前明月光', 'chinese_exact')
+        self.assertTrue(cn_ok['correct'])
+
+    def test_12_m6_paper_screen_roundtrip_spoken_code_and_photo_grade(self):
+        # Assign a practice set first
+        child = {'id': 'child-1', 'name': '示例甲', 'grade': '三年级'}
+        rec = rec_mod.save_record(self.cfg, child, {'subject': '数学', 'title': '错题：周长与面积', 'note': '混淆', 'source': rec_mod.WRONG_SOURCE})
+        gen = practice_gen.generate_practice(self.cfg, child, '数学', '周长面积搞混了')
+        pset = camp.assign_practice_set(self.cfg, child, record_id=rec['record_id'], subject='数学', title='错题：周长与面积', day=self.cfg.today(), items=gen['items'])
+        code = camp.short_code_for_pset(pset['practice_set_id'])
+        self.assertTrue(code.startswith('#P'))
+
+        # 1. Spoken return with short code matches exact practice set & updates FSRS via 1-click confirm
+        ask_ret = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': f'打印卷 {code} 孩子做完了，独立全对'})
+        self.assertEqual(ask_ret['intent'], 'review_practice')
+        self.assertEqual(ask_ret['card']['practice_set_id'], pset['practice_set_id'])
+        self.assertEqual(ask_ret['card']['verdict'], 'independent_pass')
+        conf_ret = assistant.confirm(self.cfg, {
+            'action': 'review_practice_set',
+            'payload': ask_ret['confirm_action']['payload'],
+        })
+        self.assertEqual(conf_ret['status'], 'completed')
+
+        # 2. Photographed paper return via HTTP /api/practice/review-photo NEVER creates duplicate wrong records
+        server = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        base = f'http://127.0.0.1:{port}'
+
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            d0 = json.loads(r.read())
+        token = d0['token']
+        wrong_before = d0['learning']['counts']['wrong']
+        up = storage.save_upload(self.cfg, TINY_PNG, 'graded.png')
+
+        req_photo = Request(
+            f'{base}/api/practice/review-photo',
+            data=json.dumps({'child_id': 'child-1', 'practice_set_id': pset['practice_set_id'], 'attachments': [up['id']], 'note': '全做对了'}).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'X-Family-Token': token},
+            method='POST',
+        )
+        with urlopen(req_photo, timeout=5) as r:
+            gp = json.loads(r.read())
+        self.assertTrue(gp['ok'])
+        self.assertEqual(gp['verdict'], 'independent_pass')
+        self.assertEqual(len(gp['item_results']), len(gen['items']))
+
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            d1 = json.loads(r.read())
+        self.assertEqual(d1['learning']['counts']['wrong'], wrong_before, 'Paper photo grading must NEVER create duplicate wrong question')
+
+    def test_13_m6_subject_depth_english_grammar_chinese_tracks_and_math_labs(self):
+        child = {'id': 'child-2', 'name': '示例乙', 'grade': '六年级'}
+        # English grammar track (not word clapping!)
+        en_g = practice_gen.generate_practice(self.cfg, child, '英语', '一般现在时第三人称单数老忘加s')
+        self.assertIn('信号词', en_g['items'][0]['role_label'])
+        self.assertEqual(en_g['items'][1]['expected_answer'], 'reads')
+
+        # Chinese 4 tracks
+        cn_r = practice_gen.generate_practice(self.cfg, child, '语文', '阅读理解修辞赏析总漏点')
+        self.assertIn('定位', cn_r['items'][0]['role_label'])
+        cn_t = practice_gen.generate_practice(self.cfg, child, '语文', '形近字戴和带总是写串')
+        self.assertIn('戴', cn_t['items'][0]['prompt'])
+        cn_w = practice_gen.generate_practice(self.cfg, child, '语文', '修改病句经常缺主语')
+        self.assertIn('主干', cn_w['items'][0]['role_label'])
+
+        # Math parameterized labs
+        m_nl = practice_gen.generate_practice(self.cfg, child, '数学', '正负数加减 -3+5 符号搞错')
+        self.assertEqual(m_nl['items'][0]['lab_spec']['type'], 'number_line')
+        m_ar = practice_gen.generate_practice(self.cfg, child, '数学', '长方形周长和面积混淆')
+        self.assertEqual(m_ar['items'][0]['lab_spec']['type'], 'area')
+        m_dv = practice_gen.generate_practice(self.cfg, child, '数学', '有余数的除法余数写太大')
+        self.assertEqual(m_dv['items'][0]['lab_spec']['type'], 'div_remainder')
+
+    def test_14_m6_inbox_stratified_digest_media_flag_and_refresh_endpoint(self):
+        config.atomic_write_json(self.data / 'agent.json', {
+            'enabled': True,
+            'sources': [{'id': 'wx2@chatroom', 'platform': 'wechat', 'child_id': 'child-1', 'name': '三班群', 'enabled': True, 'cursor': '0'}],
+        })
+        now = self.cfg.now_iso()
+        inbox_store.ingest(self.cfg, {
+            'source_id': 'wx2@chatroom', 'expected_cursor': '0', 'cursor': '3',
+            'checked_at': now, 'last_message_time': now,
+            'messages': [
+                {'id': '1', 'time': now, 'kind': 'text', 'sender': '张老师', 'text': '本周五背诵古诗两首，请家长周末检查。', 'unread': True},
+                {'id': '2', 'time': now, 'kind': 'text', 'sender': '王老师', 'text': '紧急通知：明天带回数学试卷并请家长签字！', 'unread': True},
+                {'id': '3', 'time': now, 'kind': 'image', 'sender': '王老师', 'text': '[图片：内容未读取，仅保留消息说明]', 'unread': True},
+            ],
+            'error': '',
+        })
+        server = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        base = f'http://127.0.0.1:{port}'
+
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            token = json.loads(r.read())['token']
+
+        # Real POST /api/inbox/refresh processes all 3 messages
+        req_ref = Request(f'{base}/api/inbox/refresh', data=b'{}', headers={'Content-Type': 'application/json', 'X-Family-Token': token}, method='POST')
+        with urlopen(req_ref, timeout=5) as r:
+            rf = json.loads(r.read())
+        self.assertTrue(rf['ok'])
+        self.assertEqual(rf['processed'], 3)
+        self.assertGreaterEqual(rf['created'], 2)
+
+        # Urgent item sorts BEFORE week item, and unread media image is flagged cleanly!
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            snap = json.loads(r.read())
+        hls = snap['digest']['highlights']
+        self.assertEqual(hls[0]['urgency'], 'urgent')
+        self.assertGreaterEqual(snap['digest']['unread_media_count'], 1)
+
+        # Child transcribe endpoint rejects unauthenticated requests cleanly (401)
+        req_unauth = Request(f'{base}/child/api/transcribe', data=b'RIFF0000WAVE', headers={'Content-Type': 'audio/wav'}, method='POST')
+        with self.assertRaises(HTTPError) as cm:
+            urlopen(req_unauth, timeout=5)
+        self.assertEqual(cm.exception.code, 401)
+
 
 if __name__ == '__main__':
     unittest.main()

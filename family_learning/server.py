@@ -27,6 +27,7 @@ from .domains.growth import camp as camp_mod
 from .domains.growth import motivation
 from .domains.inbox import agenda as agenda_mod
 from .domains.inbox import store as inbox_store
+from .domains.inbox import worker as inbox_worker
 from .domains.learning import records as rec_mod
 
 
@@ -338,6 +339,7 @@ class FamilyHandler(BaseHTTPRequestHandler):
                 return
             snap = camp_mod.child_snapshot(self.cfg, child)
             snap['csrf'] = camp_mod.csrf_token(secret)
+            snap['asr'] = {'configured': bool(self.cfg.asr_url)}
             return self._json(200, snap)
 
         if path in ('/login', '/login.js'):
@@ -374,7 +376,10 @@ class FamilyHandler(BaseHTTPRequestHandler):
             snap = agenda_mod.parent_day_snapshot(self.cfg, cid, day)
             snap['token'] = self.csrf_token
             snap['asr'] = {'configured': bool(self.cfg.asr_url)}
-            snap['llm'] = {'configured': llm.model_state(self.cfg.data).get('configured', False)}
+            mstate = llm.model_state(self.cfg.data)
+            snap['llm'] = {'configured': mstate.get('configured', False)}
+            snap['model'] = mstate
+            snap['auth_enabled'] = bool(self._access_configs())
             snap['tls'] = {'active': self._is_https(), 'ca_available': bool(tls.ca_certificate(self.cfg.data))}
             snap['version'] = VERSION
             return self._json(200, snap)
@@ -455,6 +460,17 @@ class FamilyHandler(BaseHTTPRequestHandler):
             if child is None:
                 return
             try:
+                if path == '/child/api/transcribe':
+                    # Bounded child voice input (<= 2 MiB / ~30s) via local WhisperKit ASR
+                    raw = self._read_body(2 * 1024 * 1024)
+                    ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+                    mime = storage.sniff_mime(raw[:64]) or ctype or 'audio/webm'
+                    qs = parse_qs(parsed.query, keep_blank_values=True)
+                    lang = (qs.get('lang') or ['zh'])[0]
+                    if lang not in ('zh', 'en'):
+                        lang = 'zh'
+                    text = llm.transcribe_audio(raw, mime, asr_url=self.cfg.asr_url, asr_model=self.cfg.asr_model, language=lang)
+                    return self._json(200, {'ok': True, 'text': text})
                 obj = self._read_json(32768)
                 if path == '/child/api/event':
                     return self._json(200, camp_mod.record_child_event(self.cfg, child, obj))
@@ -467,7 +483,7 @@ class FamilyHandler(BaseHTTPRequestHandler):
                 if path == '/child/api/helper':
                     return self._json(200, assistant_router.child_helper_reply(obj.get('text', ''), grade=child.get('grade', '')))
                 return self._json(404, {'error': '未找到孩子端接口'})
-            except (camp_mod.CampError, assistant_router.AssistantError, motivation.MotivationError, ValueError) as e:
+            except (camp_mod.CampError, assistant_router.AssistantError, motivation.MotivationError, llm.LLMUnavailable, llm.LLMError, ValueError) as e:
                 return self._json(getattr(e, 'status', 400), {'error': str(e), 'code': getattr(e, 'code', 'error')})
 
         # 3. Parent-protected API endpoints
@@ -523,6 +539,31 @@ class FamilyHandler(BaseHTTPRequestHandler):
                         return self._json(404, {'error': '找不到孩子档案'})
                     motivation.save_profile(conn, cid, obj)
                 return self._json(200, {'ok': True})
+            if path == '/api/inbox/refresh':
+                return self._json(200, {'ok': True, **inbox_worker.run_once(self.cfg)})
+            if path == '/api/practice/review-photo':
+                cid = str(obj.get('child_id') or '').strip()
+                psid = str(obj.get('practice_set_id') or '').strip()
+                att_ids = [a for a in (obj.get('attachments') or []) if isinstance(a, str) and storage.HEX32.fullmatch(a)][:3]
+                conn = open_read_only(self.cfg.db_path)
+                try:
+                    child = next((p for p in load_profiles(conn, self.cfg) if p['id'] == cid), None) if conn else None
+                    pset = camp_mod.find_practice_set(conn, cid, practice_set_id=psid) if (conn and child) else None
+                finally:
+                    if conn is not None:
+                        conn.close()
+                if child is None or pset is None:
+                    return self._json(404, {'error': '找不到对应巩固练习'})
+                img_items = []
+                for aid in att_ids:
+                    try:
+                        info, raw = storage.read_upload(self.cfg, aid)
+                        if info.get('mime') in storage.IMAGE_MIMES:
+                            img_items.append((raw, info['mime']))
+                    except storage.StorageError:
+                        pass
+                grade_res = practice_gen.grade_paper_photo(self.cfg, child, pset, img_items, note=obj.get('note', ''))
+                return self._json(200, {'ok': True, 'practice_set_id': pset['id'], 'short_code': pset['short_code'], **grade_res})
             if path == '/api/practice/review':
                 cid = str(obj.get('child_id') or '').strip()
                 conn = open_read_only(self.cfg.db_path)

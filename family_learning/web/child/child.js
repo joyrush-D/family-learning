@@ -30,9 +30,13 @@
     drafts: loadSavedDrafts(), // { `${psetId}:${itemId}`: string }
     reflections: {}, // { `${psetId}:${itemId}`: string }
     coachReplies: {}, // { `${psetId}:${itemId}`: {nudge, question} }
-    coachBusy: {}, // { `${psetId}:${itemId}`: bool }
-    submitBusy: {}, // { `${psetId}:${itemId}`: bool }
-    lab: { active: 'borrow', unbundled: false, fracDen: 4, fracNum: 2, rectW: 4, rectH: 3 },
+    coachBusy: {},
+    submitBusy: {},
+    inlineLabs: {}, // { `${psetId}:${itemId}`: { unbundled, commonDen, open } }
+    voiceKey: '', // active recording question key
+    voiceRecorder: null,
+    voiceChunks: [],
+    lab: { active: 'borrow', unbundled: false, fracDen: 4, fracNum: 2, rectW: 4, rectH: 3, nlStart: -3, nlStep: 5 },
     unauth: false,
   };
 
@@ -79,6 +83,56 @@
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || '操作没成功，再试一次');
     return d;
+  }
+
+  async function toggleChildVoice(key, lang) {
+    if (S.voiceKey === key && S.voiceRecorder) {
+      S.voiceRecorder.stop();
+      return;
+    }
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const inp = document.querySelector(`[data-q-input="${CSS.escape(key)}"]`);
+      if (inp) inp.focus();
+      toast('点键盘上的麦克风图标直接说出来，比打字快多啦！');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      S.voiceChunks = [];
+      rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) S.voiceChunks.push(ev.data); };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        S.voiceKey = '';
+        S.voiceRecorder = null;
+        const blob = new Blob(S.voiceChunks, { type: rec.mimeType || 'audio/webm' });
+        if (!blob.size) { render(); return; }
+        try {
+          const r = await fetch(`/child/api/transcribe?lang=${encodeURIComponent(lang || 'zh')}`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-Child-CSRF': S.csrf, 'Content-Type': blob.type || 'audio/webm' },
+            body: blob,
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || '语音转文字没成功');
+          S.drafts[key] = ((S.drafts[key] || '') ? S.drafts[key] + ' ' : '') + (d.text || '');
+          saveDrafts(S.drafts);
+          toast('语音已转成文字，核对一下就能提交啦！');
+        } catch (e) {
+          toast(e.message);
+        } finally {
+          render();
+        }
+      };
+      S.voiceRecorder = rec;
+      S.voiceKey = key;
+      rec.start();
+      setTimeout(() => { if (S.voiceRecorder === rec && rec.state === 'recording') rec.stop(); }, 28000);
+      render();
+    } catch {
+      toast('未打开麦克风权限，可直接用键盘自带语音输入');
+    }
   }
 
   async function boot() {
@@ -132,6 +186,169 @@
     });
   }
 
+  function renderPieSVG(num, den, cx, cy, r) {
+    let slices = '';
+    const d = Math.max(1, Math.min(12, Number(den) || 4));
+    const n = Math.max(0, Math.min(d, Number(num) || 0));
+    for (let i = 0; i < d; i++) {
+      const a1 = (i / d) * Math.PI * 2 - Math.PI / 2;
+      const a2 = ((i + 1) / d) * Math.PI * 2 - Math.PI / 2;
+      const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+      const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
+      const large = (a2 - a1) > Math.PI ? 1 : 0;
+      const fill = i < n ? '#87c59e' : '#f3f7f4';
+      slices += `<path d="M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${fill}" stroke="#2f654e" stroke-width="2"/>`;
+    }
+    return slices;
+  }
+
+  function renderNumberLineSVG(startVal, stepVal) {
+    const start = Math.max(-8, Math.min(8, Number(startVal) || 0));
+    const step = Math.max(-10, Math.min(10, Number(stepVal) || 0));
+    const end = Math.max(-8, Math.min(8, start + step));
+    const toX = (v) => 22 + ((v + 8) / 16) * 346;
+    let ticks = '';
+    for (let v = -8; v <= 8; v++) {
+      const x = toX(v);
+      const isZero = v === 0;
+      ticks += `<line x1="${x.toFixed(1)}" y1="${isZero ? 44 : 49}" x2="${x.toFixed(1)}" y2="${isZero ? 66 : 61}" stroke="${isZero ? '#b4532a' : '#4a5e53'}" stroke-width="${isZero ? 2.5 : 1.5}"/>`;
+      if (v % 2 === 0 || v === start || v === end) {
+        ticks += `<text x="${x.toFixed(1)}" y="78" text-anchor="middle" font-size="11" font-weight="${isZero ? 700 : 500}" fill="${isZero ? '#b4532a' : '#4a5e53'}">${v}</text>`;
+      }
+    }
+    const sx = toX(start), ex = toX(end), mx = (sx + ex) / 2;
+    const arc = `<path d="M ${sx.toFixed(1)} 48 Q ${mx.toFixed(1)} 10 ${ex.toFixed(1)} 48" fill="none" stroke="#2f654e" stroke-width="2.5" stroke-dasharray="5 3"/>`;
+    return `
+      <svg class="lab-svg" viewBox="0 0 390 88" role="img" aria-label="数轴移动示意图">
+        <line x1="16" y1="55" x2="374" y2="55" stroke="#2f654e" stroke-width="2"/>
+        ${ticks}${arc}
+        <circle cx="${sx.toFixed(1)}" cy="55" r="5" fill="#b4532a"/>
+        <circle cx="${ex.toFixed(1)}" cy="55" r="5" fill="#2f654e"/>
+        <text x="${mx.toFixed(1)}" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#1f4d3a">${step >= 0 ? '向右 +' + step : '向左 ' + step}</text>
+      </svg>
+    `;
+  }
+
+  function renderInlineLab(lab, qKey) {
+    if (!lab || !lab.type) return '';
+    const st = S.inlineLabs[qKey] || {};
+    let body = '';
+
+    if (lab.type === 'borrow') {
+      const a = Math.max(11, Math.min(99, Number(lab.a) || 42));
+      const b = Math.max(1, Math.min(a - 1, Number(lab.b) || 15));
+      const tens = Math.floor(a / 10), ones = a % 10;
+      const unb = Boolean(st.unbundled);
+      const showT = unb ? tens - 1 : tens;
+      const showO = unb ? ones + 10 : ones;
+      let svgBundles = '';
+      for (let i = 0; i < Math.min(showT, 8); i++) {
+        svgBundles += `<g transform="translate(${10 + i * 30},14)"><rect width="24" height="54" rx="6" fill="#d9efe2" stroke="#2f654e" stroke-width="1.8"/><text x="12" y="32" text-anchor="middle" font-size="11" font-weight="700" fill="#1f4d3a">10</text></g>`;
+      }
+      let svgSingles = '';
+      const baseX = 18 + Math.min(showT, 8) * 30;
+      for (let j = 0; j < Math.min(showO, 19); j++) {
+        const col = j % 5, row = Math.floor(j / 5);
+        svgSingles += `<rect x="${baseX + col * 18}" y="${12 + row * 18}" width="12" height="14" rx="3" fill="${j >= ones ? '#fbe6b2' : '#e6f2eb'}" stroke="#2f654e" stroke-width="1.3"/>`;
+      }
+      body = `
+        <div class="lab-controls">
+          <strong>本题 ${a} − ${b} 拆捆演示</strong>
+          <button type="button" class="cbtn cbtn-soft" data-inline-lab-toggle="${esc(qKey)}">${unb ? `↺ 合回 ${tens} 捆 + ${ones} 散` : '✂️ 拆开 1 捆十变 10 个一'}</button>
+        </div>
+        <svg class="lab-svg" viewBox="0 0 390 88" role="img" aria-label="本题退位减法拆捆图">${svgBundles}${svgSingles}</svg>
+        <div class="small muted">${unb
+          ? `十位剩 ${showT} 捆（${showT * 10}），个位变成 ${showO} 个一。现在先算 ${showO} − ${b % 10}，再算十位！`
+          : `现在有 ${tens} 捆十和 ${ones} 个一。个位 ${ones} 不够减 ${b % 10}，点按钮拆开 1 捆观察变化！`}</div>
+      `;
+    } else if (lab.type === 'div_remainder') {
+      const total = Math.max(4, Math.min(30, Number(lab.total) || 11));
+      const group = Math.max(2, Math.min(8, Number(lab.group) || 3));
+      const full = Math.floor(total / group);
+      let dots = '';
+      for (let i = 0; i < total; i++) {
+        const gIdx = Math.floor(i / group);
+        const pos = i % group;
+        const isRem = gIdx >= full;
+        const cx = isRem ? (18 + pos * 24) : (18 + (gIdx % 4) * 90 + (pos % 4) * 18);
+        const cy = isRem ? 96 : (22 + Math.floor(gIdx / 4) * 34 + Math.floor(pos / 4) * 14);
+        dots += `<circle cx="${cx}" cy="${cy}" r="6" fill="${isRem ? '#f2b880' : '#7ac097'}" stroke="#2f654e" stroke-width="1.5"/>`;
+      }
+      body = `
+        <div class="small"><strong>把 ${total} 个物品每 ${group} 个分一组：</strong>绿色是刚好分满的完整组，橙色是盘外剩下的（不够再凑 ${group} 个）。</div>
+        <svg class="lab-svg" viewBox="0 0 380 116" role="img" aria-label="有余数除法分组图">${dots}</svg>
+        <div class="small muted">数一数：装满了几组？橙色多出几个（一定比 ${group} 小）？</div>
+      `;
+    } else if (lab.type === 'fraction') {
+      const n1 = Number(lab.num1) || 1, d1 = Number(lab.den1) || 2;
+      const n2 = Number(lab.num2) || 1, d2 = Number(lab.den2) || 4;
+      const common = Boolean(st.commonDen);
+      const lcd = Math.max(d1, d2);
+      const showD1 = common ? lcd : d1;
+      const showN1 = common ? Math.round((n1 / d1) * lcd) : n1;
+      body = `
+        <div class="lab-controls">
+          <strong>双圆分数对比：${n1}/${d1} 与 ${n2}/${d2}</strong>
+          ${d1 !== d2 ? `<button type="button" class="cbtn cbtn-soft" data-inline-lab-common="${esc(qKey)}">${common ? '↺ 还原原切法' : `✂️ 切成相同 ${lcd} 等份（通分）`}</button>` : ''}
+        </div>
+        <svg class="lab-svg" viewBox="0 0 280 120" style="max-width:280px" role="img" aria-label="双圆分数对比图">
+          ${renderPieSVG(showN1, showD1, 68, 56, 44)}
+          <text x="68" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#1f4d3a">${showN1}/${showD1}</text>
+          <text x="140" y="62" text-anchor="middle" font-size="18" font-weight="700" fill="#2f654e">+</text>
+          ${renderPieSVG(n2, d2, 212, 56, 44)}
+          <text x="212" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#1f4d3a">${n2}/${d2}</text>
+        </svg>
+        <div class="small muted">每块切得一样大（分母相同）之后，只要把涂色块数直接相加就行！</div>
+      `;
+    } else if (lab.type === 'area') {
+      const w = Math.max(2, Math.min(8, Number(lab.w) || 5));
+      const h = Math.max(2, Math.min(6, Number(lab.h) || 3));
+      const cell = 28;
+      const svgW = w * cell + 28, svgH = h * cell + 28;
+      let cells = '';
+      for (let r = 0; r < h; r++) {
+        for (let c = 0; c < w; c++) {
+          cells += `<rect x="${14 + c * cell}" y="${14 + r * cell}" width="${cell}" height="${cell}" fill="#dff2e4" stroke="#8cb89b" stroke-width="1"/>`;
+        }
+      }
+      body = `
+        <div class="small"><strong>长 ${w}、宽 ${h} 示意图：</strong>橙线是外圈周长，绿格子是里面面积。</div>
+        <svg class="lab-svg" viewBox="0 0 ${svgW} ${svgH}" style="max-width:${svgW}px" role="img" aria-label="周长面积图">
+          ${cells}
+          <rect x="14" y="14" width="${w * cell}" height="${h * cell}" fill="none" stroke="#b4532a" stroke-width="4" rx="2"/>
+        </svg>
+      `;
+    } else if (lab.type === 'number_line') {
+      body = `
+        <div class="small"><strong>数轴演示：</strong>红点是起点 ${esc(lab.start)}，沿虚线箭头移动 ${esc(lab.step)} 格，看看绿点停在哪里！</div>
+        ${renderNumberLineSVG(lab.start, lab.step)}
+      `;
+    } else if (lab.type === 'segment_bar') {
+      const a = Math.max(1, Number(lab.a) || 40), b = Math.max(1, Number(lab.b) || 18);
+      const maxV = Math.max(a, b, 1);
+      const wA = Math.round((a / maxV) * 280), wB = Math.round((b / maxV) * 280);
+      body = `
+        <div class="small"><strong>应用题线段图：</strong>把文字变成两条横条，数量关系一眼看清！</div>
+        <svg class="lab-svg" viewBox="0 0 370 86" role="img" aria-label="应用题线段图">
+          <text x="6" y="26" font-size="12" fill="#4a5e53">${esc(lab.label_a || '总数')}</text>
+          <rect x="74" y="12" width="${wA}" height="22" rx="6" fill="#d9efe2" stroke="#2f654e" stroke-width="1.8"/>
+          <text x="${74 + wA / 2}" y="27" text-anchor="middle" font-size="12" font-weight="700" fill="#1f4d3a">${a}</text>
+          <text x="6" y="64" font-size="12" fill="#4a5e53">${esc(lab.label_b || '变化')}</text>
+          <rect x="74" y="50" width="${wB}" height="22" rx="6" fill="#fbe6b2" stroke="#b4532a" stroke-width="1.8"/>
+          <text x="${74 + wB / 2}" y="65" text-anchor="middle" font-size="12" font-weight="700" fill="#744d0c">${b}</text>
+        </svg>
+      `;
+    }
+
+    if (!body) return '';
+    return `
+      <details class="q-lab-fold" data-inline-lab-details="${esc(qKey)}" ${st.open ? 'open' : ''}>
+        <summary class="small">🧪 打开本题动手小实验（用本题数字演示）</summary>
+        <div class="lab-stage" style="margin-top:8px">${body}</div>
+      </details>
+    `;
+  }
+
   function renderMoodCard() {
     const mot = S.data?.motivation || {};
     const sig = mot.checkin || mot.today_signals || {};
@@ -156,7 +373,6 @@
       </form>
     ` : '';
 
-    // Always-accessible Pause & Help toolbar (never locked behind mood check-in!)
     const quickBar = `
       <div class="mood-done-acts" style="margin-top:8px">
         <button type="button" class="cbtn cbtn-soft" data-start-pause>⏸ 歇 3 分钟</button>
@@ -197,6 +413,9 @@
     const retryNudge = (!q.done && q.last_feedback) ? q.last_feedback : '';
     const coachBusy = Boolean(S.coachBusy[key]);
     const submitBusy = Boolean(S.submitBusy[key]);
+    const isMath = q.answer_type === 'math' || q.answer_type === 'remainder' || ps.subject === '数学';
+    const asrReady = Boolean(S.data?.asr?.configured);
+    const isRec = S.voiceKey === key;
 
     let doneBadge = '';
     if (q.done) {
@@ -205,6 +424,19 @@
         : '<span class="pill is-soft">✓ 已提交 · 待共读核对</span>';
     }
 
+    const audioBar = q.audio_text ? `
+      <div class="q-acts" data-audio-bar>
+        <button type="button" class="cbtn cbtn-soft" data-speak="${esc(q.audio_text)}">🔊 听发音</button>
+        <button type="button" class="cbtn cbtn-soft" data-speak="${esc(q.audio_text)}" data-slow="1">🐢 慢速听写</button>
+      </div>
+    ` : '';
+
+    const mathPad = (!q.done && isMath) ? `
+      <div class="math-pad" aria-label="快捷数学符号">
+        ${['+', '-', '×', '÷', '=', '/', '(', ')', '余'].map((sym) => `<button type="button" class="math-key" data-insert-sym="${esc(sym)}" data-target-key="${esc(key)}">${esc(sym)}</button>`).join('')}
+      </div>
+    ` : '';
+
     return `
       <div class="q-box${q.done ? ' is-done' : ''}" data-q-id="${esc(q.id)}">
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
@@ -212,6 +444,8 @@
           ${doneBadge}
         </div>
         <p class="q-prompt">${esc(q.prompt)}</p>
+        ${audioBar}
+        ${renderInlineLab(q.lab_spec, key)}
         ${retryNudge ? `<div class="q-retry-nudge" role="status">💡 ${esc(retryNudge)}</div>` : ''}
         ${(q.revealed_hints || []).map((h, i) => `<div class="q-hint">💡 提示 ${i + 1}：${esc(h)}</div>`).join('')}
         ${coach ? `<div class="q-coach" data-coach-box><strong>${older ? '思路回应：' : '🌱 小伙伴回应：'}</strong>${esc(coach.nudge)}<br><strong>想一想：</strong>${esc(coach.question)}</div>` : ''}
@@ -219,13 +453,15 @@
           <div class="small muted">我的回答：${esc(q.answer)}</div>
           ${q.reflection ? `<div class="small muted">我的小发现：${esc(q.reflection)}</div>` : ''}
         ` : `
-          <textarea rows="2" class="q-input" data-q-input="${esc(key)}" placeholder="${older ? '写下你的解题步骤或答案…' : '写下你的想法或答案…'}">${esc(draft)}</textarea>
+          <textarea rows="2" class="q-input" data-q-input="${esc(key)}" placeholder="${older ? '写下你的解题步骤或答案…' : '写下你的想法或答案，也可以语音说出来…'}">${esc(draft)}</textarea>
+          ${mathPad}
           <details class="q-refl-fold">
             <summary class="small muted">（可选）记一句我的思路发现</summary>
             <input type="text" class="q-input" data-q-refl="${esc(key)}" value="${esc(reflDraft)}" placeholder="哪一步让你突然想通了？" style="margin-top:6px;min-height:36px;font-size:13px">
           </details>
           <div class="q-acts">
             <button type="button" class="cbtn cbtn-primary" data-q-submit="${esc(ps.id)}" data-item-id="${esc(q.id)}" ${submitBusy ? 'disabled' : ''}>${submitBusy ? '检查中…' : '✓ 提交这步'}</button>
+            ${asrReady ? `<button type="button" class="cbtn${isRec ? ' is-rec' : ''}" data-q-voice="${esc(key)}" data-q-lang="${ps.subject === '英语' ? 'en' : 'zh'}">${isRec ? '⏹ 说完了' : '🎙️ 语音说思路'}</button>` : ''}
             <button type="button" class="cbtn" data-q-coach="${esc(ps.id)}" data-item-id="${esc(q.id)}" ${coachBusy ? 'disabled' : ''}>${coachBusy ? '思考中…' : '💬 聊聊我的思路'}</button>
             ${moreHints ? `<button type="button" class="cbtn" data-q-hint="${esc(ps.id)}" data-item-id="${esc(q.id)}">💡 给我一小步提示</button>` : ''}
           </div>
@@ -245,7 +481,6 @@
     const autoPicks = mot.autonomy_suggestions || ['自由阅读', '画画与手工', '科普小实验', '户外运动'];
     const pickedAuto = sig.autonomy_explore || '';
 
-    // Let child pick which practice set to start with when there are multiple pending sets
     const activeSets = psets.filter((p) => p.status !== 'completed');
     let selectedSet = null;
     if (focusMode && psets.length) {
@@ -372,17 +607,6 @@
       `;
     } else if (L.active === 'fraction') {
       const den = L.fracDen, num = Math.min(den, L.fracNum);
-      const cx = 70, cy = 62, r = 50;
-      let slices = '';
-      for (let i = 0; i < den; i++) {
-        const a1 = (i / den) * Math.PI * 2 - Math.PI / 2;
-        const a2 = ((i + 1) / den) * Math.PI * 2 - Math.PI / 2;
-        const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
-        const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
-        const large = (a2 - a1) > Math.PI ? 1 : 0;
-        const fill = i < num ? '#87c59e' : '#f3f7f4';
-        slices += `<path d="M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${fill}" stroke="#2f654e" stroke-width="2"/>`;
-      }
       stage = `
         <div class="lab-controls">
           <span>切几等份：</span>
@@ -392,8 +616,21 @@
           <strong>${num}/${den}</strong>
           <button type="button" class="chip" data-lab-num="1">＋</button>
         </div>
-        <svg class="lab-svg" viewBox="0 0 140 124" style="max-width:140px" role="img" aria-label="分数等值切块图">${slices}</svg>
+        <svg class="lab-svg" viewBox="0 0 140 124" style="max-width:140px" role="img" aria-label="分数等值切块图">${renderPieSVG(num, den, 70, 62, 50)}</svg>
         <div class="small">涂色部分占整体的 <strong>${num} / ${den}</strong>。切换 2 份 / 4 份 / 8 份，观察等值分数面积大小完全一致。</div>
+      `;
+    } else if (L.active === 'number_line') {
+      stage = `
+        <div class="lab-controls">
+          <span>起点 ${L.nlStart}</span>
+          <button type="button" class="chip" data-lab-nls="-1">－</button>
+          <button type="button" class="chip" data-lab-nls="1">＋</button>
+          <span>移动 ${L.nlStep >= 0 ? '+' + L.nlStep : L.nlStep}</span>
+          <button type="button" class="chip" data-lab-nlstep="-1">－</button>
+          <button type="button" class="chip" data-lab-nlstep="1">＋</button>
+        </div>
+        ${renderNumberLineSVG(L.nlStart, L.nlStep)}
+        <div class="small">从 <strong>${L.nlStart}</strong> 移动 <strong>${L.nlStep >= 0 ? '+' + L.nlStep : L.nlStep}</strong> 格，停在 <strong>${L.nlStart + L.nlStep}</strong>（向右是加，向左是减）。</div>
       `;
     } else {
       const w = L.rectW, h = L.rectH;
@@ -433,6 +670,7 @@
           ${older ? '' : `<button type="button" class="chip${L.active === 'borrow' ? ' is-active' : ''}" data-lab-tab="borrow">退位减法拆捆</button>`}
           <button type="button" class="chip${L.active === 'fraction' ? ' is-active' : ''}" data-lab-tab="fraction">分数等值演示</button>
           <button type="button" class="chip${L.active === 'area' ? ' is-active' : ''}" data-lab-tab="area">周长 vs 面积</button>
+          <button type="button" class="chip${L.active === 'number_line' ? ' is-active' : ''}" data-lab-tab="number_line">正负数轴</button>
         </div>
         <div class="lab-stage">${stage}</div>
       </section>
@@ -447,14 +685,17 @@
     if (r) {
       const c = r.card || {};
       if (r.intent === 'english_word') {
+        const ph = (c.phonics || []).map((p) => `<span class="pill is-soft">${esc(p.chunk)} ${esc(p.sound)}</span>`).join(' ');
         resHTML = `
           <div class="helper-box" id="child-helper-result">
             <div>${esc(r.reply)}</div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <strong style="font-size:18px">${esc(c.word)}</strong>
+              ${c.ipa ? `<span class="small muted">${esc(c.ipa)}</span>` : ''}
               ${c.meaning ? `<span class="small muted">${esc(c.meaning)}</span>` : ''}
               <span class="syl-pill">${esc(c.syllables)}</span>
             </div>
+            ${ph ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${ph}</div>` : ''}
             <div class="q-acts">
               <button type="button" class="cbtn" data-speak="${esc(c.word)}">🔊 听发音</button>
               <button type="button" class="cbtn" data-speak="${esc(c.word)}" data-slow="1">🐢 慢速听</button>
@@ -563,11 +804,7 @@
       } catch (e) { toast(e.message); }
       return;
     }
-    if (t.dataset.editMood !== undefined) {
-      S.editingMood = true;
-      render();
-      return;
-    }
+    if (t.dataset.editMood !== undefined) { S.editingMood = true; render(); return; }
     if (t.dataset.toggleLight !== undefined) {
       S.lightMode = !S.lightMode;
       S.showAllQuestions = false;
@@ -599,7 +836,6 @@
       S.pauseLeft = 180;
       clearInterval(S.pauseTimer);
       render();
-      // Update ONLY the pause banner textContent every second — NEVER re-render full page & kill input focus!
       S.pauseTimer = setInterval(() => {
         S.pauseLeft = Math.max(0, S.pauseLeft - 1);
         const banner = $('pauseBannerText');
@@ -613,16 +849,8 @@
       }, 1000);
       return;
     }
-    if (t.dataset.toggleHelp !== undefined) {
-      S.showHelpBox = !S.showHelpBox;
-      render();
-      return;
-    }
-    if (t.dataset.editAutonomy !== undefined) {
-      S.editingAutonomy = true;
-      render();
-      return;
-    }
+    if (t.dataset.toggleHelp !== undefined) { S.showHelpBox = !S.showHelpBox; render(); return; }
+    if (t.dataset.editAutonomy !== undefined) { S.editingAutonomy = true; render(); return; }
     if (t.dataset.autonomy) {
       try {
         S.data = await apiPost('/child/api/event', { kind: 'autonomy_explore', text: t.dataset.autonomy, request_key: 'auto-' + Date.now() });
@@ -631,6 +859,34 @@
         renderTabs();
         render();
       } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.insertSym && t.dataset.targetKey) {
+      const k = t.dataset.targetKey;
+      const sym = t.dataset.insertSym;
+      const inp = document.querySelector(`[data-q-input="${CSS.escape(k)}"]`);
+      const cur = S.drafts[k] !== undefined ? S.drafts[k] : (inp ? inp.value : '');
+      S.drafts[k] = cur + sym;
+      saveDrafts(S.drafts);
+      if (inp) { inp.value = S.drafts[k]; inp.focus(); }
+      return;
+    }
+    if (t.dataset.qVoice) {
+      await toggleChildVoice(t.dataset.qVoice, t.dataset.qLang || 'zh');
+      return;
+    }
+    if (t.dataset.inlineLabToggle) {
+      const k = t.dataset.inlineLabToggle;
+      const prev = S.inlineLabs[k] || {};
+      S.inlineLabs[k] = Object.assign({}, prev, { unbundled: !prev.unbundled, open: true });
+      render();
+      return;
+    }
+    if (t.dataset.inlineLabCommon) {
+      const k = t.dataset.inlineLabCommon;
+      const prev = S.inlineLabs[k] || {};
+      S.inlineLabs[k] = Object.assign({}, prev, { commonDen: !prev.commonDen, open: true });
+      render();
       return;
     }
     if (t.dataset.qHint) {
@@ -700,14 +956,18 @@
     if (t.dataset.labNum) { S.lab.fracNum = Math.max(1, Math.min(S.lab.fracDen, S.lab.fracNum + Number(t.dataset.labNum))); render(); return; }
     if (t.dataset.labRw) { S.lab.rectW = Math.max(2, Math.min(5, S.lab.rectW + Number(t.dataset.labRw))); render(); return; }
     if (t.dataset.labRh) { S.lab.rectH = Math.max(2, Math.min(4, S.lab.rectH + Number(t.dataset.labRh))); render(); return; }
-    if (t.dataset.helperQuick) {
-      await askHelper(t.dataset.helperQuick);
-      return;
-    }
-    if (t.dataset.speak) {
-      speakWord(t.dataset.speak, t.dataset.slow === '1');
-    }
+    if (t.dataset.labNls) { S.lab.nlStart = Math.max(-6, Math.min(6, S.lab.nlStart + Number(t.dataset.labNls))); render(); return; }
+    if (t.dataset.labNlstep) { S.lab.nlStep = Math.max(-6, Math.min(6, S.lab.nlStep + Number(t.dataset.labNlstep))); render(); return; }
+    if (t.dataset.helperQuick) { await askHelper(t.dataset.helperQuick); return; }
+    if (t.dataset.speak) { speakWord(t.dataset.speak, t.dataset.slow === '1'); }
   });
+
+  document.addEventListener('toggle', (ev) => {
+    const k = ev.target?.dataset?.inlineLabDetails;
+    if (k) {
+      S.inlineLabs[k] = Object.assign({}, S.inlineLabs[k] || {}, { open: ev.target.open });
+    }
+  }, true);
 
   document.addEventListener('input', (ev) => {
     if (ev.target.dataset.qInput) {

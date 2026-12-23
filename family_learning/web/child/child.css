@@ -61,6 +61,15 @@ button { cursor: pointer; }
 }
 .q-refl-fold > summary { cursor: pointer; list-style: none; }
 .q-refl-fold > summary::-webkit-details-marker { display: none; }
+.q-lab-fold { border: 1px solid #d4e4d8; border-radius: 12px; padding: 8px 10px; background: #fbfdf9; }
+.q-lab-fold > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.math-pad { display: flex; gap: 5px; flex-wrap: wrap; }
+.math-key {
+  min-width: 34px; min-height: 32px; padding: 2px 8px; border-radius: 8px;
+  border: 1px solid #cfe0d4; background: #f8fbf9; color: var(--ink); font-size: 14px; font-weight: 600;
+}
+.math-key:hover { background: var(--accent-bg); border-color: var(--accent); }
+.cbtn.is-rec { background: #fce8e6; border-color: #c93b2b; color: #c93b2b; }
 
 .cbtn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;

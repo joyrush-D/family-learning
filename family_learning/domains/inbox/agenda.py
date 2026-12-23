@@ -116,6 +116,7 @@ def parent_day_snapshot(cfg, child_id='', day=''):
 
         # 3. Auto-collected WeChat/QQ school notices (`agent_items`)
         pending_notices = []
+        total_pending_notices = 0
         if conn is not None and table_exists(conn, 'agent_items'):
             # Accepted recent school tasks
             for r in conn.execute(
@@ -126,18 +127,38 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                 tid = r['task_id'] or r['id']
                 _add_task(tid, r['title'], r['due'], '群通知自动整理', r['body'][:240], '待跟进', kind='school_accepted', evidence=r['evidence'])
 
-            # Pending notices waiting for 1-click accept/dismiss (most recent 15)
+            total_pending_notices = int(conn.execute(
+                "SELECT count(*) FROM agent_items WHERE child_id=? AND state='pending'",
+                (child['id'],),
+            ).fetchone()[0])
+
+            # Pending notices waiting for 1-click accept/dismiss (most recent 25)
             for r in conn.execute(
-                "SELECT id, title, body, evidence, due, kind, state, created FROM agent_items "
-                "WHERE child_id=? AND state='pending' ORDER BY created DESC LIMIT 15",
+                "SELECT id, title, body, evidence, due, kind, state, created, plan FROM agent_items "
+                "WHERE child_id=? AND state='pending' ORDER BY created DESC LIMIT 25",
                 (child['id'],),
             ):
+                try:
+                    pmeta = json.loads(r['plan'] or '{}')
+                except ValueError:
+                    pmeta = {}
+                urg = pmeta.get('urgency') if pmeta.get('urgency') in ('urgent', 'week', 'info') else ''
+                if not urg:
+                    due_s = r['due'] or ''
+                    if due_s and due_s <= (dt.date.fromisoformat(today) + dt.timedelta(days=1)).isoformat():
+                        urg = 'urgent'
+                    elif any(k in (r['title'] + ' ' + (r['body'] or '')) for k in ('明天', '签字', '带回', '考试', '听写', '家长会', '上交')):
+                        urg = 'urgent'
+                    else:
+                        urg = 'week'
                 pending_notices.append({
                     'id': r['id'],
                     'title': r['title'],
                     'body': (r['body'] or '')[:320],
                     'evidence': (r['evidence'] or '')[:220],
                     'due': r['due'] or '',
+                    'urgency': urg,
+                    'source_message_ids': list(pmeta.get('source_message_ids') or []),
                     'subject': _subject_from_text(r['title'], r['body'] or ''),
                     'created': (r['created'] or '')[:16].replace('T', ' '),
                 })
@@ -204,65 +225,92 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                 })
             recent_messages.sort(key=lambda m: m.get('time') or '', reverse=True)
 
-        # Build clean WeChat & QQ Digest (today + recent 48h notices + actionable messages, zero sticker/chatter clutter)
+        # Build clean stratified WeChat & QQ Digest (urgent -> week -> info; flags unread media attachments cleanly)
+        _urg_labels = {'urgent': '🔴 急办/带物', 'week': '🟡 本周安排', 'info': '⚪ 一般知悉'}
+        _urg_rank = {'urgent': 0, 'week': 1, 'info': 2}
         recent_notices = [n for n in pending_notices if (n.get('created', '')[:10] >= cutoff_48h) or not n.get('created')]
         digest_highlights = []
         seen_hl = set()
         notice_evidences = []
-        for n in recent_notices[:8]:
+        covered_msg_ids = set()
+        for n in recent_notices[:12]:
             key = re.sub(r'\s+', '', n['title'])[:28]
             if key in seen_hl:
                 continue
             seen_hl.add(key)
+            covered_msg_ids.update(n.get('source_message_ids') or [])
             notice_evidences.append(re.sub(r'\s+', '', (n.get('evidence') or '') + ' ' + (n.get('title') or '')))
+            urg = n.get('urgency') or 'week'
             digest_highlights.append({
                 'kind': 'notice', 'id': n['id'], 'subject': n['subject'],
+                'urgency': urg, 'urgency_label': _urg_labels.get(urg, '🟡 本周安排'),
                 'title': n['title'], 'body': n['body'][:220], 'due': n['due'],
-                'time': n['created'], 'channel': '群通知整理', 'attachments': [],
+                'time': n['created'], 'channel': '群通知整理', 'attachments': [], 'media_unread': False,
             })
 
         _noise_kinds = {'sticker', 'emoji', 'recalled', 'system'}
         _chatter_pat = re.compile(r'^(#接龙|收到|好的|谢谢|辛苦|已打卡|打卡|请假|赞|👍|🌹|👌|🙏)')
         _action_cues = ('作业', '通知', '默写', '背诵', '练习', '带回', '签字', '考试', '听写', '上交', '提交', '明天带', '家长会')
+        _urgent_cues = ('明天', '今日', '今晚', '签字', '带回', '考试', '听写', '家长会', '上交', '截止')
+        unread_media_count = 0
 
         for m in recent_messages:
-            if m['day'] < cutoff_48h and len(digest_highlights) >= 5:
+            if m['day'] < cutoff_48h and len(digest_highlights) >= 6:
                 continue
             if m.get('kind') in _noise_kinds:
                 continue
             txt = m['text']
+            is_unread_media = (
+                not m['attachments']
+                and (
+                    m.get('kind') in ('image', 'file')
+                    or any(tok in txt for tok in ('[image', '[file', '[图片', '[文件', '图片：内容未读取', '文件：内容未读取'))
+                )
+            )
+            if is_unread_media and m['day'] >= cutoff_48h:
+                unread_media_count += 1
             if txt.startswith(('[sticker', '[emoji', '[recalled')) and not m['attachments']:
                 continue
-            if len(txt) < 12 and not m['attachments']:
+            if len(txt) < 12 and not m['attachments'] and not is_unread_media:
                 continue
-            if _chatter_pat.match(txt) and not any(k in txt for k in _action_cues) and not m['attachments']:
+            if _chatter_pat.match(txt) and not any(k in txt for k in _action_cues) and not m['attachments'] and not is_unread_media:
                 continue
             if any(skip in txt for skip in ('收到', '谢谢老师', '辛苦老师', '好的老师', '老师辛苦')) and len(txt) < 36 and not any(k in txt for k in _action_cues):
                 continue
+            if m['id'] in covered_msg_ids:
+                continue
             compact = re.sub(r'\s+', '', txt)
-            # Avoid showing the raw message right under the AI-extracted notice of the exact same message
             if any(compact[:18] and compact[:18] in ev for ev in notice_evidences):
                 continue
             key = compact[:28] + '|' + m['time'][:13]
             if key in seen_hl:
                 continue
             seen_hl.add(key)
+            urg = 'urgent' if any(k in txt for k in _urgent_cues) else ('week' if (any(k in txt for k in _action_cues) or m['attachments'] or is_unread_media) else 'info')
             digest_highlights.append({
                 'kind': 'message', 'id': m['id'], 'subject': m['subject'],
-                'title': txt.splitlines()[0][:64],
+                'urgency': urg, 'urgency_label': _urg_labels[urg],
+                'title': txt.splitlines()[0][:64] if txt else '群内图片/文件通知',
                 'body': txt[:260], 'due': '',
                 'time': m['time'], 'sender': m['sender'],
                 'channel': f'{m["platform_label"]} · {m["group_name"]}',
                 'platform': m['platform'],
                 'attachments': m['attachments'],
+                'media_unread': is_unread_media,
             })
-            if len(digest_highlights) >= 10:
+            if len(digest_highlights) >= 14:
                 break
+
+        digest_highlights.sort(key=lambda h: (_urg_rank.get(h.get('urgency', 'info'), 2), -(len(h.get('due') or '') > 0), h.get('time') or ''), reverse=False)
+        # Keep most recent first within each urgency tier
+        digest_highlights.sort(key=lambda h: h.get('time') or '', reverse=True)
+        digest_highlights.sort(key=lambda h: _urg_rank.get(h.get('urgency', 'info'), 2))
 
         digest = {
             'today_message_count': msg_today_count,
             'recent_48h_message_count': msg_48h_count,
-            'pending_notice_count': len(pending_notices),
+            'pending_notice_count': total_pending_notices,
+            'unread_media_count': unread_media_count,
             'channels': [
                 {
                     'id': s['id'], 'platform': s['platform'], 'platform_label': s['platform_label'],
