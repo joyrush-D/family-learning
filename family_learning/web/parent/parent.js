@@ -73,7 +73,15 @@
     return d;
   }
 
-  async function apiPost(url, body, extraHeaders) {
+  async function refreshCsrfToken() {
+    const q = new URLSearchParams();
+    if (S.childId) q.set('child_id', S.childId);
+    const d = await apiGet('/api/day' + (q.toString() ? '?' + q.toString() : ''));
+    if (d && d.token) S.token = d.token;
+    return S.token;
+  }
+
+  async function apiPost(url, body, extraHeaders, _retried) {
     const r = await fetch(url, {
       method: 'POST',
       credentials: 'same-origin',
@@ -81,6 +89,11 @@
       body: JSON.stringify(body || {}),
     });
     const d = await r.json().catch(() => ({}));
+    // Seamlessly recover from stale CSRF token after a server restart/upgrade without forcing manual reload!
+    if (r.status === 403 && d.code === 'csrf_invalid' && !_retried) {
+      await refreshCsrfToken();
+      return apiPost(url, body, extraHeaders, true);
+    }
     if (!r.ok) throw new Error(d.error || `操作失败 (${r.status})`);
     return d;
   }
@@ -123,7 +136,7 @@
     });
   }
 
-  async function uploadRawFile(file) {
+  async function uploadRawFile(file, _retried) {
     const r = await fetch('/api/upload', {
       method: 'POST',
       credentials: 'same-origin',
@@ -134,6 +147,10 @@
       body: file,
     });
     const d = await r.json().catch(() => ({}));
+    if (r.status === 403 && d.code === 'csrf_invalid' && !_retried) {
+      await refreshCsrfToken();
+      return uploadRawFile(file, true);
+    }
     if (!r.ok) throw new Error(d.error || '文件上传失败');
     return d;
   }
@@ -237,10 +254,13 @@
   }
 
   async function askAssistant(overrideText) {
-    const text = (overrideText !== undefined ? overrideText : S.asst.text).trim();
+    const domInput = document.querySelector('[data-asst-input]');
+    const rawVal = overrideText !== undefined ? overrideText : (domInput ? domInput.value : S.asst.text);
+    const text = String(rawVal || '').trim();
     const attIds = S.asst.attachments.map((a) => a.id);
     if (!text && !attIds.length) {
       S.asst.err = '先拍张试卷，或语音/输入一句告诉我发生了什么';
+      toast(S.asst.err);
       render();
       return;
     }
@@ -258,11 +278,17 @@
       });
       S.asst.reply = res;
       S.asst.draftKey = 'asst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      if (res.intent === 'inbox_summary') {
+        toast('已汇总今日及近 48 小时微信/QQ 群通知');
+      }
     } catch (e) {
       S.asst.err = e.message;
+      toast(e.message);
     } finally {
       S.asst.busy = false;
       render();
+      const repEl = document.querySelector('[data-assistant-reply]');
+      if (repEl) repEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }
 
@@ -478,6 +504,19 @@
       `;
     } else if (c.kind === 'inbox_digest') {
       const chs = (c.channels || []).map((ch) => `<span class="badge${ch.status === 'ok' ? '' : ' is-warm'}">${esc(ch.platform_label)} · ${esc(ch.name)}（${ch.status === 'ok' ? ('同步至 ' + esc(ch.last_message_time || '最新')) : '待恢复'}）</span>`).join(' ');
+      const ai = c.ai_summary;
+      const aiHTML = ai ? `
+        <div class="script-box" data-ai-inbox-summary>
+          <div class="row-meta" style="margin-bottom:6px">
+            <span class="badge">✨ AI 晚间速览</span>
+            ${c.generated_at ? `<span class="small muted">刚刚整理于 ${esc(c.generated_at)}</span>` : ''}
+            ${c.unread_media_count ? `<span class="badge is-warm">📎 ${c.unread_media_count} 条群图片/文件待回群查看</span>` : ''}
+          </div>
+          ${(ai.urgent_actions || []).length ? `<div class="small" style="margin-top:4px"><strong>🔴 今明急办/带物签字：</strong><ul style="margin:4px 0 6px;padding-left:18px">${ai.urgent_actions.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+          ${(ai.homework_list || []).length ? `<div class="small" style="margin-top:4px"><strong>📚 今日/近期作业清单：</strong><ul style="margin:4px 0 6px;padding-left:18px">${ai.homework_list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+          ${(ai.other_reminders || []).length ? `<div class="small" style="margin-top:4px"><strong>📌 其他提醒：</strong><ul style="margin:4px 0 0;padding-left:18px">${ai.other_reminders.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+        </div>
+      ` : '';
       const hls = (c.highlights || []).length
         ? `<div class="item-list">${c.highlights.map((h) => `
             <div class="row-item">
@@ -490,7 +529,7 @@
             </div>
           `).join('')}</div>`
         : '<p class="small muted">近 48 小时暂未发现新的群作业或重要通知。</p>';
-      body = `<div class="row-meta">${chs}</div>${hls}`;
+      body = `<div class="row-meta">${chs}${!ai && c.generated_at ? `<span class="small muted">更新于 ${esc(c.generated_at)}</span>` : ''}</div>${aiHTML}${hls}`;
     } else if (c.kind === 'quick_hints') {
       body = `<div class="asst-starters">${(c.examples || []).map((ex) => `<button type="button" class="starter-chip" data-starter-fill="${esc(ex)}">${esc(ex)}</button>`).join('')}</div>`;
     }
