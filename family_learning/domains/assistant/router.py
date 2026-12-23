@@ -6,6 +6,7 @@ with 1-click confirm actions executed by `confirm()`.
 import datetime as dt
 import re
 
+from ...core import pdf as pdf_mod
 from ...core import storage
 from ...core.config import TZ, load_profiles
 from ...core.db import open_read_only
@@ -73,6 +74,8 @@ def ask(cfg, obj):
     child = None
     due_reviews = []
     uploads_meta = []
+    seen_prompts = []
+    child_tired_today = False
     if conn is not None:
         try:
             children = load_profiles(conn, cfg)
@@ -80,6 +83,9 @@ def ask(cfg, obj):
             child = next((p for p in children if p['id'] == cid), None) if cid else (children[0] if children else None)
             if child is not None:
                 due_reviews = rec_mod.due_family_reviews(conn, child['id'], today, today)
+                seen_prompts = camp_mod.collect_seen_prompts(conn, child['id'])
+                t_sig = motivation.today_events(conn, child['id'], today)
+                child_tired_today = t_sig.get('mood') in ('tired', 'stuck')
             if att_ids:
                 umap = storage.list_uploads_map(conn, att_ids)
                 uploads_meta = [umap[i] for i in att_ids if i in umap]
@@ -88,8 +94,9 @@ def ask(cfg, obj):
     if child is None:
         raise AssistantError('这个孩子的档案不存在，请刷新后重新选择', 404, 'child_missing')
 
-    # Read image bytes for vision LLM if photos were attached
+    # Read image bytes (and render up to 3 pages of uploaded PDFs via core/pdf.py) for vision LLM
     image_items = []
+    pdf_notes = []
     for meta in uploads_meta:
         if meta.get('mime') in storage.IMAGE_MIMES:
             try:
@@ -97,11 +104,26 @@ def ask(cfg, obj):
                 image_items.append((raw_bytes, meta['mime']))
             except storage.StorageError:
                 pass
+        elif meta.get('mime') == 'application/pdf':
+            try:
+                _, raw_bytes = storage.read_upload(cfg, meta['id'])
+                rendered = pdf_mod.render_pages(raw_bytes, max_pages=3)
+                for p in rendered.get('pages') or []:
+                    if p.get('bytes'):
+                        image_items.append((p['bytes'], 'image/png'))
+                total_p = int(rendered.get('page_count') or len(rendered.get('pages') or []))
+                read_p = len(rendered.get('pages') or [])
+                if read_p:
+                    omitted = max(0, total_p - read_p)
+                    pdf_notes.append(f'已读 PDF 第 1–{read_p} 页（共 {total_p} 页' + (f'，余 {omitted} 页未自动读取' if omitted else '') + '）')
+            except (storage.StorageError, pdf_mod.PDFError):
+                pdf_notes.append('已附 PDF 原件（本机未装 PDF 渲染工具，可截图上传）')
 
     valid_att_ids = [m['id'] for m in uploads_meta]
 
-    # 0. WeChat & QQ school notice digest / "今天群里发了什么通知/作业"
-    if not valid_att_ids and any(k in raw for k in (
+    # 0. WeChat & QQ school notice digest (don't hijack explicit mistake reports that happen to mention '群里')
+    _mistake_override = any(k in raw for k in ('错题', '错了', '算成', '写成', '忘退位', '忘进位', '答错'))
+    if not valid_att_ids and not _mistake_override and any(k in raw for k in (
         '群通知', '微信群', 'QQ群', 'qq群', '汇总', '总结一下', '发了什么', '有什么作业', '今日通知', '老师通知', '群消息', '群里',
     )):
         from ..inbox import agenda as agenda_mod
@@ -169,7 +191,7 @@ def ask(cfg, obj):
     en_intent = any(k in raw for k in ('记不住', '背不住', '背不下', '单词', '怎么记', '拼不', '拼错'))
     if en_words and not valid_att_ids and (en_intent or len(raw.split()) <= 3):
         cards = [scaffolds.english_word_card(w, context=raw) for w in en_words[:3]]
-        gen = practice_gen.generate_practice(cfg, child, '英语', raw)
+        gen = practice_gen.generate_practice(cfg, child, '英语', raw, seen_prompts=seen_prompts)
         note = '\n'.join([
             f'题面：英语单词拼读与巩固 {", ".join(c["word"] for c in cards)}',
             f'音节拆解：{"；".join(c["word"] + " -> " + c["syllables"] for c in cards)}',
@@ -221,7 +243,7 @@ def ask(cfg, obj):
         tax = math_verifier.lookup_local_taxonomy_prereqs(cfg.root, raw)
         if tax and tax.get('prereqs'):
             card['prereq_name'] = ' / '.join(tax['prereqs']) + '（来自本地知识点依赖图）'
-        gen = practice_gen.generate_practice(cfg, child, '数学', raw)
+        gen = practice_gen.generate_practice(cfg, child, '数学', raw, seen_prompts=seen_prompts)
         card['practice_items'] = gen['items']
         return {
             'ok': True,
@@ -299,20 +321,57 @@ def ask(cfg, obj):
 
     # 5. CORE M4 LOOP: Photo(s) + Voice/Text -> Wrong Draft + 2-3 Progressive Practice Questions -> 1-Click Assign!
     if is_wrong or re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', raw) or subj != '科目待定':
-        gen = practice_gen.generate_practice(cfg, child, subj, raw, image_items=image_items)
+        gen = practice_gen.generate_practice(cfg, child, subj, raw, image_items=image_items, seen_prompts=seen_prompts)
         final_subj = gen['subject']
         title = gen['wrong_title']
         tags = [t['name'] for t in tag_mod.extract_tags(final_subj, title, gen['wrong_summary'])[:2]]
         note_lines = [f'题面与情况：{gen["wrong_summary"]}']
         if valid_att_ids:
-            note_lines.append(f'原图：已附 {len(valid_att_ids)} 张试卷/作业照片')
+            note_lines.append(f'原图：已附 {len(valid_att_ids)} 份试卷/作业原件')
+        if pdf_notes:
+            note_lines.append('；'.join(pdf_notes))
         note = '\n'.join(note_lines)
+
+        assign_act = {
+            'action': 'save_and_assign_practice',
+            'label': f'存错题并派这 {len(gen["items"])} 道巩固题给孩子',
+            'payload': {
+                'child_id': child['id'],
+                'subject': final_subj,
+                'title': title,
+                'note': note,
+                'day': today,
+                'attachments': valid_att_ids,
+                'practice_items': gen['items'],
+            },
+        }
+        save_only_act = {
+            'action': 'save_wrong',
+            'label': '先存错题，巩固题明天再练',
+            'payload': {
+                'child_id': child['id'],
+                'subject': final_subj,
+                'title': title,
+                'note': note,
+                'day': today,
+                'attachments': valid_att_ids,
+            },
+        }
+        # Gentle overload guard friction: when child reported tired/stuck today, prioritize saving for tomorrow
+        if child_tired_today:
+            primary_act = dict(save_only_act, label='先存错题，明天再练（孩子今天反馈有点累）')
+            secondary_act = dict(assign_act, label=f'今晚仍派这 {len(gen["items"])} 道巩固题')
+        else:
+            primary_act = assign_act
+            secondary_act = save_only_act
+
+        pdf_suffix = (' · ' + '；'.join(pdf_notes)) if pdf_notes else ''
         return {
             'ok': True,
             'intent': 'wrong_and_practice',
             'reply': (
                 f'听懂了！已帮你整理好【{final_subj}】错题'
-                f'{"（已附 " + str(len(valid_att_ids)) + " 张原试卷图）" if valid_att_ids else ""}'
+                f'{"（已附 " + str(len(valid_att_ids)) + " 份原件" + pdf_suffix + "）" if valid_att_ids else ""}'
                 f'，并配套出了 {len(gen["items"])} 道由易到难的「改进巩固新题」（参考答案仅家长可见）：'
             ),
             'card': {
@@ -325,33 +384,11 @@ def ask(cfg, obj):
                 'attachments': uploads_meta,
                 'practice_items': gen['items'],
                 'practice_source': gen['source'],
-                'fsrs_hint': '保存后自动纳入优先巩固队列（建议 +1天 轻复测）',
+                'child_tired_today': child_tired_today,
+                'fsrs_hint': '保存后将按 FSRS-5 记忆曲线自动出现在首页「今日到期轻复测」',
             },
-            'confirm_action': {
-                'action': 'save_and_assign_practice',
-                'label': f'存错题并派这 {len(gen["items"])} 道巩固题给孩子',
-                'payload': {
-                    'child_id': child['id'],
-                    'subject': final_subj,
-                    'title': title,
-                    'note': note,
-                    'day': today,
-                    'attachments': valid_att_ids,
-                    'practice_items': gen['items'],
-                },
-            },
-            'secondary_action': {
-                'action': 'save_wrong',
-                'label': '先存错题，巩固题明天再练',
-                'payload': {
-                    'child_id': child['id'],
-                    'subject': final_subj,
-                    'title': title,
-                    'note': note,
-                    'day': today,
-                    'attachments': valid_att_ids,
-                },
-            },
+            'confirm_action': primary_act,
+            'secondary_action': secondary_act,
         }
 
     # Gentle fallback
@@ -451,24 +488,47 @@ def confirm(cfg, obj):
     raise AssistantError('不支持的确认操作')
 
 
-def child_helper_reply(text):
-    """Child-safe read-only helper: English syllable/TTS or Math life-analogy step-back."""
+def child_helper_reply(text, grade=''):
+    """Child-safe read-only helper: English syllable/TTS, Chinese word/reading scaffold, or Math step-back."""
     raw = re.sub(r'\s+', ' ', str(text or '')).strip()
     if not raw:
-        raise AssistantError('写一个记不住的英语单词，或者一个有点糊涂的数学概念，我来陪你想！')
+        raise AssistantError('写一个记不住的英语单词、语文易错字词，或一个有点糊涂的数学概念，我来陪你想！')
     if len(raw) > 120:
-        raise AssistantError('每次发一个词或一句简短问题就好啦')
+        raise AssistantError('每次发一个词或一句简短问题就好')
+
+    older = motivation.is_older_grade(grade)
     words = scaffolds.extract_english_words(raw)
     if words:
         card = scaffolds.english_word_card(words[0])
         return {
             'ok': True, 'intent': 'english_word',
-            'reply': f'把「{card["word"]}」切成小块来记会轻松很多，点一下喇叭跟着读两遍吧！',
+            'reply': (
+                f'把「{card["word"]}」按音节拆开看更容易记，可以听两遍发音再默拼一次。'
+                if older else f'把「{card["word"]}」切成小块来记会轻松很多，点一下喇叭跟着读两遍吧！'
+            ),
             'card': card,
         }
+
+    math_cues = ('数学', '退位', '进位', '减法', '加法', '乘法', '除法', '余数', '分数', '通分', '约分', '周长', '面积', '小数', '应用题', '方程', '几何', '计算', '竖式', '正负', '比例', '百分', '倍数', '因数')
+    cn_cues = ('语文', '古诗', '诗', '默写', '背诵', '生字', '错字', '错别字', '形近字', '同音字', '偏旁', '部首', '词语', '成语', '阅读', '短文', '作文', '习作', '写话', '病句', '造句', '仿写', '标点', '修辞', '比喻', '拟人', '怎么分', '区别', '组词', '多音字')
+    is_math = any(k in raw for k in math_cues) or bool(re.search(r'\d+\s*[+\-×÷*/=]', raw))
+    if (not is_math) and (any(k in raw for k in cn_cues) or not any(ch.isdigit() for ch in raw)):
+        card = scaffolds.chinese_scaffold_card(raw)
+        return {
+            'ok': True, 'intent': 'chinese_scaffold',
+            'reply': (
+                f'围绕「{card["concept"]}」给你整理了一个快速拆解思路：'
+                if older else f'遇到「{card["concept"]}」卡壳很正常，我们先用一个轻松的小办法理清它：'
+            ),
+            'card': card,
+        }
+
     card = scaffolds.math_concept_card(raw)
     return {
         'ok': True, 'intent': 'math_concept',
-        'reply': f'没关系，遇到「{card["concept"]}」卡壳很正常！我们先退回一小步，用生活里的小例子热热身：',
+        'reply': (
+            f'把「{card["concept"]}」退回到核心前置概念，先看一个小例子再回原题：'
+            if older else f'没关系，遇到「{card["concept"]}」卡壳很正常！我们先退回一小步，用生活里的小例子热热身：'
+        ),
         'card': card,
     }

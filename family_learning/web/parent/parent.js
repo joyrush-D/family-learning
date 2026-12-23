@@ -14,6 +14,7 @@
       busy: false,
       confirming: false,
       reply: null,
+      draftKey: '',
       okMsg: '',
       err: '',
     },
@@ -21,6 +22,16 @@
     recorder: null,
     recChunks: [],
   };
+
+  function syncUrl() {
+    try {
+      const q = new URLSearchParams();
+      if (S.tab && S.tab !== 'today') q.set('tab', S.tab);
+      if (S.childId) q.set('child_id', S.childId);
+      const next = q.toString() ? `${location.pathname}?${q.toString()}` : location.pathname;
+      history.replaceState(null, '', next);
+    } catch {}
+  }
 
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -102,8 +113,10 @@
       S.recorder.stop();
       return;
     }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      toast('可直接使用手机或电脑自带的语音输入法对着输入框说话');
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const inp = document.querySelector('[data-asst-input]');
+      if (inp) inp.focus();
+      toast('当前为局域网 HTTP 直连，请直接点手机键盘麦克风语音输入（识别更快）');
       return;
     }
     try {
@@ -178,6 +191,7 @@
         attachments: attIds,
       });
       S.asst.reply = res;
+      S.asst.draftKey = 'asst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
     } catch (e) {
       S.asst.err = e.message;
     } finally {
@@ -193,13 +207,14 @@
     S.asst.err = '';
     render();
     try {
-      const reqKey = 'asst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      const reqKey = (S.asst.draftKey || ('asst_' + Date.now())) + '_' + (which || 'primary');
       const res = await apiPost('/api/assistant/confirm', {
         action: act.action,
         payload: act.payload,
         request_key: reqKey,
       });
       S.asst.okMsg = res.message || '已保存完成';
+      S.asst.text = '';
       S.asst.attachments = [];
       toast(S.asst.okMsg);
       await loadDay();
@@ -212,9 +227,13 @@
     }
   }
 
-  function printWorksheet(mode) {
+  function printWorksheet(mode, psetId) {
     // wrong-notebook inspired dual print: 'student' hides all parent_reference & adds writing space; 'parent' prints answer key
-    const psets = S.data?.practice_sets || [];
+    const allPsets = S.data?.practice_sets || [];
+    const psets = psetId
+      ? allPsets.filter((p) => p.id === psetId)
+      : allPsets.filter((p) => p.status !== 'completed').slice(0, 4);
+    const targetSets = psets.length ? psets : allPsets.slice(0, 2);
     const childName = S.data?.child?.name || '孩子';
     const day = S.data?.today || '';
     let el = document.getElementById('printSheetArea');
@@ -225,7 +244,7 @@
       document.body.appendChild(el);
     }
     const isParent = mode === 'parent';
-    const blocks = psets.slice(0, 4).map((ps) => `
+    const blocks = targetSets.map((ps) => `
       <h3>${esc(ps.subject)} · ${esc(ps.title)}（${esc(ps.day)}）</h3>
       ${(ps.items || []).map((q, idx) => `
         <div class="print-q">
@@ -282,12 +301,17 @@
       const thumbs = (c.attachments || []).length
         ? `<div class="photo-strip">${c.attachments.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>`).join('')}</div>`
         : '';
+      const srcBadge = c.practice_source === 'llm'
+        ? '<span class="badge">AI 识图出题</span>'
+        : '<span class="badge is-soft">本地模板出题 · 请核对题面</span>';
       body = `
         <div class="row-meta">
           <span class="badge is-warm">${esc(c.subject)}</span>
           <strong>${esc(c.title)}</strong>
+          ${srcBadge}
           ${(c.tags || []).map((t) => `<span class="badge is-soft">${esc(t)}</span>`).join('')}
         </div>
+        ${c.child_tired_today ? '<div class="small" style="color:var(--warm)">🌙 孩子今天在营地反馈有点累，已默认优先推荐「先存错题，明天再练」。</div>' : ''}
         ${thumbs}
         ${renderPracticePreview(c.practice_items)}
         <div class="small muted">${esc(c.fsrs_hint || '')}</div>
@@ -404,29 +428,98 @@
     const msgs = d.recent_messages || [];
     const psets = d.practice_sets || [];
     const dueReviews = d.due_reviews || [];
+    const dueFsrs = d.due_fsrs || [];
+    const activeChildName = d.child?.name || '当前孩子';
+    const micSupported = Boolean(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+
+    function renderPracticeSetCard(ps) {
+      const resps = ps.child_responses || {};
+      const statusMap = {
+        completed: ['已完成 ✓', 'badge'],
+        submitted: ['已提交 · 待家长核对', 'badge is-warm'],
+        needs_retry: ['还有卡点 · 建议再练', 'badge is-warm'],
+        in_progress: ['孩子练习中', 'badge is-soft'],
+        assigned: ['待孩子开始', 'badge is-soft'],
+      };
+      const [stLabel, stCls] = statusMap[ps.status] || ['进行中', 'badge is-soft'];
+      const hasAnyAttempt = (ps.items || []).some((q) => {
+        const r = resps[q.id] || {};
+        return Boolean(r.answer || r.last_attempt || r.hints_used);
+      });
+      const prevRev = ps.parent_review;
+      const reviewItemsHTML = (ps.items || []).map((q, idx) => {
+        const r = resps[q.id] || {};
+        const childAns = r.answer || r.last_attempt || '';
+        const verTxt = r.verified === 'auto_correct' ? '自动验算通过' : (r.verified === 'needs_retry' ? '曾试答待修改' : (r.done ? '待家长核对' : '尚未作答'));
+        return `
+          <div class="practice-q">
+            <div class="practice-q-top">
+              <span class="badge is-soft">第 ${idx + 1} 步 · ${esc(q.role_label)}</span>
+              <span class="small muted">${esc(verTxt)}${r.hints_used ? ` · 用了 ${r.hints_used} 次提示` : ''}${r.attempts ? ` · 尝试 ${r.attempts} 次` : ''}</span>
+            </div>
+            <p>${esc(q.prompt)}</p>
+            <div class="child-ans-box"><strong>孩子作答：</strong>${childAns ? esc(childAns) : '<span class="muted">（暂未填写）</span>'}</div>
+            ${r.reflection ? `<div class="small muted" style="margin-top:4px">孩子自反思：${esc(r.reflection)}</div>` : ''}
+            ${q.parent_reference ? `<div class="small" style="margin-top:4px;color:var(--accent)"><strong>家长核对参考：</strong>${esc(q.parent_reference)}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="row-item${ps.status === 'completed' ? ' is-done' : ''}" style="flex-direction:column;align-items:stretch" data-parent-pset="${esc(ps.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+            <div class="row-main">
+              <div class="row-title">${esc(ps.title)}</div>
+              <div class="row-meta">
+                <span class="badge is-soft">${esc(ps.subject)}</span>
+                <span class="${stCls}">${esc(stLabel)}</span>
+                <span>${esc(ps.day)}</span>
+                <span>进度：${ps.done_count} / ${ps.total_count} 题</span>
+                ${prevRev ? `<span>· ${esc(prevRev.label)}</span>` : ''}
+              </div>
+            </div>
+            <div class="row-acts">
+              <button type="button" class="btn btn-quiet" data-print-sheet="student" data-print-pset="${esc(ps.id)}">🖨 本组空白卷</button>
+              <button type="button" class="btn btn-quiet" data-print-sheet="parent" data-print-pset="${esc(ps.id)}">🗝 参考页</button>
+            </div>
+          </div>
+          <details class="fold" style="margin-top:8px" ${ps.status === 'submitted' ? 'open' : ''}>
+            <summary>${hasAnyAttempt ? '核对孩子作答与一键回标（驱动 FSRS 记忆曲线）' : '查看题目、参考答案或线下核对回标'}</summary>
+            <div class="fold-body">
+              ${reviewItemsHTML}
+              <div class="row-acts" style="padding-top:4px">
+                <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="independent_pass">✓ 独立做对</button>
+                <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="helped_pass">💡 提示/讲解后懂了</button>
+                <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="still_wrong">🔁 还有卡点（缩短间隔）</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      `;
+    }
 
     return `
       ${banners.join('')}
 
       <section class="asst-hero" data-assistant-bar aria-label="拍照与语音交互小助手">
         <div class="asst-hero-sub">
-          <span><strong>成长小助手</strong> · 只需拍试卷 + 语音/一句话，自动记错题并出巩固新题派给孩子</span>
+          <span><strong>成长小助手</strong> · 正在为 <span class="badge">${esc(activeChildName)}</span> 记录 · 拍试卷 + 语音/一句话自动出巩固题</span>
           <span class="small muted">${d.llm?.configured ? 'AI 识图出题就绪' : '本地极速模式'}</span>
         </div>
         <form class="asst-bar" data-asst-form>
-          <input type="file" id="asstPhotoInput" accept="image/*" multiple hidden>
-          <button type="button" class="asst-icon-btn" id="asstPhotoBtn" title="拍试卷或选照片" aria-label="拍试卷或选照片" ${S.asst.uploading ? 'disabled' : ''}>📷</button>
+          <input type="file" id="asstPhotoInput" accept="image/*,.heic,.heif,application/pdf" multiple hidden>
+          <button type="button" class="asst-icon-btn" id="asstPhotoBtn" title="拍试卷、选照片或 PDF" aria-label="拍试卷、选照片或 PDF" ${S.asst.uploading ? 'disabled' : ''}>📷</button>
           <input type="text" class="asst-input" data-asst-input value="${esc(S.asst.text)}" maxlength="800"
-            placeholder="拍张试卷，或语音/输入一句（支持系统语音输入法）…" ${S.asst.busy ? 'disabled' : ''}>
-          ${asrReady ? `<button type="button" class="asst-icon-btn${S.asst.recording ? ' is-rec' : ''}" id="asstMicBtn" title="点击语音输入" aria-label="点击语音输入">${S.asst.recording ? '⏹' : '🎙️'}</button>` : ''}
+            placeholder="拍张试卷，或语音/输入一句（支持手机键盘语音输入）…" ${S.asst.busy ? 'disabled' : ''}>
+          ${asrReady ? `<button type="button" class="asst-icon-btn${S.asst.recording ? ' is-rec' : ''}" id="asstMicBtn" title="${micSupported ? '点击录音转文字' : '局域网 HTTP 模式：点此聚焦并使用手机键盘语音输入'}" aria-label="语音输入">${S.asst.recording ? '⏹' : '🎙️'}</button>` : ''}
           <button type="submit" class="btn btn-primary asst-send" ${S.asst.busy ? 'disabled' : ''}>${S.asst.busy ? '整理中…' : '发送'}</button>
         </form>
         ${S.asst.attachments.length ? `
           <div class="asst-thumbs" data-asst-thumbs>
             ${S.asst.attachments.map((a) => `
               <div class="asst-thumb">
-                <img src="${esc(a.url)}" alt="${esc(a.name)}">
-                <button type="button" data-rm-att="${esc(a.id)}" aria-label="移除照片">×</button>
+                ${a.mime === 'application/pdf' ? '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:12px;font-weight:700;color:var(--accent)">PDF</div>' : `<img src="${esc(a.url)}" alt="${esc(a.name)}">`}
+                <button type="button" data-rm-att="${esc(a.id)}" aria-label="移除原件">×</button>
               </div>
             `).join('')}
           </div>
@@ -441,20 +534,44 @@
           <div class="card-head">
             <h2 class="card-title">派给孩子的巩固新题 <span class="badge">${psets.length} 组</span></h2>
             <div class="row-acts">
-              <button type="button" class="btn btn-quiet" data-print-sheet="student">🖨 孩子空白卷</button>
+              <button type="button" class="btn btn-quiet" data-print-sheet="student">🖨 打印未完空白卷</button>
               <button type="button" class="btn btn-quiet" data-print-sheet="parent">🗝 家长参考页</button>
             </div>
           </div>
           <div class="item-list">
-            ${psets.slice(0, 6).map((ps) => `
-              <div class="row-item${ps.status === 'completed' ? ' is-done' : ''}">
+            ${psets.slice(0, 6).map(renderPracticeSetCard).join('')}
+          </div>
+        </section>
+      ` : ''}
+
+      ${(dueFsrs.length || dueReviews.length) ? `
+        <section class="card" data-due-reviews>
+          <div class="card-head">
+            <h2 class="card-title">今日 10 分钟到期轻复测 <span class="badge is-warm">${dueFsrs.length + dueReviews.length} 项</span></h2>
+            ${dueReviews.length ? '<button type="button" class="btn btn-quiet" data-starter="今晚孩子有点累，帮我减点量">太累了？一键顺延</button>' : '<span class="small muted">按 FSRS-5 记忆曲线自动排出</span>'}
+          </div>
+          <div class="item-list">
+            ${dueFsrs.map((f) => `
+              <div class="row-item">
                 <div class="row-main">
-                  <div class="row-title">${esc(ps.title)}</div>
+                  <div class="row-title">${esc(f.title)}</div>
                   <div class="row-meta">
-                    <span class="badge is-soft">${esc(ps.subject)}</span>
-                    <span>${esc(ps.day)}</span>
-                    <span>孩子进度：${ps.done_count} / ${ps.total_count} 题${ps.status === 'completed' ? ' · 已完成 🎉' : ''}</span>
+                    <span class="badge is-soft">${esc(f.subject)}</span>
+                    <span class="badge is-warm">${esc(f.stage_label)}</span>
+                    <span>原记录 ${esc(f.day)}</span>
                   </div>
+                  ${f.reason ? `<p class="row-body small muted">${esc(f.reason)}</p>` : ''}
+                </div>
+                <div class="row-acts">
+                  <button type="button" class="btn btn-primary" data-gen-practice="${f.record_id}">出新题复测</button>
+                </div>
+              </div>
+            `).join('')}
+            ${dueReviews.map((r) => `
+              <div class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(r.title)}</div>
+                  <div class="row-meta"><span class="badge is-warm">日历复习</span><span>${esc(r.day)} ${esc(r.start_time || '')}</span></div>
                 </div>
               </div>
             `).join('')}
@@ -576,25 +693,6 @@
           </details>
         ` : ''}
       </section>
-
-      ${dueReviews.length ? `
-        <section class="card" data-due-reviews>
-          <div class="card-head">
-            <h2 class="card-title">今日到期家庭复习 <span class="badge is-warm">${dueReviews.length} 项</span></h2>
-            <button type="button" class="btn" data-starter="今晚孩子有点累，帮我减点量">太累了？一键顺延</button>
-          </div>
-          <div class="item-list">
-            ${dueReviews.map((r) => `
-              <div class="row-item">
-                <div class="row-main">
-                  <div class="row-title">${esc(r.title)}</div>
-                  <div class="row-meta"><span>${esc(r.day)} ${esc(r.start_time || '')}</span></div>
-                </div>
-              </div>
-            `).join('')}
-          </div>
-        </section>
-      ` : ''}
     `;
   }
 
@@ -623,9 +721,10 @@
                   <div class="row-meta">
                     <span class="badge is-soft">${esc(w.subject)}</span>
                     <span>${esc(w.day)}</span>
-                    ${w.review_plan ? `<span class="badge${w.review_plan.due ? ' is-warm' : ''}">${esc(w.review_plan.next_label || '按节奏复测')}</span>` : ''}
+                    ${w.review_plan ? `<span class="badge${w.review_plan.due_now ? ' is-warm' : ''}">${esc(w.review_plan.stage_label || '按节奏复测')}</span>` : ''}
                     ${(w.tags || []).map((t) => `<span class="badge is-soft">${esc(t)}</span>`).join('')}
                   </div>
+                  ${w.review_plan && w.review_plan.reason ? `<p class="small muted" style="margin:4px 0 0">${esc(w.review_plan.reason)}</p>` : ''}
                   ${w.note ? `<p class="row-body">${esc(w.note)}</p>` : ''}
                   ${(w.attachments || []).length ? `<div class="photo-strip">${w.attachments.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>`).join('')}</div>` : ''}
                 </div>
@@ -695,7 +794,10 @@
       <section class="card">
         <div class="card-head">
           <h2 class="card-title">孩子「成长营地」专属入口</h2>
-          <button type="button" class="btn btn-primary" id="genInviteBtn">为 ${esc(childName)} 生成专属链接</button>
+          <div class="row-acts">
+            <button type="button" class="btn btn-primary" id="genInviteBtn">为 ${esc(childName)} 生成专属链接</button>
+            <button type="button" class="btn btn-quiet" id="revokeChildBtn">停用并吊销会话</button>
+          </div>
         </div>
         <p class="small muted">孩子在平板或手机上点开此专属链接，即可看到家长派出的阶梯巩固题、学习小伙伴和自己的成长墙（严格隔离，看不到家长私密备注和参考答案）。</p>
         ${S.inviteUrl ? `
@@ -759,18 +861,21 @@
 
     if (t.dataset.tab) {
       S.tab = t.dataset.tab;
+      syncUrl();
       renderHeader();
       render();
       return;
     }
     if (t.dataset.gotoTab) {
       S.tab = t.dataset.gotoTab;
+      syncUrl();
       renderHeader();
       render();
       return;
     }
     if (t.dataset.pickChild) {
       S.childId = t.dataset.pickChild;
+      syncUrl();
       S.asst.reply = null;
       S.asst.okMsg = '';
       S.inviteUrl = '';
@@ -841,10 +946,36 @@
       }
       return;
     }
+    if (t.dataset.reviewPset && t.dataset.verdict) {
+      t.disabled = true;
+      try {
+        const res = await apiPost('/api/practice/review', {
+          child_id: S.childId,
+          practice_set_id: t.dataset.reviewPset,
+          verdict: t.dataset.verdict,
+        });
+        toast(`已核定：${res.label}（已同步更新复习曲线）`);
+        await loadDay();
+      } catch (e) {
+        toast(e.message);
+        t.disabled = false;
+      }
+      return;
+    }
     if (t.dataset.motKey) {
       try {
-        const cur = Object.assign({}, S.data?.motivation?.profile || {}, { child_id: S.childId, [t.dataset.motKey]: t.dataset.motVal });
-        await apiPost('/api/motivation/profile', cur);
+        // Send ONLY whitelisted motivation preference fields (never configured/updated_at/version!)
+        const p = S.data?.motivation?.profile || {};
+        const payload = {
+          child_id: S.childId,
+          curiosity_style: p.curiosity_style || 'why_first',
+          structure_need: p.structure_need || 'step_by_step',
+          social_energy: p.social_energy || 'teach_back',
+          sensitivity_care: p.sensitivity_care || 'gentle_start',
+          autonomy_pick: p.autonomy_pick || '自由阅读',
+          [t.dataset.motKey]: t.dataset.motVal,
+        };
+        await apiPost('/api/motivation/profile', payload);
         toast('偏好已更新');
         await loadDay();
       } catch (e) { toast(e.message); }
@@ -853,14 +984,24 @@
     if (t.id === 'genInviteBtn') {
       try {
         const res = await apiPost('/api/child/invite', { child_id: S.childId });
-        S.inviteUrl = location.origin + res.path;
+        const isLoop = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+        S.inviteUrl = (isLoop && res.share_url) ? res.share_url : (location.origin + res.path);
         render();
         toast('专属链接已生成');
       } catch (e) { toast(e.message); }
       return;
     }
+    if (t.id === 'revokeChildBtn') {
+      try {
+        await apiPost('/api/child/revoke', { child_id: S.childId });
+        S.inviteUrl = '';
+        render();
+        toast('已停用并吊销该孩子的营地会话，随时可重新生成链接开启');
+      } catch (e) { toast(e.message); }
+      return;
+    }
     if (t.dataset.printSheet) {
-      printWorksheet(t.dataset.printSheet);
+      printWorksheet(t.dataset.printSheet, t.dataset.printPset || '');
       return;
     }
     if (t.dataset.copyInvite !== undefined && S.inviteUrl) {

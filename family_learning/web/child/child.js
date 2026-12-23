@@ -1,6 +1,14 @@
 (() => {
   'use strict';
 
+  const DRAFT_KEY = 'fl_child_drafts_v2';
+  function loadSavedDrafts() {
+    try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}') || {}; } catch { return {}; }
+  }
+  function saveDrafts(obj) {
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(obj)); } catch {}
+  }
+
   const S = {
     tab: 'practice',
     csrf: '',
@@ -9,12 +17,21 @@
     pauseLeft: 0,
     pauseTimer: null,
     showHelpBox: false,
+    helpDraft: '',
+    showAllQuestions: false,
+    focusOverride: null, // null=auto, true=force focus, false=show all
+    lightMode: false,
+    activeSetId: '',
+    editingAutonomy: false,
+    autonomyDraft: '',
     helperInput: '',
     helperReply: null,
     helperBusy: false,
-    drafts: {}, // { `${psetId}:${itemId}`: string }
-    reflections: {}, // { `${psetId}:${itemId}`: string } (Mahara optional reflection)
+    drafts: loadSavedDrafts(), // { `${psetId}:${itemId}`: string }
+    reflections: {}, // { `${psetId}:${itemId}`: string }
     coachReplies: {}, // { `${psetId}:${itemId}`: {nudge, question} }
+    coachBusy: {}, // { `${psetId}:${itemId}`: bool }
+    submitBusy: {}, // { `${psetId}:${itemId}`: bool }
     lab: { active: 'borrow', unbundled: false, fracDen: 4, fracNum: 2, rectW: 4, rectH: 3 },
     unauth: false,
   };
@@ -29,13 +46,13 @@
     el.textContent = msg;
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3400);
   }
 
   function speakWord(word, slow) {
     try {
       if (!window.speechSynthesis || !word) {
-        toast('按音节拍手拼读两遍，记词超快！');
+        toast('按音节慢慢读两遍，记词更稳！');
         return;
       }
       window.speechSynthesis.cancel();
@@ -43,7 +60,13 @@
       u.lang = 'en-US';
       u.rate = slow ? 0.72 : 0.95;
       window.speechSynthesis.speak(u);
-    } catch { toast('按音节拍手拼读两遍吧'); }
+    } catch { toast('按音节轻声读两遍再拼写试试'); }
+  }
+
+  function formatPause(sec) {
+    const m = Math.floor(sec / 60);
+    const s = String(sec % 60).padStart(2, '0');
+    return `⏸ 放松倒计时 ${m}:${s} · 喝口水、远眺放松一下，节奏由你定`;
   }
 
   async function apiPost(url, body) {
@@ -87,12 +110,14 @@
     if (r.status === 401) {
       S.unauth = true;
       $('campTabs').hidden = true;
-      $('campRoot').innerHTML = '<div class="camp-card camp-center"><h3>需要家长的专属链接</h3><p class="small">请家长在「营地与设置」里点一下生成专属链接，打开一次就会自动记住你啦。</p></div>';
+      $('campRoot').innerHTML = '<div class="camp-card camp-center"><h3>需要家长的专属链接</h3><p class="small">请家长在「营地与设置」里点一下生成专属链接，打开一次就会自动记住你。</p></div>';
       return;
     }
     const d = await r.json();
     S.data = d;
     if (d.csrf) S.csrf = d.csrf;
+    const focusItem = (d.motivation?.checkin || {}).focus_item_id || '';
+    if (!S.activeSetId && focusItem) S.activeSetId = focusItem;
     $('childTitle').textContent = (d.child?.name || '我') + ' 的成长营地';
     $('campTabs').hidden = false;
     renderTabs();
@@ -108,41 +133,53 @@
   }
 
   function renderMoodCard() {
-    const sig = S.data?.motivation?.checkin || S.data?.motivation?.today_signals || {};
+    const mot = S.data?.motivation || {};
+    const sig = mot.checkin || mot.today_signals || {};
+    const older = mot.age_tier === 'older';
     const checked = Boolean(sig.mood_label) && !S.editingMood;
-    const moods = [
-      ['ready', '😊 精力不错'],
-      ['calm', '🌤 平平淡淡'],
-      ['tired', '🌙 有点累'],
-      ['stuck', '🧩 有点卡壳'],
+    const moods = mot.mood_options || [
+      { value: 'ready', label: '😊 精力不错' },
+      { value: 'calm', label: '🌤 平平淡淡' },
+      { value: 'tired', label: '🌙 有点累' },
+      { value: 'stuck', label: '🧩 有点卡壳' },
     ];
+    const isTired = sig.mood === 'tired' || sig.mood === 'stuck';
 
     const pauseHTML = S.pauseLeft > 0
-      ? `<div class="pause-banner">⏸ 放松倒计时 ${Math.floor(S.pauseLeft / 60)}:${String(S.pauseLeft % 60).padStart(2, '0')} · 喝口水、伸个懒腰，等会儿再回来！</div>`
+      ? `<div class="pause-banner" id="pauseBannerText">${esc(formatPause(S.pauseLeft))}</div>`
       : '';
 
     const helpHTML = S.showHelpBox ? `
       <form class="helper-form" data-help-form style="margin-top:10px;margin-bottom:0">
-        <input type="text" id="helpNoteInput" placeholder="哪一题卡住了？写一句话告诉家长…" maxlength="120">
+        <input type="text" id="helpNoteInput" value="${esc(S.helpDraft)}" placeholder="哪一题卡住了？写一句话告诉家长…" maxlength="120">
         <button type="submit" class="cbtn cbtn-primary">发给家长搭把手</button>
       </form>
     ` : '';
 
+    // Always-accessible Pause & Help toolbar (never locked behind mood check-in!)
+    const quickBar = `
+      <div class="mood-done-acts" style="margin-top:8px">
+        <button type="button" class="cbtn cbtn-soft" data-start-pause>⏸ 歇 3 分钟</button>
+        <button type="button" class="cbtn cbtn-soft" data-toggle-help>✋ 请家长搭把手</button>
+        ${checked ? '<button type="button" class="cbtn cbtn-soft" data-edit-mood>换一下状态</button>' : ''}
+        ${isTired ? `<button type="button" class="cbtn cbtn-soft" data-toggle-light>${S.lightMode ? '✓ 已开启今晚轻量模式（先做第1步）' : '🌙 切到今晚轻量模式（先只做第1步）'}</button>` : ''}
+      </div>
+    `;
+
     return `
       <section class="camp-card" id="camp-mood-strip">
         <div id="camp-step-ask" ${checked ? 'hidden' : ''}>
-          <h2 class="camp-h2">今天开始前，感觉怎么样？</h2>
-          <p class="small muted" style="margin:0">没有对错，轻轻点一下就行，小营地会跟着你的节奏来。</p>
+          <h2 class="camp-h2">${older ? '开始前，今天状态怎么样？' : '今天开始前，感觉怎么样？'}</h2>
+          <p class="small muted" style="margin:0">${esc(mot.welcome_cue || '没有对错，轻轻点一下，小营地会跟着你的节奏来。')}</p>
           <div class="mood-grid">
-            ${moods.map(([code, label]) => `<button type="button" class="cbtn" data-mood="${code}">${label}</button>`).join('')}
+            ${moods.map((m) => `<button type="button" class="cbtn" data-mood="${esc(m.value)}">${esc(m.label)}</button>`).join('')}
           </div>
+          ${quickBar}
         </div>
         <div id="camp-step-done" class="mood-done" ${checked ? '' : 'hidden'}>
-          <span class="small"><strong>今天状态：${esc(sig.mood_label || '')}</strong> · 一步一步来，做完一小步就很棒！</span>
-          <div class="mood-done-acts">
-            <button type="button" class="cbtn cbtn-soft" data-edit-mood>换一下状态</button>
-            <button type="button" class="cbtn cbtn-soft" data-start-pause>⏸ 歇 3 分钟</button>
-            <button type="button" class="cbtn cbtn-soft" data-toggle-help>✋ 请家长搭把手</button>
+          <div style="flex:1 1 240px">
+            <div class="small"><strong>今天状态：${esc(sig.mood_label || '')}</strong> · ${esc(sig.mood_reply || mot.welcome_cue || '一步一步来，节奏由你掌控。')}</div>
+            ${quickBar}
           </div>
         </div>
         ${pauseHTML}
@@ -151,69 +188,164 @@
     `;
   }
 
+  function renderQuestionBox(ps, q, older) {
+    const key = ps.id + ':' + q.id;
+    const draft = S.drafts[key] !== undefined ? S.drafts[key] : (q.answer || '');
+    const reflDraft = S.reflections[key] !== undefined ? S.reflections[key] : (q.reflection || '');
+    const coach = S.coachReplies[key];
+    const moreHints = (q.revealed_hints || []).length < (q.hints_total || 0);
+    const retryNudge = (!q.done && q.last_feedback) ? q.last_feedback : '';
+    const coachBusy = Boolean(S.coachBusy[key]);
+    const submitBusy = Boolean(S.submitBusy[key]);
+
+    let doneBadge = '';
+    if (q.done) {
+      doneBadge = q.verified === 'auto_correct'
+        ? '<span class="pill">✓ 验算通过</span>'
+        : '<span class="pill is-soft">✓ 已提交 · 待共读核对</span>';
+    }
+
+    return `
+      <div class="q-box${q.done ? ' is-done' : ''}" data-q-id="${esc(q.id)}">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <span class="pill">${esc(q.role_label)}</span>
+          ${doneBadge}
+        </div>
+        <p class="q-prompt">${esc(q.prompt)}</p>
+        ${retryNudge ? `<div class="q-retry-nudge" role="status">💡 ${esc(retryNudge)}</div>` : ''}
+        ${(q.revealed_hints || []).map((h, i) => `<div class="q-hint">💡 提示 ${i + 1}：${esc(h)}</div>`).join('')}
+        ${coach ? `<div class="q-coach" data-coach-box><strong>${older ? '思路回应：' : '🌱 小伙伴回应：'}</strong>${esc(coach.nudge)}<br><strong>想一想：</strong>${esc(coach.question)}</div>` : ''}
+        ${q.done ? `
+          <div class="small muted">我的回答：${esc(q.answer)}</div>
+          ${q.reflection ? `<div class="small muted">我的小发现：${esc(q.reflection)}</div>` : ''}
+        ` : `
+          <textarea rows="2" class="q-input" data-q-input="${esc(key)}" placeholder="${older ? '写下你的解题步骤或答案…' : '写下你的想法或答案…'}">${esc(draft)}</textarea>
+          <details class="q-refl-fold">
+            <summary class="small muted">（可选）记一句我的思路发现</summary>
+            <input type="text" class="q-input" data-q-refl="${esc(key)}" value="${esc(reflDraft)}" placeholder="哪一步让你突然想通了？" style="margin-top:6px;min-height:36px;font-size:13px">
+          </details>
+          <div class="q-acts">
+            <button type="button" class="cbtn cbtn-primary" data-q-submit="${esc(ps.id)}" data-item-id="${esc(q.id)}" ${submitBusy ? 'disabled' : ''}>${submitBusy ? '检查中…' : '✓ 提交这步'}</button>
+            <button type="button" class="cbtn" data-q-coach="${esc(ps.id)}" data-item-id="${esc(q.id)}" ${coachBusy ? 'disabled' : ''}>${coachBusy ? '思考中…' : '💬 聊聊我的思路'}</button>
+            ${moreHints ? `<button type="button" class="cbtn" data-q-hint="${esc(ps.id)}" data-item-id="${esc(q.id)}">💡 给我一小步提示</button>` : ''}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
   function renderPracticeTab() {
     const psets = S.data?.practices || [];
     const mot = S.data?.motivation || {};
+    const sig = mot.checkin || mot.today_signals || {};
+    const isTired = sig.mood === 'tired' || sig.mood === 'stuck';
+    const older = mot.age_tier === 'older';
+    const wantFocus = Boolean(mot.focus_first_mode) || S.lightMode || isTired;
+    const focusMode = S.focusOverride !== null ? S.focusOverride : (wantFocus && !S.showAllQuestions);
     const autoPicks = mot.autonomy_suggestions || ['自由阅读', '画画与手工', '科普小实验', '户外运动'];
-    const pickedAuto = (mot.checkin || mot.today_signals || {}).autonomy_explore || '';
+    const pickedAuto = sig.autonomy_explore || '';
 
-    const psetsHTML = psets.length ? psets.map((ps) => `
-      <section class="camp-card pset-card" data-practice-set="${esc(ps.id)}">
-        <h2 class="camp-h2">
-          ✨ ${esc(ps.title)}
-          <span class="pill">${esc(ps.subject)}</span>
-          <span class="pill">${ps.done_count} / ${ps.total_count} 步</span>
-        </h2>
-        ${ps.status === 'completed'
-          ? '<p class="small" style="color:var(--accent);font-weight:600;margin:0">🎉 这组巩固小步全部闯关成功！已经点亮你的成长墙啦！</p>'
-          : '<p class="small muted" style="margin:0">先从最轻松的热身超小步开始，卡住随时点「给我一小步提示」。</p>'}
-        ${(ps.items || []).map((q) => {
-          const key = ps.id + ':' + q.id;
-          const draft = S.drafts[key] !== undefined ? S.drafts[key] : (q.answer || '');
-          const reflDraft = S.reflections[key] || '';
-          const coach = S.coachReplies[key];
-          const moreHints = (q.revealed_hints || []).length < (q.hints_total || 0);
-          return `
-            <div class="q-box${q.done ? ' is-done' : ''}" data-q-id="${esc(q.id)}">
-              <div><span class="pill">${esc(q.role_label)}</span> ${q.done ? '<span class="pill">✓ 已完成</span>' : ''}</div>
-              <p class="q-prompt">${esc(q.prompt)}</p>
-              ${(q.revealed_hints || []).map((h, i) => `<div class="q-hint">💡 提示 ${i + 1}：${esc(h)}</div>`).join('')}
-              ${coach ? `<div class="q-coach" data-coach-box><strong>🌱 小伙伴回应：</strong>${esc(coach.nudge)}<br><strong>想一想：</strong>${esc(coach.question)}</div>` : ''}
-              ${q.done ? `
-                <div class="small muted">我的回答：${esc(q.answer)}</div>
-              ` : `
-                <input type="text" class="q-input" data-q-input="${esc(key)}" value="${esc(draft)}" placeholder="写下你的想法或答案…">
-                <input type="text" class="q-input" data-q-refl="${esc(key)}" value="${esc(reflDraft)}" placeholder="（可选）记一句我的小发现：哪一步让我突然懂了？" style="min-height:36px;font-size:13px">
-                <div class="q-acts">
-                  <button type="button" class="cbtn cbtn-primary" data-q-submit="${esc(ps.id)}" data-item-id="${esc(q.id)}">✓ 提交这步</button>
-                  <button type="button" class="cbtn" data-q-coach="${esc(ps.id)}" data-item-id="${esc(q.id)}">💬 聊聊我的思路</button>
-                  ${moreHints ? `<button type="button" class="cbtn" data-q-hint="${esc(ps.id)}" data-item-id="${esc(q.id)}">💡 给我一小步提示</button>` : ''}
-                </div>
-              `}
-            </div>
-          `;
-        }).join('')}
-      </section>
-    `).join('') : `
+    // Let child pick which practice set to start with when there are multiple pending sets
+    const activeSets = psets.filter((p) => p.status !== 'completed');
+    let selectedSet = null;
+    if (focusMode && psets.length) {
+      selectedSet = psets.find((p) => p.id === S.activeSetId) || activeSets[0] || psets[0];
+    }
+
+    const orderPicker = (focusMode && activeSets.length > 1) ? `
+      <div class="camp-card" style="padding:12px 14px">
+        <div class="small muted" style="margin-bottom:6px">今天想先做哪一组？（你来决定顺序）</div>
+        <div class="chip-row" style="margin:0">
+          ${activeSets.map((p) => `<button type="button" class="chip${selectedSet && p.id === selectedSet.id ? ' is-active' : ''}" data-pick-focus-set="${esc(p.id)}">${esc(p.subject)} · ${esc(p.title.slice(0, 14))}</button>`).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const setsToRender = (focusMode && selectedSet) ? [selectedSet] : psets;
+
+    const psetsHTML = setsToRender.length ? setsToRender.map((ps) => {
+      const items = ps.items || [];
+      let visibleItems = items;
+      let focusNote = '';
+      if (focusMode && ps.status !== 'completed' && items.length > 1) {
+        const nextIdx = items.findIndex((q) => !q.done);
+        const targetIdx = nextIdx >= 0 ? nextIdx : 0;
+        visibleItems = S.lightMode ? [items[0]] : [items[targetIdx]];
+        const dots = items.map((q, idx) => (q.done ? '●' : (idx === targetIdx ? '◉' : '○'))).join(' ');
+        focusNote = `
+          <div class="focus-bar">
+            <span class="small"><strong>单题聚焦模式</strong> · 第 ${targetIdx + 1} / ${items.length} 步 &nbsp; ${dots}${S.lightMode ? '（轻量模式：今天只看第 1 步热身即可）' : ''}</span>
+            <button type="button" class="cbtn cbtn-soft" data-toggle-show-all>展开全部题目</button>
+          </div>
+        `;
+      } else if (items.length > 1 && ps.status !== 'completed') {
+        focusNote = `
+          <div class="focus-bar">
+            <span class="small muted">当前已展开全部 ${items.length} 步</span>
+            <button type="button" class="cbtn cbtn-soft" data-toggle-show-all>切换单题聚焦</button>
+          </div>
+        `;
+      }
+
+      let statusBanner = '';
+      if (ps.status === 'completed') {
+        statusBanner = `<p class="small" style="color:var(--accent);font-weight:600;margin:0">${older ? '✓ 这组巩固练习已全部通过，已记入成长墙。' : '🎉 这组巩固小步全部验证通过！已经点亮你的成长墙！'}</p>`;
+      } else if (ps.status === 'submitted') {
+        statusBanner = '<p class="small" style="color:var(--accent);font-weight:600;margin:0">✓ 已认真提交全部作答，等待和家长一起快速复盘核对。</p>';
+      } else {
+        statusBanner = `<p class="small muted" style="margin:0">${esc(mot.help_prompt || '先从热身小步开始，卡住随时点提示或暂停。')}</p>`;
+      }
+
+      return `
+        <section class="camp-card pset-card" data-practice-set="${esc(ps.id)}">
+          <h2 class="camp-h2">
+            ${older ? '' : '✨ '}${esc(ps.title)}
+            <span class="pill">${esc(ps.subject)}</span>
+            <span class="pill">${ps.done_count} / ${ps.total_count} 步</span>
+          </h2>
+          ${statusBanner}
+          ${focusNote}
+          ${visibleItems.map((q) => renderQuestionBox(ps, q, older)).join('')}
+        </section>
+      `;
+    }).join('') : `
       <section class="camp-card camp-center">
-        <p style="margin:0">今天还没有新派来的巩固题，去「学习小伙伴」拆拆单词或挑一件好奇小事探索吧！</p>
+        <p style="margin:0">今天还没有新派来的巩固题，去「学习小伙伴」拆拆难点，或者挑一件自己想探索的小事吧。</p>
       </section>
     `;
 
+    const moreSetsBar = (focusMode && psets.length > 1) ? `
+      <div style="text-align:center">
+        <button type="button" class="cbtn cbtn-soft" data-toggle-show-all>查看全部 ${psets.length} 组练习</button>
+      </div>
+    ` : '';
+
     return `
       ${renderMoodCard()}
+      ${orderPicker}
       ${psetsHTML}
+      ${moreSetsBar}
       <section class="camp-card" id="study-autonomy">
-        <h2 class="camp-h2">🌟 今天我自己想探索的小事</h2>
-        ${pickedAuto
-          ? `<p class="small" style="color:var(--accent);font-weight:600;margin:0">✓ 今天留给自己的好奇心：${esc(pickedAuto)}</p>`
-          : `<div class="chip-row">${autoPicks.map((x) => `<button type="button" class="chip" data-autonomy="${esc(x)}">${esc(x)}</button>`).join('')}</div>`}
+        <h2 class="camp-h2">${older ? '🌟 今日自主探索安排' : '🌟 今天我自己想探索的小事'}</h2>
+        ${pickedAuto && !S.editingAutonomy ? `
+          <div class="mood-done">
+            <span class="small" style="color:var(--accent);font-weight:600">✓ 今日自主探索：${esc(pickedAuto)}（已同步点亮成长墙）</span>
+            <button type="button" class="cbtn cbtn-soft" data-edit-autonomy>换一个</button>
+          </div>
+        ` : `
+          <div class="chip-row">${autoPicks.map((x) => `<button type="button" class="chip" data-autonomy="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+          <form class="helper-form" data-autonomy-form style="margin:0">
+            <input type="text" id="autonomyCustomInput" value="${esc(S.autonomyDraft)}" maxlength="40" placeholder="也可以自己写一件想探索的小事…">
+            <button type="submit" class="cbtn">定好这个</button>
+          </form>
+        `}
       </section>
+      <p class="small muted" style="text-align:center;margin:0">${esc(mot.growth_note || '')}</p>
     `;
   }
 
   function renderVisualMicroLab() {
-    // WeduLab / wy51ai/edulab inspired zero-dependency inline SVG math micro-labs (Predict -> Play -> Explain)
+    const older = S.data?.motivation?.age_tier === 'older';
     const L = S.lab;
     let stage = '';
     if (L.active === 'borrow') {
@@ -235,8 +367,8 @@
         </div>
         <svg class="lab-svg" viewBox="0 0 390 88" role="img" aria-label="退位减法拆捆示意图">${svgBundles}${svgSingles}</svg>
         <div class="small">${L.unbundled
-          ? '看！拆开 1 捆后，十位剩下 <strong>3 捆（30）</strong>，散铅笔变成 <strong>12 支</strong>！现在拿走 1 捆和 5 支，一眼看出还剩 2 捆 7 支（27）！'
-          : '现在有 <strong>4 捆十（40）</strong>和 <strong>2 支散铅笔</strong>。2 支不够拿走 5 支，点上面按钮拆开 1 捆看看！'}</div>
+          ? '拆开 1 捆后，十位剩下 <strong>3 捆（30）</strong>，散铅笔变成 <strong>12 支</strong>！现在拿走 1 捆和 5 支，先口算看看还剩几捆几支？'
+          : '现在有 <strong>4 捆十（40）</strong>和 <strong>2 支散铅笔</strong>。2 支不够拿走 5 支，点上面按钮拆开 1 捆观察变化。'}</div>
       `;
     } else if (L.active === 'fraction') {
       const den = L.fracDen, num = Math.min(den, L.fracNum);
@@ -260,8 +392,8 @@
           <strong>${num}/${den}</strong>
           <button type="button" class="chip" data-lab-num="1">＋</button>
         </div>
-        <svg class="lab-svg" viewBox="0 0 140 124" style="max-width:140px" role="img" aria-label="分数披萨切块图">${slices}</svg>
-        <div class="small">涂色部分占整个披萨的 <strong>${num} / ${den}</strong>。试试把 1/2 切成 4 份（2/4）和 8 份（4/8），看面积大小一模一样！</div>
+        <svg class="lab-svg" viewBox="0 0 140 124" style="max-width:140px" role="img" aria-label="分数等值切块图">${slices}</svg>
+        <div class="small">涂色部分占整体的 <strong>${num} / ${den}</strong>。切换 2 份 / 4 份 / 8 份，观察等值分数面积大小完全一致。</div>
       `;
     } else {
       const w = L.rectW, h = L.rectH;
@@ -288,19 +420,18 @@
           <rect x="14" y="14" width="${w * cell}" height="${h * cell}" fill="none" stroke="#b4532a" stroke-width="4" rx="2"/>
         </svg>
         <div class="small">
-          <span style="color:#b4532a;font-weight:700">外圈红栅栏（周长）= ${peri} 米</span> ·
-          <span style="color:#2f654e;font-weight:700">里面绿草砖（面积）= ${area} 块</span><br>
-          外圈量一圈长度，里面数铺满多少块，永远不串公式！
+          <span style="color:#b4532a;font-weight:700">外圈边界长度（周长）= ${peri} 米</span> ·
+          <span style="color:#2f654e;font-weight:700">内部覆盖格数（面积）= ${area} 平方米</span>
         </div>
       `;
     }
 
     return `
       <section class="camp-card" data-visual-lab>
-        <h2 class="camp-h2">🧪 动手小实验室（亲眼看见原理）</h2>
+        <h2 class="camp-h2">🧪 ${older ? '可视化数学小实验' : '动手小实验室（亲眼看见原理）'}</h2>
         <div class="lab-tabs">
-          <button type="button" class="chip${L.active === 'borrow' ? ' is-active' : ''}" data-lab-tab="borrow">退位减法拆捆</button>
-          <button type="button" class="chip${L.active === 'fraction' ? ' is-active' : ''}" data-lab-tab="fraction">分数切披萨</button>
+          ${older ? '' : `<button type="button" class="chip${L.active === 'borrow' ? ' is-active' : ''}" data-lab-tab="borrow">退位减法拆捆</button>`}
+          <button type="button" class="chip${L.active === 'fraction' ? ' is-active' : ''}" data-lab-tab="fraction">分数等值演示</button>
           <button type="button" class="chip${L.active === 'area' ? ' is-active' : ''}" data-lab-tab="area">周长 vs 面积</button>
         </div>
         <div class="lab-stage">${stage}</div>
@@ -309,6 +440,8 @@
   }
 
   function renderHelperTab() {
+    const older = S.data?.motivation?.age_tier === 'older';
+    if (older && S.lab.active === 'borrow') S.lab.active = 'fraction';
     const r = S.helperReply;
     let resHTML = '';
     if (r) {
@@ -334,8 +467,8 @@
         resHTML = `
           <div class="helper-box" id="child-helper-result">
             <div>${esc(r.reply)}</div>
-            <div class="small"><strong>🌱 生活小例子：</strong>${esc(c.life_analogy)}</div>
-            <div class="small"><strong>✨ 热身超小步：</strong>${esc(c.micro_step)}</div>
+            <div class="small"><strong>核心思路：</strong>${esc(c.life_analogy)}</div>
+            <div class="small"><strong>先试一小步：</strong>${esc(c.micro_step)}</div>
           </div>
         `;
       }
@@ -343,17 +476,17 @@
 
     return `
       <section class="camp-card" id="study-helper">
-        <h2 class="camp-h2">✦ 学习小伙伴帮帮忙</h2>
-        <p class="small muted" style="margin-top:0">记不住英语单词，或者数学概念有点糊涂？写下来我陪你拆小步！</p>
+        <h2 class="camp-h2">✦ ${older ? '学科拆解助手' : '学习小伙伴帮帮忙'}</h2>
+        <p class="small muted" style="margin-top:0">记不住英语单词、语文易错字词/古诗，或数学概念卡住？写下来拆成小步！</p>
         <form class="helper-form" data-helper-form>
-          <input type="text" id="child-helper-input" value="${esc(S.helperInput)}" maxlength="120" placeholder="输入英语单词（如 library）或数学概念（如 退位减法）">
-          <button type="submit" class="cbtn cbtn-primary" id="child-helper-btn" ${S.helperBusy ? 'disabled' : ''}>${S.helperBusy ? '想一想…' : '帮我拆小步'}</button>
+          <input type="text" id="child-helper-input" value="${esc(S.helperInput)}" maxlength="120" placeholder="输入英语单词、语文易错字/阅读，或数学概念…">
+          <button type="submit" class="cbtn cbtn-primary" id="child-helper-btn" ${S.helperBusy ? 'disabled' : ''}>${S.helperBusy ? '拆解中…' : '帮我拆小步'}</button>
         </form>
         <div class="chip-row">
           <button type="button" class="chip" data-helper-quick="library">拆单词 library</button>
-          <button type="button" class="chip" data-helper-quick="because">拆单词 because</button>
-          <button type="button" class="chip" data-helper-quick="退位减法">讲讲退位减法</button>
-          <button type="button" class="chip" data-helper-quick="有余数除法">讲讲有余数除法</button>
+          <button type="button" class="chip" data-helper-quick="形近字怎么分">语文形近字辨析</button>
+          <button type="button" class="chip" data-helper-quick="阅读理解怎么做">阅读理解三步法</button>
+          <button type="button" class="chip" data-helper-quick="${older ? '异分母分数通分' : '退位减法'}">${older ? '分数通分' : '退位减法'}</button>
         </div>
         ${resHTML}
       </section>
@@ -362,11 +495,13 @@
   }
 
   function renderWallTab() {
-    const wins = S.data?.motivation?.victories || [];
+    const mot = S.data?.motivation || {};
+    const wins = mot.victories || [];
+    const older = mot.age_tier === 'older';
     return `
       <section class="camp-card" id="camp-growth">
-        <h2 class="camp-h2">🌱 我攻克过的卡点与成长脚印</h2>
-        <p class="small muted" style="margin-top:0">每一次从卡壳到想通，你的大脑都长出了更结实的新连接。</p>
+        <h2 class="camp-h2">🌱 ${older ? '我的攻克记录与成长档案' : '我攻克过的卡点与成长脚印'}</h2>
+        <p class="small muted" style="margin-top:0">${older ? '记录每一次真正理顺卡点和自主探索的足迹，不排名、不打分。' : '每一次从卡壳到想通，都是扎扎实实的进步脚印。'}</p>
         ${wins.length ? wins.map((v) => `
           <article class="victory-item">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -376,7 +511,7 @@
             </div>
             <p class="small muted" style="margin:4px 0 0">${esc(v.encouragement || v.message || '')}</p>
           </article>
-        `).join('') : '<p class="small muted">完成 1 组巩固小练习或探索小事，这里就会亮起你的第一个成长脚印！</p>'}
+        `).join('') : '<p class="small muted">完成 1 组巩固小练习或定下今日自主探索，这里就会亮起你的第一个成长脚印！</p>'}
       </section>
     `;
   }
@@ -419,6 +554,10 @@
       try {
         S.data = await apiPost('/child/api/event', { kind: 'mood', mood: t.dataset.mood, request_key: 'mood-' + Date.now() });
         S.editingMood = false;
+        if (t.dataset.mood === 'tired' || t.dataset.mood === 'stuck') {
+          S.showAllQuestions = false;
+          S.focusOverride = true;
+        }
         renderTabs();
         render();
       } catch (e) { toast(e.message); }
@@ -429,18 +568,49 @@
       render();
       return;
     }
+    if (t.dataset.toggleLight !== undefined) {
+      S.lightMode = !S.lightMode;
+      S.showAllQuestions = false;
+      S.focusOverride = S.lightMode ? true : null;
+      render();
+      toast(S.lightMode ? '已切到轻量模式：先做第 1 步热身就好' : '已恢复常规节奏');
+      return;
+    }
+    if (t.dataset.toggleShowAll !== undefined) {
+      const mot = S.data?.motivation || {};
+      const sig = mot.checkin || mot.today_signals || {};
+      const autoFocus = Boolean(mot.focus_first_mode) || S.lightMode || sig.mood === 'tired' || sig.mood === 'stuck';
+      const curFocus = S.focusOverride !== null ? S.focusOverride : (autoFocus && !S.showAllQuestions);
+      S.focusOverride = !curFocus;
+      S.showAllQuestions = !S.focusOverride;
+      render();
+      return;
+    }
+    if (t.dataset.pickFocusSet) {
+      S.activeSetId = t.dataset.pickFocusSet;
+      apiPost('/child/api/event', { kind: 'focus_order', item_id: S.activeSetId, request_key: 'focus-' + Date.now() }).catch(() => {});
+      render();
+      return;
+    }
     if (t.dataset.startPause !== undefined) {
       try {
         S.data = await apiPost('/child/api/event', { kind: 'pause', text: '歇 3 分钟', request_key: 'pause-' + Date.now() });
       } catch {}
       S.pauseLeft = 180;
       clearInterval(S.pauseTimer);
+      render();
+      // Update ONLY the pause banner textContent every second — NEVER re-render full page & kill input focus!
       S.pauseTimer = setInterval(() => {
         S.pauseLeft = Math.max(0, S.pauseLeft - 1);
-        if (S.pauseLeft === 0) clearInterval(S.pauseTimer);
-        render();
+        const banner = $('pauseBannerText');
+        if (S.pauseLeft === 0) {
+          clearInterval(S.pauseTimer);
+          S.pauseTimer = null;
+          if (banner) banner.remove();
+        } else if (banner) {
+          banner.textContent = formatPause(S.pauseLeft);
+        }
       }, 1000);
-      render();
       return;
     }
     if (t.dataset.toggleHelp !== undefined) {
@@ -448,10 +618,16 @@
       render();
       return;
     }
+    if (t.dataset.editAutonomy !== undefined) {
+      S.editingAutonomy = true;
+      render();
+      return;
+    }
     if (t.dataset.autonomy) {
       try {
         S.data = await apiPost('/child/api/event', { kind: 'autonomy_explore', text: t.dataset.autonomy, request_key: 'auto-' + Date.now() });
-        toast('已留好今天的自主探索小格！');
+        S.editingAutonomy = false;
+        toast('已记下今天的自主探索，成长墙也亮起来了！');
         renderTabs();
         render();
       } catch (e) { toast(e.message); }
@@ -466,27 +642,49 @@
     }
     if (t.dataset.qCoach) {
       const key = t.dataset.qCoach + ':' + t.dataset.itemId;
+      if (S.coachBusy[key]) return;
       const thought = (S.drafts[key] || '').trim() || '我还在想第一步该怎么做';
+      S.coachBusy[key] = true;
+      render();
       try {
         S.coachReplies[key] = await apiPost('/child/api/practice/coach', {
           practice_set_id: t.dataset.qCoach, item_id: t.dataset.itemId, thought,
         });
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        S.coachBusy[key] = false;
         render();
-      } catch (e) { toast(e.message); }
+      }
       return;
     }
     if (t.dataset.qSubmit) {
       const key = t.dataset.qSubmit + ':' + t.dataset.itemId;
+      if (S.submitBusy[key]) return;
       const ans = (S.drafts[key] || '').trim();
       const refl = (S.reflections[key] || '').trim();
-      if (!ans) { toast('先写下你的想法或答案哦'); return; }
+      if (!ans) { toast('先写下你的想法或答案再提交'); return; }
+      S.submitBusy[key] = true;
+      render();
       try {
-        S.data = await apiPost('/child/api/practice/submit', { practice_set_id: t.dataset.qSubmit, item_id: t.dataset.itemId, answer: ans, reflection: refl });
-        if (S.data.just_completed_set) toast('🎉 太棒了！这组巩固练习全部完成，已点亮成长墙！');
-        else toast('✓ 这步完成啦，继续下一小步！');
+        const res = await apiPost('/child/api/practice/submit', { practice_set_id: t.dataset.qSubmit, item_id: t.dataset.itemId, answer: ans, reflection: refl });
+        S.data = res;
+        if (res.verified_correct === false) {
+          toast(res.feedback || '这一步结果还差一点点，看看提示再改一次试试！');
+        } else {
+          delete S.drafts[key];
+          saveDrafts(S.drafts);
+          if (res.just_completed_set) toast('🎉 这组巩固练习全部验证通过，已点亮成长墙！');
+          else if (res.submitted_for_parent) toast('✓ 已全部认真提交，等和家长一起快速复盘核对！');
+          else toast(res.feedback || '✓ 这一步完成，继续下一小步！');
+        }
         renderTabs();
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        S.submitBusy[key] = false;
         render();
-      } catch (e) { toast(e.message); }
+      }
       return;
     }
     if (t.dataset.labTab) { S.lab.active = t.dataset.labTab; render(); return; }
@@ -512,9 +710,14 @@
   });
 
   document.addEventListener('input', (ev) => {
-    if (ev.target.dataset.qInput) S.drafts[ev.target.dataset.qInput] = ev.target.value;
+    if (ev.target.dataset.qInput) {
+      S.drafts[ev.target.dataset.qInput] = ev.target.value;
+      saveDrafts(S.drafts);
+    }
     if (ev.target.dataset.qRefl) S.reflections[ev.target.dataset.qRefl] = ev.target.value;
     if (ev.target.id === 'child-helper-input') S.helperInput = ev.target.value;
+    if (ev.target.id === 'helpNoteInput') S.helpDraft = ev.target.value;
+    if (ev.target.id === 'autonomyCustomInput') S.autonomyDraft = ev.target.value;
   });
 
   document.addEventListener('submit', async (ev) => {
@@ -523,11 +726,24 @@
       await askHelper();
     } else if (ev.target.matches('[data-help-form]')) {
       ev.preventDefault();
-      const val = ($('helpNoteInput')?.value || '').trim() || '这一题需要搭把手';
+      const val = (S.helpDraft || $('helpNoteInput')?.value || '').trim() || '这一题需要搭把手';
       try {
         S.data = await apiPost('/child/api/event', { kind: 'help_request', text: val, request_key: 'help-' + Date.now() });
         S.showHelpBox = false;
-        toast('已经悄悄告诉家长来搭把手啦！');
+        S.helpDraft = '';
+        toast('已经发给家长来搭把手啦！');
+        render();
+      } catch (e) { toast(e.message); }
+    } else if (ev.target.matches('[data-autonomy-form]')) {
+      ev.preventDefault();
+      const val = (S.autonomyDraft || $('autonomyCustomInput')?.value || '').trim();
+      if (!val) { toast('写一件今天想探索的小事吧'); return; }
+      try {
+        S.data = await apiPost('/child/api/event', { kind: 'autonomy_explore', text: val, request_key: 'auto-' + Date.now() });
+        S.editingAutonomy = false;
+        S.autonomyDraft = '';
+        toast('已记下今天的自主探索，成长墙也亮起来了！');
+        renderTabs();
         render();
       } catch (e) { toast(e.message); }
     }

@@ -31,28 +31,46 @@ _PRACTICE_SCHEMA = {
             'items': {
                 'type': 'object',
                 'additionalProperties': False,
-                'required': ['role', 'role_label', 'prompt', 'hints', 'parent_reference'],
+                'required': ['role', 'role_label', 'prompt', 'hints', 'parent_reference', 'answer_type', 'expected_answer'],
                 'properties': {
                     'role': {'type': 'string', 'enum': ['warmup', 'variant', 'transfer']},
                     'role_label': {'type': 'string'},
                     'prompt': {'type': 'string'},
                     'hints': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 2},
                     'parent_reference': {'type': 'string'},
+                    'answer_type': {'type': 'string', 'enum': ['math', 'remainder', 'english_spell', 'open']},
+                    'expected_answer': {'type': 'string'},
                 },
             },
         },
     },
 }
 
+_JUDGMENT_WORDS_RE = re.compile(r'(又?粗心|马虎|太笨|真笨|好蠢|考砸|不及格|怎么老错|说了[好多几八十]+遍|不长记性|太差)')
+
+
+def _clean_neutral_title(raw):
+    s = _JUDGMENT_WORDS_RE.sub('', str(raw or ''))
+    s = re.sub(r'[，,。！!？?；;]{2,}', '，', s)
+    s = re.sub(r'\s+', ' ', s).strip(' ，,。！!？?')
+    return s
+
 
 def _norm_items(raw_items):
     out = []
     role_defaults = {'warmup': '热身超小步', 'variant': '变式巩固', 'transfer': '小老师讲一讲'}
+    valid_types = ('math', 'remainder', 'english_spell', 'open')
     for idx, it in enumerate((raw_items or [])[:3], 1):
         role = it.get('role') if it.get('role') in role_defaults else ('warmup' if idx == 1 else 'variant')
         hints = [str(h).strip()[:160] for h in (it.get('hints') or []) if str(h).strip()][:2]
         if not hints:
             hints = ['先放慢一点，把题目里的关键数字或关键词圈出来看看。']
+        atype = str(it.get('answer_type') or 'open').strip().lower()
+        if atype not in valid_types:
+            atype = 'open'
+        exp = str(it.get('expected_answer') or '').strip()[:80]
+        if not exp:
+            atype = 'open'
         out.append({
             'id': f'q{idx}',
             'role': role,
@@ -60,6 +78,8 @@ def _norm_items(raw_items):
             'prompt': str(it.get('prompt') or '').strip()[:500],
             'hints': hints,
             'parent_reference': str(it.get('parent_reference') or '').strip()[:400],
+            'answer_type': atype,
+            'expected_answer': exp,
         })
     return [x for x in out if x['prompt']]
 
@@ -84,12 +104,13 @@ def _local_math_practice(text, seen_prompts=()):
         return _norm_items([
             {
                 'role': 'warmup', 'role_label': '热身超小步',
-                'prompt': f'先把 {v1} 想成捆好的铅笔：拆开 1 捆十变成 10 支散的，{v1} 可以写成「{(v1 // 10 - 1) * 10} + ？」',
+                'prompt': f'先把 {v1} 想成捆好的铅笔：拆开 1 捆十变成 10 支散的，{v1} 可以写成「{(v1 // 10 - 1) * 10} + ？」（填问号里的数）',
                 'hints': [
                     f'原来有 {v1 // 10} 捆十和 {v1 % 10} 支散的，拆开 1 捆后，散的铅笔多了 10 支。',
                     f'算一算 10 + {v1 % 10} 等于多少？',
                 ],
                 'parent_reference': f'拆成 {(v1 // 10 - 1) * 10} + {10 + v1 % 10}，帮孩子看见十位少了 1、个位多了 10。',
+                'answer_type': 'math', 'expected_answer': str(10 + v1 % 10),
             },
             {
                 'role': 'variant', 'role_label': '变式巩固',
@@ -99,12 +120,14 @@ def _local_math_practice(text, seen_prompts=()):
                     f'十位被退走 1 之后还剩 {v1 // 10 - 1}，再减 {v2 // 10}。',
                 ],
                 'parent_reference': f'参考结果：{v1} - {v2} = {ans}（十位退 1 后是 {v1 // 10 - 1} - {v2 // 10} = {ans // 10}）。',
+                'answer_type': 'math', 'expected_answer': str(ans),
             },
             {
                 'role': 'transfer', 'role_label': '小老师讲一讲',
                 'prompt': f'生活小场景：书架上有 {t1} 本绘本，借走了 {t2} 本，还剩多少本？顺便用一句话说说“十位为什么要少 1”。',
                 'hints': ['先判断是求“一共”还是求“还剩”，再注意个位不够减时的退位。'],
                 'parent_reference': f'参考结果：{t1} - {t2} = {t1 - t2}；能说清“拆了 1 个十给个位，所以十位少 1”就是真懂了。',
+                'answer_type': 'open', 'expected_answer': '',
             },
         ])
 
@@ -118,12 +141,14 @@ def _local_math_practice(text, seen_prompts=()):
                 'prompt': '个位 8 + 5 = 13，这 13 里面可以捆成几个十、剩下几个一？',
                 'hints': ['满 10 就能捆成 1 个十，看看还多出几。'],
                 'parent_reference': '1 个十和 3 个一，用来建立“满十进一”的直觉。',
+                'answer_type': 'open', 'expected_answer': '',
             },
             {
                 'role': 'variant', 'role_label': '变式巩固',
                 'prompt': f'试做这道新题：{v1} + {v2} = ？（记得给进上来的 1 做个小记号哦）',
                 'hints': ['先算个位 8 + 5，满十往十位写一个小 1，再把十位全部加起来。'],
                 'parent_reference': f'参考结果：{v1} + {v2} = {v1 + v2}。',
+                'answer_type': 'math', 'expected_answer': str(v1 + v2),
             },
         ])
 
@@ -132,15 +157,17 @@ def _local_math_practice(text, seen_prompts=()):
         return _norm_items([
             {
                 'role': 'warmup', 'role_label': '热身超小步',
-                'prompt': '把 11 颗草莓每盘放 3 颗，能装满几盘？盘外还多几颗？',
+                'prompt': '把 11 颗草莓每盘放 3 颗，能装满几盘？盘外还多几颗？（可写如：3余2）',
                 'hints': ['想 3 的乘法口诀：三几最接近 11 且不超过 11？'],
                 'parent_reference': '3 盘余 2 颗（11 ÷ 3 = 3 …… 2）。',
+                'answer_type': 'remainder', 'expected_answer': '3余2',
             },
             {
                 'role': 'variant', 'role_label': '变式巩固',
                 'prompt': '23 块积木每 4 块搭一座小塔，最多能搭几座完整小塔？还剩几块？',
                 'hints': ['先算四几二十，剩下的积木一定比 4 块少哦！'],
                 'parent_reference': '23 ÷ 4 = 5 …… 3，确认孩子知道余数必须小于除数 4。',
+                'answer_type': 'remainder', 'expected_answer': '5余3',
             },
         ])
 
@@ -149,15 +176,17 @@ def _local_math_practice(text, seen_prompts=()):
         return _norm_items([
             {
                 'role': 'warmup', 'role_label': '热身超小步',
-                'prompt': '把一张披萨平均切 4 块，先吃 1 块，又吃 2 块，一共吃了这张披萨的几分之几？',
+                'prompt': '把一张披萨平均切 4 块，先吃 1 块，又吃 2 块，一共吃了这张披萨的几分之几？（如 3/4）',
                 'hints': ['每一块的大小没变（还是 4 份里的 1 份），只需要数吃了几块。'],
                 'parent_reference': '1/4 + 2/4 = 3/4（分母不变，只加分子）。',
+                'answer_type': 'math', 'expected_answer': '3/4',
             },
             {
                 'role': 'variant', 'role_label': '变式巩固',
-                'prompt': '想一想：1/2 和 1/4 块大小不一样，怎么把 1/2 变成同样大小的 4 等份，再算 1/2 + 1/4？',
+                'prompt': '想一想：1/2 和 1/4 块大小不一样，怎么把 1/2 变成同样大小的 4 等份，再算 1/2 + 1/4 = ？',
                 'hints': ['把 1/2 那一大块再从中间切一刀，就变成了几个 1/4？'],
                 'parent_reference': '1/2 = 2/4，所以 2/4 + 1/4 = 3/4。',
+                'answer_type': 'math', 'expected_answer': '3/4',
             },
         ])
 
@@ -188,22 +217,25 @@ def _local_english_practice(text):
         blank_sent = 'I practice the word ______ today.'
     return _norm_items([
         {
-            'role': 'warmup', 'role_label': '热身听读拆音节',
-            'prompt': f'按节奏拍手拼读「{card["syllables"]}」两遍，然后闭眼按音节把单词打出来：',
-            'hints': [f'记忆小口诀：{card["memory_tip"]}', f'提示首尾字母：{w[0]} ... {w[-1]}（共 {len(w)} 个字母）'],
+            'role': 'warmup', 'role_label': '热身听读拼写',
+            'prompt': f'按自然拼读节奏读两遍（{card["meaning"] or "目标单词"}，共 {len(w)} 个字母），遮住提示默写出来：',
+            'hints': [f'音节拆解：{card["syllables"]}', f'记忆小口诀：{card["memory_tip"]}'],
             'parent_reference': f'正确拼写：{w}（音节 {card["syllables"]}）',
+            'answer_type': 'english_spell', 'expected_answer': w,
         },
         {
             'role': 'variant', 'role_label': '语境填空',
             'prompt': f'把刚记住的词填进句子里：{blank_sent}',
             'hints': ['读一遍整句话，想想横线上需要刚才练的那个单词。'],
             'parent_reference': f'参考例句：{card["sentence"]}',
+            'answer_type': 'english_spell', 'expected_answer': w,
         },
         {
             'role': 'transfer', 'role_label': '自己造一小句',
             'prompt': f'用 {w} 写一句属于你自己的超短英文小句（3–6 个词就行）！',
             'hints': ['可以从 "I like ..." 或 "This is my ..." 开头。'],
             'parent_reference': '只要用词表意正确即可过程表扬，不必纠结高级语法。',
+            'answer_type': 'open', 'expected_answer': '',
         },
     ])
 
@@ -244,13 +276,16 @@ def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts
         sys_prompt = (
             '你是一位温和、懂儿童心理学（成长型思维与自决理论）的小学/初中家庭学习助教。'
             '家长刚刚上传了错题照片和/或语音文字描述。请完成两件事并严格返回 JSON：\n'
-            '1. 提炼错题标题（wrong_title，以“错题：”开头，简短清晰）与错因要点（wrong_summary，客观中性，严禁出现“粗心/马虎/笨/已掌握/百分比”）。\n'
+            '1. 提炼错题标题（wrong_title，以“错题：”开头，使用客观中性知识点名称，绝不照抄家长吐槽原话，严禁出现“粗心/马虎/笨/已掌握/百分比”）与错因要点（wrong_summary）。\n'
             '2. 设计 2 到 3 道循序渐进的「改进巩固新题」（items）：\n'
             '   - 第 1 题 role="warmup"（热身超小步，降低畏难情绪，帮孩子建立胜任感）；\n'
             '   - 第 2 题 role="variant"（针对同一卡点的变式新题，换数字或换语境）；\n'
-            '   - 第 3 题可选 role="transfer"（生活应用或“当小老师讲一讲”迁移步）。\n'
+            '   - 第 3 题可选 role="transfer"（生活应用或思路复盘迁移步）。\n'
             '   - hints 必须是苏格拉底式一小步提示，绝对不能直接泄露可抄写的最终答案；\n'
-            '   - parent_reference 写给家长看核对用（含参考答案与讲解要点），系统会严格隔离不给孩子看。'
+            '   - parent_reference 写给家长看核对用（含参考答案与讲解要点），系统会严格隔离不给孩子看；\n'
+            '   - answer_type 必填：纯数值/分数/小数算术题填 "math"（expected_answer 填纯结果如 "35" 或 "3/4"），'
+            '有余数除法填 "remainder"（expected_answer 填如 "5余3"），英语单词拼写填空填 "english_spell"（expected_answer 填正确单词），'
+            '开放题/说理/造句填 "open"（expected_answer 填 ""）。'
         )
         desc = (
             f'孩子年级：{child.get("grade") or "小学"}；学科线索：{subject}。\n'
@@ -258,14 +293,15 @@ def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts
             f'{avoid_note}'
         )
         user_parts.append({'type': 'text', 'text': desc})
-        for raw_bytes, mime in list(image_items)[:3]:
+        for raw_bytes, mime in list(image_items)[:4]:
             user_parts.append({'type': 'image_url', 'image_url': {'url': llm.image_data_url(raw_bytes, mime)}})
         try:
+            msgs = [
+                {'role': 'system', 'content': sys_prompt},
+                {'role': 'user', 'content': user_parts if image_items else desc},
+            ]
             res = llm.chat_json(
-                [
-                    {'role': 'system', 'content': sys_prompt},
-                    {'role': 'user', 'content': user_parts if image_items else desc},
-                ],
+                msgs,
                 _PRACTICE_SCHEMA,
                 'family_m4_wrong_practice',
                 data_path=cfg.data,
@@ -274,16 +310,36 @@ def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts
                 max_tokens=2000,
             )
             items = math_verifier.verify_and_sanitize_items(_norm_items(res.get('items')))
+            # DeepTutor-style 1-shot self-correction if deterministic verifier catches any arithmetic slip
+            slips_all = [s for it in items for s in (it.get('verify_slips') or [])]
+            if slips_all:
+                try:
+                    fix_msgs = [
+                        {'role': 'system', 'content': sys_prompt},
+                        {'role': 'user', 'content': (
+                            f'{desc}\n\n上次生成的算式经确定性验算器发现以下计算误差，请修正所有相关算式、parent_reference 和 expected_answer 后重新输出完整 JSON：\n'
+                            + '；'.join(slips_all)
+                        )},
+                    ]
+                    res2 = llm.chat_json(
+                        fix_msgs, _PRACTICE_SCHEMA, 'family_m4_wrong_practice_fix',
+                        data_path=cfg.data, db_path=cfg.db_path, use_light=True, timeout=35, max_tokens=2000,
+                    )
+                    items2 = math_verifier.verify_and_sanitize_items(_norm_items(res2.get('items')))
+                    if items2 and all(it.get('verified', True) for it in items2):
+                        res, items = res2, items2
+                except (llm.LLMUnavailable, llm.LLMError):
+                    pass
             if items:
-                title = str(res.get('wrong_title') or '').strip()
+                title = _clean_neutral_title(res.get('wrong_title') or '')
                 if title and not title.startswith('错题：'):
                     title = '错题：' + title
                 return {
                     'source': 'llm',
                     'subject': str(res.get('subject') or subject or '科目待定')[:24],
-                    'wrong_title': (title or f'错题：{raw_text[:36] or "试卷拍照错题"}')[:100],
+                    'wrong_title': (title or f'错题：{_clean_neutral_title(raw_text)[:36] or "试卷拍照错题"}')[:100],
                     'wrong_summary': str(res.get('wrong_summary') or raw_text or '来自试卷照片')[:800],
-                    'encouragement': str(res.get('encouragement') or '错题是大脑长出新连接的起点，先从热身超小步开始！')[:180],
+                    'encouragement': str(res.get('encouragement') or '卡住的地方刚好是进步最快的地方，先从热身超小步开始！')[:180],
                     'items': items,
                 }
         except (llm.LLMUnavailable, llm.LLMError):
@@ -318,7 +374,8 @@ def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts
 
     items = math_verifier.verify_and_sanitize_items(items)
 
-    short = raw_text[:38] + ('…' if len(raw_text) > 38 else '') if raw_text else '试卷拍照错题'
+    clean_short = _clean_neutral_title(raw_text)
+    short = clean_short[:38] + ('…' if len(clean_short) > 38 else '') if clean_short else '试卷拍照错题'
     title = short if short.startswith('错题：') else f'错题：{short}'
     return {
         'source': 'local',

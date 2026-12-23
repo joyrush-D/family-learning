@@ -252,7 +252,7 @@ def update_task_status(cfg, task_id, status, note=''):
     with tx(cfg.db_path, immediate=True) as conn:
         ensure_schema(conn)
         conn.execute('INSERT OR REPLACE INTO task_updates(id, status, note, updated) VALUES (?,?,?,?)', (tid, status, str(note or '')[:400], now))
-        conn.execute('INSERT INTO task_history(task_id, status, note, updated) VALUES (?,?,?,?,?)'.replace('(?,?,?,?,?)', '(?,?,?,?)'), (tid, status, str(note or '')[:400], now))
+        conn.execute('INSERT INTO task_history(task_id, status, note, updated) VALUES (?,?,?,?)', (tid, status, str(note or '')[:400], now))
     return {'ok': True, 'task_id': tid, 'status': status, 'updated': now}
 
 

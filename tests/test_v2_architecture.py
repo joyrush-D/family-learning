@@ -14,14 +14,18 @@ import hashlib
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
-from family_learning.core import auth, backup, config, db, storage
-from family_learning.domains.assistant import math_verifier, practice_gen, router as assistant
+from family_learning import server as srv_mod
+from family_learning.core import auth, backup, config, db, storage, tls
+from family_learning.domains.assistant import math_verifier, practice_gen, router as assistant, scaffolds
 from family_learning.domains.growth import camp, motivation
 from family_learning.domains.inbox import agenda, store as inbox_store, worker
-from family_learning.domains.learning import calendar as cal_mod, records as rec_mod
+from family_learning.domains.learning import calendar as cal_mod, fsrs, records as rec_mod
 
 
 # Minimal valid 1x1 PNG bytes for synthetic photo upload test
@@ -124,6 +128,8 @@ class TestV2CleanArchitecture(unittest.TestCase):
 
         # 4. Child redeems invite & inspects Growth Camp
         inv = camp.create_invite(self.cfg, 'child-1')
+        # Share URL must never leak proxy/TUN 198.18.x.x addresses
+        self.assertNotIn('198.18.', inv.get('share_url', ''))
         sess = camp.redeem_invite(self.cfg, inv['invite'])
         child = camp.resolve_session(self.cfg, sess['secret'])
         self.assertEqual(child['id'], 'child-1')
@@ -139,19 +145,32 @@ class TestV2CleanArchitecture(unittest.TestCase):
         self.assertEqual(pset['done_count'], 0)
         self.assertEqual(pset['total_count'], len(items))
 
-        # 5. Child asks for a Socratic micro-hint, then completes all questions
+        # 5. Child asks for a Socratic micro-hint, tests wrong answer rejection, then submits true answers
         first_q = pset['items'][0]['id']
         after_hint = camp.practice_request_hint(self.cfg, child, pset['id'], first_q)
         self.assertEqual(len(after_hint['practices'][0]['items'][0]['revealed_hints']), 1)
 
-        final_snap = None
-        for it in pset['items']:
-            final_snap = camp.practice_submit_answer(self.cfg, child, pset['id'], it['id'], '我先拆开1捆十再算')
-        self.assertTrue(final_snap['just_completed_set'])
-        self.assertEqual(final_snap['practices'][0]['status'], 'completed')
+        # Wrong numeric guess on objective warmup MUST NOT mark done or poison FSRS!
+        wrong_try = camp.practice_submit_answer(self.cfg, child, pset['id'], first_q, '999')
+        self.assertIs(wrong_try['verified_correct'], False)
+        self.assertFalse(wrong_try['practices'][0]['items'][0]['done'])
 
-        # Completing the practice set automatically lights up Victory Wall!
-        self.assertTrue(len(final_snap['motivation']['victories']) >= 1)
+        # Submit true answers matching the generated 52-17 set (warmup=12, variant=35, transfer=open)
+        expected_answers = ['12', '35', '25本，因为拆了1个十给个位所以十位少1']
+        final_snap = None
+        for idx, it in enumerate(pset['items']):
+            ans = expected_answers[idx] if idx < len(expected_answers) else '我算明白了'
+            final_snap = camp.practice_submit_answer(self.cfg, child, pset['id'], it['id'], ans)
+        # Because item 3 is open-ended Feynman explanation, set enters 'submitted' awaiting parent 1-click check
+        self.assertEqual(final_snap['practices'][0]['status'], 'submitted')
+        self.assertTrue(final_snap['submitted_for_parent'])
+
+        # Parent 1-click review closes the loop -> status='completed' & lights up Victory Wall
+        rev = camp.parent_review_practice(self.cfg, child, pset['id'], 'independent_pass', note='讲得很清楚')
+        self.assertEqual(rev['status'], 'completed')
+        after_rev = camp.child_snapshot(self.cfg, child)
+        self.assertEqual(after_rev['practices'][0]['status'], 'completed')
+        self.assertTrue(len(after_rev['motivation']['victories']) >= 1)
 
     def test_03_english_math_progress_and_lighten_load_defer(self):
         # English word card + practice
@@ -321,12 +340,218 @@ class TestV2CleanArchitecture(unittest.TestCase):
         self.assertNotIn('parent_reference', json.dumps(coach, ensure_ascii=False))
         self.assertNotIn('参考结果', json.dumps(coach, ensure_ascii=False))
 
+        # Submit true answers (g1 is 52-17: warmup=12, variant=35, transfer=open)
+        true_ans = ['12', '35', '25本，十位借了1个十给个位']
         for idx, it in enumerate(g1['items']):
             refl = '拆开1捆十就好算多了' if idx == len(g1['items']) - 1 else ''
-            snap = camp.practice_submit_answer(self.cfg, child, pset['practice_set_id'], it['id'], '35', reflection=refl)
-        self.assertTrue(snap['just_completed_set'])
+            snap = camp.practice_submit_answer(self.cfg, child, pset['practice_set_id'], it['id'], true_ans[idx], reflection=refl)
+        self.assertTrue(snap['submitted_for_parent'] or snap['just_completed_set'])
         wall_blob = json.dumps(snap['motivation']['victories'], ensure_ascii=False)
         self.assertIn('拆开1捆十就好算多了', wall_blob)
+
+    def test_07_m5_fsrs5_contract_projection_and_non_core_subject(self):
+        child = {'id': 'child-1', 'name': '示例甲', 'grade': '三年级'}
+        yesterday = (dt.date.fromisoformat(self.cfg.today()) - dt.timedelta(days=2)).isoformat()
+        r1 = rec_mod.save_record(self.cfg, child, {
+            'day': yesterday, 'subject': '科学', 'title': '错题：电路串联并联',
+            'note': '开关位置混淆', 'source': rec_mod.WRONG_SOURCE,
+        })
+        # Same-day HARD correction should schedule +1 day overnight consolidation (not +3 days!)
+        plan_same_day_hard = fsrs.schedule_wrong(
+            {'day': self.cfg.today(), 'note': ''},
+            followups=[{'day': self.cfg.today(), 'followup_kind': '订正', 'note': '[核定:提示懂]'}],
+            today=self.cfg.today(),
+        )
+        self.assertEqual(plan_same_day_hard['recommended_days'], 1)
+
+        # Positive sentence mentioning '上次答错' must NOT trigger AGAIN false positive
+        ev = fsrs._event_from_followup({'day': self.cfg.today(), 'followup_kind': '独立复测', 'assistance': '独立尝试', 'practice_relation': '相近的新题或新片段', 'note': '上次答错的这次全对了'})
+        self.assertEqual(ev[1], fsrs.GOOD)
+
+        # Unverified '待家长核对' must NOT advance FSRS
+        self.assertIsNone(fsrs._event_from_followup({'day': self.cfg.today(), 'followup_kind': '待家长核对', 'note': '已提交'}))
+
+        snap = agenda.parent_day_snapshot(self.cfg, 'child-1')
+        L = snap['learning']
+        self.assertEqual(L['wrong'][0]['subject'], '科学')  # non-core subject preserved (not blank!)
+        self.assertTrue(L['wrong'][0]['review_plan']['due_now'])
+        self.assertGreater(L['wrong'][0]['review_plan']['urgency'], 50)
+        self.assertEqual(L['counts']['due_priority'], 1)
+        self.assertEqual(len(snap['due_fsrs']), 1)
+        self.assertEqual(snap['due_fsrs'][0]['record_id'], r1['record_id'])
+
+    def test_08_m5_math_verifier_boundaries_and_chinese_helper(self):
+        # Zero false positives on valid remainder, decimal, negative, and multi-step equations
+        valid_text = '11 ÷ 3 = 3 …… 2；23 ÷ 4 = 5 余 3；2.5 + 1 = 3.5；-3 + 5 = 2；10 - 3 + 2 = 9；(12 + 8) × 3 = 60'
+        self.assertEqual(math_verifier.verify_equation_claim(valid_text), [])
+
+        # Catch real slips on decimals, parentheses, and invalid remainders
+        self.assertEqual(len(math_verifier.verify_equation_claim('3.5 + 1.2 = 9.9')), 1)
+        self.assertEqual(len(math_verifier.verify_equation_claim('(12 + 8) × 3 = 50')), 1)
+        self.assertEqual(len(math_verifier.verify_equation_claim('23 ÷ 4 = 5 …… 5')), 1)
+
+        # Deterministic child answer checking (equivalent fractions/decimals & remainders)
+        self.assertTrue(math_verifier.check_child_answer('0.5', '1/2', 'math')['correct'])
+        self.assertTrue(math_verifier.check_child_answer('52 - 17 = 35', '35', 'math')['correct'])
+        self.assertFalse(math_verifier.check_child_answer('45', '35', 'math')['correct'])
+        self.assertTrue(math_verifier.check_child_answer('3盘余2颗', '3余2', 'remainder')['correct'])
+        self.assertTrue(math_verifier.check_child_answer('Library', 'library', 'english_spell')['correct'])
+        self.assertFalse(math_verifier.check_child_answer('libary', 'library', 'english_spell')['correct'])
+
+        # Silent-e syllable fix
+        self.assertEqual(scaffolds.split_syllables('before'), 'be · fore')
+
+        # Child Chinese helper routes to Chinese scaffold (NEVER小学数学积木!)
+        cn = assistant.child_helper_reply('形近字戴和带怎么分', grade='五年级')
+        self.assertEqual(cn['intent'], 'chinese_scaffold')
+        self.assertNotIn('积木', json.dumps(cn, ensure_ascii=False))
+
+    def test_09_m5_tx_atomicity_heic_worker_zero_drop_and_child_safety(self):
+        # 1. ensure_schema inside tx(immediate=True) MUST preserve open transaction (NO implicit COMMIT!)
+        with db.tx(self.cfg.db_path, immediate=True) as conn:
+            db.ensure_schema(conn)
+            self.assertTrue(conn.in_transaction)
+            conn.execute('INSERT INTO task_updates(id, status, note, updated) VALUES (?,?,?,?)', ('t-rollback', '已完成', '', '2026-12-23'))
+            conn.rollback()
+        with db.tx(self.cfg.db_path, immediate=True) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM task_updates WHERE id='t-rollback'").fetchone())
+
+        # 2. Concurrent SQLite writes succeed without database is locked
+        errs = []
+        child = {'id': 'child-1', 'name': '示例甲', 'grade': '三年级'}
+
+        def _writer(i):
+            try:
+                rec_mod.save_record(self.cfg, child, {'title': f'并发进展 {i}', 'note': 'ok', 'subject': '数学', 'request_key': f'conc-{i}'})
+            except Exception as e:
+                errs.append(e)
+
+        threads = [threading.Thread(target=_writer, args=(i,)) for i in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errs, [])
+
+        # 3. iPhone HEIC magic bytes are NOT misclassified as audio/mp4
+        heic_head = b'\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic'
+        self.assertEqual(storage.sniff_mime(heic_head, 'IMG_001.HEIC'), 'image/heic')
+        m4a_head = b'\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00M4A mp42'
+        self.assertEqual(storage.sniff_mime(m4a_head, 'voice.m4a'), 'audio/mp4')
+
+        # 4. Worker handles 30 messages without silently dropping #26-#30 + filters sticker/chatter noise
+        config.atomic_write_json(self.data / 'agent.json', {
+            'enabled': True,
+            'sources': [{'id': 'wx1@chatroom', 'platform': 'wechat', 'child_id': 'child-1', 'name': '三班', 'enabled': True, 'cursor': '0'}],
+        })
+        now = self.cfg.now_iso()
+        msgs = []
+        for i in range(1, 31):
+            if i == 2:
+                msgs.append({'id': str(i), 'time': now, 'kind': 'sticker', 'sender': '家长A', 'text': '[sticker：内容未读取，仅保留消息说明]', 'unread': True})
+            elif i == 3:
+                msgs.append({'id': str(i), 'time': now, 'kind': 'text', 'sender': '家长B', 'text': '#接龙 已打卡 收到谢谢老师', 'unread': True})
+            else:
+                msgs.append({'id': str(i), 'time': now, 'kind': 'text', 'sender': '李老师', 'text': f'第{i}条数学作业通知：请完成第{i}页练习并明天带回。', 'unread': True})
+        inbox_store.ingest(self.cfg, {
+            'source_id': 'wx1@chatroom', 'expected_cursor': '0', 'cursor': '30',
+            'checked_at': now, 'last_message_time': now, 'messages': msgs, 'error': '',
+        })
+        w1 = worker.run_once(self.cfg)
+        self.assertEqual(w1['processed'], 20)
+        w2 = worker.run_once(self.cfg)
+        self.assertEqual(w2['processed'], 10)  # remaining #21-#30 processed cleanly, 0 lost!
+
+        # Digest filters out sticker placeholder and chatter
+        snap = agenda.parent_day_snapshot(self.cfg, 'child-1')
+        hl_blob = json.dumps(snap['digest']['highlights'], ensure_ascii=False)
+        self.assertNotIn('[sticker', hl_blob)
+        self.assertNotIn('#接龙', hl_blob)
+
+        # 5. Child text sanitizer strips multi-line answers, percentages, and parental venting
+        cleaned = motivation.sanitize_child_text('数学又粗心扣分 85% 错题\n参考答案：\n1. 35\n2. 48')
+        self.assertNotIn('35', cleaned)
+        self.assertNotIn('48', cleaned)
+        self.assertNotIn('粗心', cleaned)
+        self.assertNotIn('85', cleaned)
+        self.assertNotIn('%', cleaned)
+        self.assertNotIn('％', cleaned)
+
+        # 6. Coach distress de-escalation + turn limit + revoke access
+        pset = camp.assign_practice_set(
+            self.cfg, child, record_id=None, subject='数学', title='错题：退位', day=self.cfg.today(),
+            items=[{'id': 'q1', 'role': 'warmup', 'role_label': '热身', 'prompt': '算 12-5', 'hints': ['先拆10'], 'parent_reference': '7', 'answer_type': 'math', 'expected_answer': '7'}],
+        )
+        distress = camp.practice_socratic_coach(self.cfg, child, pset['practice_set_id'], 'q1', '我好笨不想学了')
+        self.assertTrue(distress.get('deescalated'))
+        self.assertNotIn('我好笨', distress['nudge'])
+        for _ in range(4):
+            camp.practice_socratic_coach(self.cfg, child, pset['practice_set_id'], 'q1', '先算10-5')
+        with self.assertRaises(camp.CampError) as cm:
+            camp.practice_socratic_coach(self.cfg, child, pset['practice_set_id'], 'q1', '再来一次')
+        self.assertEqual(cm.exception.status, 429)
+
+        inv = camp.create_invite(self.cfg, 'child-1')
+        # Share URL must never leak proxy/TUN 198.18.x.x addresses
+        self.assertNotIn('198.18.', inv.get('share_url', ''))
+        sess = camp.redeem_invite(self.cfg, inv['invite'])
+        self.assertIsNotNone(camp.resolve_session(self.cfg, sess['secret']))
+        camp.revoke_child_access(self.cfg, 'child-1')
+        self.assertIsNone(camp.resolve_session(self.cfg, sess['secret']))
+
+    def test_10_m5_real_http_security_host_lan_cookie_and_ca_route(self):
+        # Simulate LAN HTTP with child_secure=True enabled (must NOT emit ; Secure on plain HTTP!)
+        self.cfg.child_secure = True
+        server = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        base = f'http://127.0.0.1:{port}'
+
+        # 1. Invalid Host rejected (DNS rebinding guard)
+        req_bad_host = Request(f'{base}/api/health', headers={'Host': 'evil.attacker.example'})
+        with self.assertRaises(HTTPError) as cm:
+            urlopen(req_bad_host, timeout=5)
+        self.assertEqual(cm.exception.code, 403)
+
+        # 2. Fetch CSRF token via /api/day and test /api/motivation/profile with whitelisted fields
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            day_data = json.loads(r.read())
+        token = day_data['token']
+
+        # Clean profile save -> 200 OK
+        req_prof = Request(
+            f'{base}/api/motivation/profile',
+            data=json.dumps({'child_id': 'child-1', 'sensitivity_care': 'steady'}).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'X-Family-Token': token},
+            method='POST',
+        )
+        with urlopen(req_prof, timeout=5) as r:
+            self.assertEqual(r.status, 200)
+
+        # 3. Child invite redeem over plain HTTP omits `; Secure` even when child_secure=True
+        inv = camp.create_invite(self.cfg, 'child-1')
+        req_red = Request(
+            f'{base}/child/api/redeem',
+            data=json.dumps({'invite': inv['invite']}).encode('utf-8'),
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urlopen(req_red, timeout=5) as r:
+            cookie_hdr = r.headers.get('Set-Cookie') or ''
+            self.assertIn('family_child_session=', cookie_hdr)
+            self.assertNotIn('; Secure', cookie_hdr)
+
+        # 4. /family-ca.crt returns 404 before issue, 200 after tls.issue
+        with self.assertRaises(HTTPError) as cm2:
+            urlopen(f'{base}/family-ca.crt', timeout=5)
+        self.assertEqual(cm2.exception.code, 404)
+        tls.issue(self.data, ['192.168.3.20'])
+        with urlopen(f'{base}/family-ca.crt', timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn(b'BEGIN CERTIFICATE', r.read())
 
 
 if __name__ == '__main__':

@@ -7,6 +7,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
+import subprocess
+import tempfile
 from urllib.parse import unquote
 
 from .config import TZ
@@ -29,8 +32,13 @@ class StorageError(ValueError):
         self.code = code
 
 
+_HEIC_BRANDS = frozenset((b'heic', b'heix', b'hevc', b'hevx', b'mif1', b'msf1', b'heim', b'heis'))
+_MP4_AUDIO_BRANDS = frozenset((b'M4A ', b'M4B ', b'mp42', b'isom', b'mp41', b'3gp4', b'3gp5', b'qt  '))
+
+
 def sniff_mime(head, filename=''):
-    """Sniff true MIME from magic bytes (never trust filename extension alone)."""
+    """Sniff true MIME from magic bytes (never trust filename extension alone; distinguishes HEIC from audio/mp4)."""
+    ext = Path(filename or '').suffix.lower()
     if head.startswith(b'\xff\xd8\xff'):
         return 'image/jpeg'
     if head.startswith(b'\x89PNG\r\n\x1a\n'):
@@ -48,14 +56,20 @@ def sniff_mime(head, filename=''):
     if head.startswith(b'\x1a\x45\xdf\xa3'):
         return 'audio/webm'
     if len(head) >= 12 and head[4:8] == b'ftyp':
-        return 'audio/mp4'
-    ext = Path(filename or '').suffix.lower()
+        brand = head[8:12]
+        if brand in _HEIC_BRANDS or ext in ('.heic', '.heif'):
+            return 'image/heic'
+        if brand in _MP4_AUDIO_BRANDS:
+            return 'audio/mp4'
+        return ''
     if ext in ('.jpg', '.jpeg'):
         return 'image/jpeg'
     if ext == '.png':
         return 'image/png'
     if ext == '.webp':
         return 'image/webp'
+    if ext in ('.heic', '.heif'):
+        return 'image/heic'
     if ext == '.wav':
         return 'audio/wav'
     if ext == '.webm':
@@ -69,6 +83,39 @@ def sniff_mime(head, filename=''):
     if ext == '.pdf':
         return 'application/pdf'
     return ''
+
+
+def _convert_image_via_sips(raw_bytes, *, src_suffix='.heic', max_dim=1800, quality=84):
+    """Zero-pip macOS `/usr/bin/sips` helper for HEIC->JPEG and oversized photo compression."""
+    sips = shutil.which('sips') or ('/usr/bin/sips' if os.access('/usr/bin/sips', os.X_OK) else None)
+    if not sips:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix='family-sips-') as tmpdir:
+            src = Path(tmpdir) / f'in{src_suffix}'
+            dst = Path(tmpdir) / 'out.jpg'
+            src.write_bytes(raw_bytes)
+            cmd = [sips, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(int(quality))]
+            if max_dim:
+                cmd.extend(['-Z', str(int(max_dim))])
+            cmd.extend([str(src), '--out', str(dst)])
+            proc = subprocess.run(cmd, capture_output=True, timeout=20, check=False)
+            if proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+                return dst.read_bytes()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def prepare_vision_image(raw_bytes, mime, max_dim=1600):
+    """Downscale large photos via macOS `sips` before base64 Vision LLM upload (saves ~70% tokens/latency)."""
+    if mime not in IMAGE_MIMES or len(raw_bytes) <= 380_000:
+        return raw_bytes, mime
+    suffix = {'.jpeg': '.jpg', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp'}.get(mime, '.jpg')
+    converted = _convert_image_via_sips(raw_bytes, src_suffix=suffix, max_dim=max_dim, quality=82)
+    if converted and len(converted) < len(raw_bytes):
+        return converted, 'image/jpeg'
+    return raw_bytes, mime
 
 
 def _clean_name(encoded_name):
@@ -90,8 +137,17 @@ def save_upload(cfg, data_bytes, filename='upload', request_key=None):
 
     clean = _clean_name(filename)
     mime = sniff_mime(raw[:64], clean)
+    if mime == 'image/heic':
+        converted = _convert_image_via_sips(raw, src_suffix='.heic', max_dim=2000, quality=85)
+        if not converted:
+            raise StorageError('检测到苹果 HEIC 照片但自动转码失败，请改用截图或 JPG/PNG 格式上传')
+        raw = converted
+        mime = 'image/jpeg'
+        clean = re.sub(r'\.(heic|heif)$', '.jpg', clean, flags=re.IGNORECASE)
+        if not clean.lower().endswith('.jpg'):
+            clean += '.jpg'
     if mime not in ALLOWED_MIMES:
-        raise StorageError('目前支持图片（JPG/PNG/WebP）、语音（WAV/MP3/M4A/WebM/OGG）与 PDF')
+        raise StorageError('目前支持图片（JPG/PNG/WebP/HEIC）、语音（WAV/MP3/M4A/WebM/OGG）与 PDF')
 
     req_key = ''
     if isinstance(request_key, str) and request_key.strip():

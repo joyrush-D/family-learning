@@ -194,6 +194,7 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                     'platform': src_info.get('platform', 'wechat'),
                     'platform_label': src_info.get('platform_label', '微信群'),
                     'group_name': src_info.get('name', r['source_id']),
+                    'kind': str(p.get('kind') or 'text').strip().lower(),
                     'sender': str(p.get('sender') or '')[:40],
                     'time': t_str[:16].replace('T', ' '),
                     'day': day_part,
@@ -203,36 +204,53 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                 })
             recent_messages.sort(key=lambda m: m.get('time') or '', reverse=True)
 
-        # Build clean WeChat & QQ Digest (today + recent 48h notices + actionable messages, zero clutter)
+        # Build clean WeChat & QQ Digest (today + recent 48h notices + actionable messages, zero sticker/chatter clutter)
         recent_notices = [n for n in pending_notices if (n.get('created', '')[:10] >= cutoff_48h) or not n.get('created')]
         digest_highlights = []
         seen_hl = set()
+        notice_evidences = []
         for n in recent_notices[:8]:
-            key = n['title'][:28]
+            key = re.sub(r'\s+', '', n['title'])[:28]
             if key in seen_hl:
                 continue
             seen_hl.add(key)
+            notice_evidences.append(re.sub(r'\s+', '', (n.get('evidence') or '') + ' ' + (n.get('title') or '')))
             digest_highlights.append({
                 'kind': 'notice', 'id': n['id'], 'subject': n['subject'],
                 'title': n['title'], 'body': n['body'][:220], 'due': n['due'],
                 'time': n['created'], 'channel': '群通知整理', 'attachments': [],
             })
+
+        _noise_kinds = {'sticker', 'emoji', 'recalled', 'system'}
+        _chatter_pat = re.compile(r'^(#接龙|收到|好的|谢谢|辛苦|已打卡|打卡|请假|赞|👍|🌹|👌|🙏)')
+        _action_cues = ('作业', '通知', '默写', '背诵', '练习', '带回', '签字', '考试', '听写', '上交', '提交', '明天带', '家长会')
+
         for m in recent_messages:
             if m['day'] < cutoff_48h and len(digest_highlights) >= 5:
                 continue
-            # Prefer substantive teacher notices or messages with attachments
-            if len(m['text']) < 12 and not m['attachments']:
+            if m.get('kind') in _noise_kinds:
                 continue
-            if any(skip in m['text'] for skip in ('收到', '谢谢老师', '辛苦老师', '好的老师')) and len(m['text']) < 24:
+            txt = m['text']
+            if txt.startswith(('[sticker', '[emoji', '[recalled')) and not m['attachments']:
                 continue
-            key = m['text'][:24]
+            if len(txt) < 12 and not m['attachments']:
+                continue
+            if _chatter_pat.match(txt) and not any(k in txt for k in _action_cues) and not m['attachments']:
+                continue
+            if any(skip in txt for skip in ('收到', '谢谢老师', '辛苦老师', '好的老师', '老师辛苦')) and len(txt) < 36 and not any(k in txt for k in _action_cues):
+                continue
+            compact = re.sub(r'\s+', '', txt)
+            # Avoid showing the raw message right under the AI-extracted notice of the exact same message
+            if any(compact[:18] and compact[:18] in ev for ev in notice_evidences):
+                continue
+            key = compact[:28] + '|' + m['time'][:13]
             if key in seen_hl:
                 continue
             seen_hl.add(key)
             digest_highlights.append({
                 'kind': 'message', 'id': m['id'], 'subject': m['subject'],
-                'title': m['text'].splitlines()[0][:64],
-                'body': m['text'][:260], 'due': '',
+                'title': txt.splitlines()[0][:64],
+                'body': txt[:260], 'due': '',
                 'time': m['time'], 'sender': m['sender'],
                 'channel': f'{m["platform_label"]} · {m["group_name"]}',
                 'platform': m['platform'],
@@ -257,20 +275,23 @@ def parent_day_snapshot(cfg, child_id='', day=''):
             'highlights': digest_highlights,
         }
 
-        # 5. Learning snapshot, due family reviews, assigned practice sets, and implicit motivation
+        # 5. Learning snapshot, due family reviews (calendar + FSRS projection), assigned practice sets, and implicit motivation
         learning = rec_mod.learning_snapshot(conn, child, today) if conn is not None else {
             'wrong': [], 'progress': [], 'priority_focus': [], 'tag_summary': {}, 'counts': {},
         }
         due_reviews = rec_mod.due_family_reviews(conn, child['id'], target_day, today) if conn is not None else []
+        due_fsrs = rec_mod.due_fsrs_items(learning, limit=6)
         practice_sets = camp_mod.list_practice_sets_parent(conn, child['id']) if conn is not None else []
         raw_recs = rec_mod.list_records_for_child(conn, child['name'], limit=100) if conn is not None else []
         mot_state = motivation.read_state(conn, child['id'], today) if conn is not None else {
-            'profile': dict(motivation.DEFAULT_PROFILE), 'today': {}, 'recent': {},
+            'profile': dict(motivation.DEFAULT_PROFILE), 'signals': {}, 'recent': {},
         }
+        cal_rec_ids = {(r.get('review') or {}).get('record_id') for r in due_reviews}
+        extra_fsrs_due = sum(1 for f in due_fsrs if f['record_id'] not in cal_rec_ids)
         overdue_n = sum(1 for t in open_tasks if t['overdue'])
         mot_snap = motivation.build_parent_snapshot(
             child, raw_recs, today, mot_state,
-            overdue_count=overdue_n, due_review_count=len(due_reviews),
+            overdue_count=overdue_n, due_review_count=len(due_reviews) + extra_fsrs_due,
         )
     finally:
         if conn is not None:
@@ -291,6 +312,7 @@ def parent_day_snapshot(cfg, child_id='', day=''):
         'notices': pending_notices,
         'recent_messages': recent_messages[:20],
         'due_reviews': due_reviews,
+        'due_fsrs': due_fsrs,
         'practice_sets': practice_sets,
         'learning': learning,
         'motivation': mot_snap,

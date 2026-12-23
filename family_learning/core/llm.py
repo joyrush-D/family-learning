@@ -12,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -23,6 +24,7 @@ import wave
 
 from .config import TZ, atomic_write_json, raw_json_bytes, sha256_hex
 from .db import ensure_schema, open_read_only, open_rw
+from . import storage
 
 
 MODEL_ENV = {
@@ -160,8 +162,53 @@ def save_model(data_path, obj):
 
 
 def image_data_url(raw_bytes, mime):
-    b64 = base64.b64encode(raw_bytes).decode('ascii')
-    return f'data:{mime};base64,{b64}'
+    resized, out_mime = storage.prepare_vision_image(raw_bytes, mime)
+    b64 = base64.b64encode(resized).decode('ascii')
+    return f'data:{out_mime};base64,{b64}'
+
+
+def _extract_json_text(text):
+    """Tolerate markdown ```json fences or brief preamble around structured JSON replies."""
+    s = str(text or '').strip()
+    if s.startswith('```'):
+        s = re.sub(r'^```[a-zA-Z0-9_-]*\s*', '', s)
+        s = re.sub(r'\s*```$', '', s).strip()
+    try:
+        return json.loads(s)
+    except ValueError:
+        start = s.find('{')
+        end = s.rfind('}')
+        if start >= 0 and end > start:
+            return json.loads(s[start:end + 1])
+        raise
+
+
+def _daily_budget_exceeded(db_path):
+    """Hard daily LLM call fuse to prevent runaway bills (configurable via FAMILY_LLM_DAILY_LIMIT)."""
+    if not db_path:
+        return False
+    try:
+        limit = int(os.environ.get('FAMILY_LLM_DAILY_LIMIT', '120') or '120')
+    except ValueError:
+        limit = 120
+    if limit <= 0:
+        return False
+    conn = open_read_only(db_path)
+    if conn is None:
+        return False
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='llm_usage_ledger'").fetchone():
+            return False
+        today_prefix = dt.datetime.now(TZ).date().isoformat() + '%'
+        row = conn.execute(
+            "SELECT count(*) AS n FROM llm_usage_ledger WHERE started_at LIKE ? AND state='ok'",
+            (today_prefix,),
+        ).fetchone()
+        return int(row['n']) >= limit
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
 
 
 def _ledger_record(db_path, task, model, protocol, state, elapsed_ms, usage=(None, None, None), reported=None):
@@ -202,43 +249,67 @@ def usage_summary(db_path):
 
 
 def chat_json(messages, schema, task_name, *, data_path, db_path=None, use_light=False, timeout=60, max_tokens=3000):
-    """Send bounded structured-JSON request to configured OpenAI-compatible or Responses endpoint."""
+    """Send bounded structured-JSON request to configured OpenAI-compatible or Responses endpoint.
+
+    Hardened with:
+    - Daily call budget fuse
+    - Reasoning-model temperature compatibility (omits temperature when active reasoning_effort is set)
+    - 1 bounded transient retry on HTTP 429/502/503/504 or socket timeout
+    - Automatic fallback from strict json_schema to json_object if an OpenAI-compatible provider returns 400
+    - Markdown JSON fence stripping
+    """
+    if _daily_budget_exceeded(db_path):
+        raise LLMUnavailable('今日 AI 调用次数已达安全上限，已自动切换本地极速模式保护账单')
+
     cfg = model_values(data_path)
     endpoint, model = validate_model(cfg)
     if use_light and cfg.get('light_model'):
         model = cfg['light_model']
     responses_api = endpoint.endswith('/responses')
+    effort = cfg.get('light_reasoning_effort' if use_light else 'reasoning_effort', '')
+    is_reasoning_model = bool(effort and effort != 'none') or bool(re.match(r'^(o[1-9]|gpt-5)', model.lower()))
 
-    if responses_api:
-        inputs = []
-        for m in messages:
-            content = m['content']
-            if isinstance(content, list):
-                parts = []
-                for p in content:
-                    if p['type'] == 'text':
-                        parts.append(dict(type='input_text', text=p['text']))
-                    elif p['type'] == 'image_url':
-                        parts.append(dict(type='input_image', image_url=p['image_url']['url']))
-                content = parts
-            inputs.append(dict(role=m['role'], content=content))
-        body = dict(
-            model=model, input=inputs,
-            text=dict(format=dict(type='json_schema', name=task_name, strict=True, schema=schema)),
-            temperature=0, max_output_tokens=max_tokens, stream=False, store=False,
-        )
-        effort = cfg.get('light_reasoning_effort' if use_light else 'reasoning_effort', '')
-        if effort:
-            body['reasoning'] = dict(effort=effort)
-    else:
-        body = dict(
+    def _build_body(use_strict_schema=True):
+        if responses_api:
+            inputs = []
+            for m in messages:
+                content = m['content']
+                if isinstance(content, list):
+                    parts = []
+                    for p in content:
+                        if p['type'] == 'text':
+                            parts.append(dict(type='input_text', text=p['text']))
+                        elif p['type'] == 'image_url':
+                            parts.append(dict(type='input_image', image_url=p['image_url']['url']))
+                    content = parts
+                inputs.append(dict(role=m['role'], content=content))
+            b = dict(
+                model=model, input=inputs,
+                max_output_tokens=max_tokens, stream=False, store=False,
+            )
+            if use_strict_schema:
+                b['text'] = dict(format=dict(type='json_schema', name=task_name, strict=True, schema=schema))
+            else:
+                b['text'] = dict(format=dict(type='json_object'))
+            if not is_reasoning_model:
+                b['temperature'] = 0
+            if effort:
+                b['reasoning'] = dict(effort=effort)
+            return b
+
+        b = dict(
             model=model, messages=messages,
-            response_format=dict(type='json_schema', json_schema=dict(name=task_name, strict=True, schema=schema)),
-            temperature=0, max_tokens=max_tokens, stream=False,
+            max_tokens=max_tokens, stream=False,
         )
-        effort = cfg.get('light_reasoning_effort' if use_light else 'reasoning_effort', '')
+        if use_strict_schema:
+            b['response_format'] = dict(type='json_schema', json_schema=dict(name=task_name, strict=True, schema=schema))
+        else:
+            b['response_format'] = dict(type='json_object')
+        if not is_reasoning_model:
+            b['temperature'] = 0
         if effort:
-            body['reasoning_effort'] = effort
+            b['reasoning_effort'] = effort
+        return b
 
     headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
     if cfg.get('api_key'):
@@ -247,13 +318,44 @@ def chat_json(messages, schema, task_name, *, data_path, db_path=None, use_light
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     started = time.monotonic()
     proto = 'responses' if responses_api else 'chat'
-    try:
-        req = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), headers=headers, method='POST')
-        with opener.open(req, timeout=timeout) as resp:
-            raw = resp.read(MAX_RESPONSE + 1)
-    except (HTTPError, URLError, TimeoutError, OSError, HTTPException) as e:
+    raw = None
+    strict_mode = True
+    last_err = None
+
+    for attempt in range(2):
+        body = _build_body(use_strict_schema=strict_mode)
+        try:
+            req = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), headers=headers, method='POST')
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read(MAX_RESPONSE + 1)
+            break
+        except HTTPError as e:
+            last_err = e
+            err_body = ''
+            try:
+                err_body = e.read(1024).decode('utf-8', 'ignore').lower()
+            except Exception:
+                pass
+            # Downgrade strict json_schema -> json_object once if provider rejects schema format
+            if e.code == 400 and strict_mode and any(k in err_body for k in ('json_schema', 'response_format', 'strict', 'format')):
+                strict_mode = False
+                continue
+            if e.code in (429, 502, 503, 504) and attempt == 0:
+                time.sleep(1.2)
+                continue
+            _ledger_record(db_path, task_name, model, proto, 'failed', (time.monotonic() - started) * 1000)
+            raise LLMError(f'模型请求失败：{e}') from None
+        except (URLError, TimeoutError, OSError, HTTPException) as e:
+            last_err = e
+            if attempt == 0:
+                time.sleep(1.2)
+                continue
+            _ledger_record(db_path, task_name, model, proto, 'failed', (time.monotonic() - started) * 1000)
+            raise LLMError(f'模型请求失败：{e}') from None
+
+    if raw is None:
         _ledger_record(db_path, task_name, model, proto, 'failed', (time.monotonic() - started) * 1000)
-        raise LLMError(f'模型请求失败：{e}') from None
+        raise LLMError(f'模型请求失败：{last_err}')
 
     elapsed = (time.monotonic() - started) * 1000
     if len(raw) > MAX_RESPONSE:
@@ -270,7 +372,9 @@ def chat_json(messages, schema, task_name, *, data_path, db_path=None, use_light
             text = result['choices'][0]['message']['content']
             u = result.get('usage') or {}
             usage = (u.get('prompt_tokens'), u.get('completion_tokens'), u.get('total_tokens'))
-        parsed = json.loads(text)
+        parsed = _extract_json_text(text)
+        if not isinstance(parsed, dict):
+            raise ValueError('expected JSON object')
     except Exception:
         _ledger_record(db_path, task_name, model, proto, 'failed', elapsed)
         raise LLMError('模型未返回有效结构化 JSON') from None
@@ -279,8 +383,8 @@ def chat_json(messages, schema, task_name, *, data_path, db_path=None, use_light
     return parsed
 
 
-def transcribe_audio(audio_bytes, mime, *, asr_url='', asr_model='base', timeout=60):
-    """Transcribe browser or uploaded audio via local WhisperKit ASR (converting WebM->WAV via ffmpeg)."""
+def transcribe_audio(audio_bytes, mime, *, asr_url='', asr_model='base', language='zh', timeout=60):
+    """Transcribe browser or uploaded audio via local WhisperKit ASR (normalizing WebM/MP4/OGG->WAV via ffmpeg)."""
     if not isinstance(audio_bytes, bytes) or not 0 < len(audio_bytes) <= MAX_INPUT:
         raise ValueError('音频为空或超过 20 MB')
     if mime not in AUDIO_TYPES:
@@ -291,7 +395,7 @@ def transcribe_audio(audio_bytes, mime, *, asr_url='', asr_model='base', timeout
         raise LLMUnavailable('尚未配置本地语音转写服务；可直接使用手机/电脑系统语音输入法')
 
     raw = audio_bytes
-    if mime == 'audio/webm':
+    if mime in ('audio/webm', 'audio/mp4', 'audio/ogg'):
         try:
             proc = subprocess.run(
                 ['ffmpeg', '-nostdin', '-v', 'error', '-protocol_whitelist', 'pipe',
@@ -311,7 +415,8 @@ def transcribe_audio(audio_bytes, mime, *, asr_url='', asr_model='base', timeout
 
     boundary = 'family-asr-' + secrets.token_hex(16)
     parts = []
-    for k, v in (('model', model), ('language', 'zh'), ('response_format', 'json'), ('temperature', '0')):
+    lang = str(language or 'zh').strip() or 'zh'
+    for k, v in (('model', model), ('language', lang), ('response_format', 'json'), ('temperature', '0')):
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode('utf-8'))
     parts.extend([
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="rec.{AUDIO_TYPES[mime]}"\r\nContent-Type: {mime}\r\n\r\n'.encode('ascii'),

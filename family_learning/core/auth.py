@@ -174,7 +174,7 @@ def _header_values(headers, name):
     return values if isinstance(values, list) else list(values)
 
 
-def authorized(headers, config):
+def authorized(headers, config, *, rate_limit=True):
     """Return whether exactly one valid Basic credential authorizes this request."""
     global _success_cache
     if not isinstance(config, dict):
@@ -199,6 +199,13 @@ def authorized(headers, config):
     cache_key = hashlib.sha256(canonical + b'\x00' + header.encode('utf-8')).hexdigest()
     if _success_cache is not None and hmac.compare_digest(_success_cache, cache_key):
         return True
+    if rate_limit:
+        now = int(time.time())
+        with _login_lock:
+            _login_attempts[:] = [stamp for stamp in _login_attempts if stamp > now - 60]
+            if len(_login_attempts) >= 10:
+                return False
+            _login_attempts.append(now)
     try:
         candidate_hash = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'),
                                              bytes.fromhex(config['salt']), ITERATIONS).hex()
@@ -325,7 +332,7 @@ def dispatch(handler, config, connect, root):
                 reply(429, {'error': '尝试过于频繁，请一分钟后再试'}, headers={'Retry-After': '60'}); return True
             _login_attempts.append(now)
         header = 'Basic ' + base64.b64encode((obj['username'] + ':' + obj['password']).encode()).decode()
-        if not authorized({'Authorization': header}, config):
+        if not authorized({'Authorization': header}, config, rate_limit=False):
             reply(401, {'error': '账号或密码不正确'}); return True
         secret = secrets.token_urlsafe(32)
         with _sessions(connect) as c:

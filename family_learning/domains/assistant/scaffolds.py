@@ -140,8 +140,16 @@ def split_syllables(word):
             return info['syllables']
     if len(w) <= 4:
         return w
-    parts = re.findall(r'[^aeiouy]*[aeiouy]+(?:[^aeiouy](?=[^aeiouy]))?|[^aeiouy]+$', w, re.IGNORECASE)
+    # Avoid splitting trailing silent-e or trailing consonant codas into bogus syllables
+    silent_e = len(w) >= 5 and w.lower().endswith('e') and not w.lower().endswith(('le', 'ee', 'ye'))
+    core = w[:-1] if silent_e else w
+    parts = re.findall(r'[^aeiouy]*[aeiouy]+(?:[^aeiouy](?=[^aeiouy]))?|[^aeiouy]+$', core, re.IGNORECASE)
     parts = [p for p in parts if p]
+    if len(parts) > 1 and not re.search(r'[aeiouy]', parts[-1], re.IGNORECASE):
+        tail = parts.pop()
+        parts[-1] += tail
+    if silent_e and parts:
+        parts[-1] = parts[-1] + w[-1]
     return ' · '.join(parts) if len(parts) > 1 else w
 
 
@@ -193,6 +201,46 @@ def math_concept_card(text):
         'life_analogy': f'讲「{raw[:20] or "这个概念"}」时先别套公式：拿手边积木或纸片演一遍小数字例子，让孩子亲眼看见变化。',
         'micro_step': '把原题里的数字缩小到 10 以内，先一起试做 1 道超简单热身题。',
         'check_prompt': '做完小例子后请孩子当“小老师”讲一遍为什么，再回到原题。',
+    }
+
+
+def chinese_scaffold_card(text):
+    """Chinese subject scaffold (distinguishes char/radical, poetry, reading, and writing)."""
+    raw = str(text or '').strip()
+    if any(k in raw for k in ('古诗', '诗', '背诵', '默写', '文言', '名句')):
+        return {
+            'kind': 'chinese_scaffold',
+            'concept': '古诗文与课文背默',
+            'prereq_name': '先想画面意思，再记易错字偏旁',
+            'life_analogy': '把诗句想象成一部 4 格连环画，先讲清每一句画了什么景、什么人，再专门圈出最容易写错的 1–2 个字看偏旁。',
+            'micro_step': '先闭眼用自己的白话说一遍这句诗的画面，再把最容易写错的那 1 个字单独写两遍并说出偏旁含义。',
+            'check_prompt': '盖住课本把整句默出来，然后自己当小老师逐字核对偏旁和标点。',
+        }
+    if any(k in raw for k in ('阅读', '短文', '段意', '中心', '修辞', '比喻', '拟人', '赏析', '理解')):
+        return {
+            'kind': 'chinese_scaffold',
+            'concept': '阅读理解三步拆解',
+            'prereq_name': '先回原文找定位句，再按点组织回答',
+            'life_analogy': '阅读题像找线索：第 1 步去文章里画下对应原句；第 2 步看它用了什么手法或描写；第 3 步说出写出了什么特点或情感。',
+            'micro_step': '先不急着写完整答案，只把题目关键词在原文里圈出来，并写下对应的 1 个小词。',
+            'check_prompt': '对照三步检查：有没有答出“写了什么 + 表达了什么感受”？',
+        }
+    if any(k in raw for k in ('作文', '习作', '写话', '病句', '造句', '仿写', '标点')):
+        return {
+            'kind': 'chinese_scaffold',
+            'concept': '句式表达与片段写作',
+            'prereq_name': '先抓主干（谁干什么），再加画面细节',
+            'life_analogy': '写句子像搭积木：先放稳“谁 + 干什么”的底座，再添上 1 个“看到的样子”或“听到的声音”，句子立刻就生动了。',
+            'micro_step': '先用不到 10 个字写出最核心的一句话（谁在干什么），再给它加一个动作或表情词。',
+            'check_prompt': '轻声读一遍自己写的句子，听听顺不顺口、有没有漏掉主语或标点。',
+        }
+    return {
+        'kind': 'chinese_scaffold',
+        'concept': '形近字 / 易错字词辨析',
+        'prereq_name': '形旁表意 + 语境组词对比',
+        'life_analogy': f'区分「{raw[:18] or "易错字词"}」时，不用死抄 10 遍：看偏旁猜意思（比如提手旁和手有关、三点水和水有关），再放进两个不一样的短语里一对比就记牢了。',
+        'micro_step': '找出这两个字/词长得不一样的那一半（偏旁），分别组一个你最熟悉的词。',
+        'check_prompt': '自己出 1 个生活里的小短句把刚分清的字用进去。',
     }
 
 

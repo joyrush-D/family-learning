@@ -133,31 +133,75 @@ def list_records_for_child(conn, child_name, limit=200):
 def learning_snapshot(conn, child, today):
     """Build read-only learning snapshot: wrong items + FSRS priority queue + progress + tags.
 
+    Queries parent records and ALL linked followups separately so >200 rows never truncate FSRS history.
     Zero '%' mastery, zero '已掌握', zero '粗心' labels, strictly 0-DDL.
     """
-    rows = list_records_for_child(conn, child['name'], limit=200)
-    all_att_ids = [aid for r in rows for aid in (r.get('attachments') or [])]
-    uploads_map = list_uploads_map(conn, all_att_ids) if all_att_ids and table_exists(conn, 'uploads') else {}
+    if not table_exists(conn, 'records'):
+        return dict(wrong=[], progress=[], priority_focus=[], tag_summary={}, counts=dict(wrong=0, progress=0, due_priority=0))
 
+    raw_parents = conn.execute(
+        '''SELECT id, child, day, category, subject, title, note, source, attachments,
+                  created, related_record_id, followup_kind, assistance, practice_relation
+           FROM records WHERE child=? AND related_record_id IS NULL
+           ORDER BY day DESC, id DESC LIMIT 300''',
+        (child['name'],),
+    ).fetchall()
+    parents = []
+    for r in raw_parents:
+        d = dict(r)
+        try:
+            d['attachments'] = json.loads(d.get('attachments') or '[]')
+        except (ValueError, TypeError):
+            d['attachments'] = []
+        parents.append(d)
+
+    parent_ids = [r['id'] for r in parents if isinstance(r.get('id'), int)]
     followups_by_wrong = {}
-    for r in rows:
-        rid = r.get('related_record_id')
-        if rid:
-            followups_by_wrong.setdefault(rid, []).append(r)
+    if parent_ids:
+        ph = ','.join('?' for _ in parent_ids)
+        frows = conn.execute(
+            f'''SELECT id, child, day, category, subject, title, note, source, attachments,
+                       created, related_record_id, followup_kind, assistance, practice_relation
+                FROM records WHERE child=? AND related_record_id IN ({ph})
+                ORDER BY day ASC, id ASC''',
+            (child['name'], *parent_ids),
+        ).fetchall()
+        for fr in frows:
+            fd = dict(fr)
+            followups_by_wrong.setdefault(fd['related_record_id'], []).append(fd)
+
+    # Optional legacy topic_retries table lookup (0-DDL)
+    retries_by_record = {}
+    if parent_ids and table_exists(conn, 'topic_retries'):
+        cols = {r[1] for r in conn.execute('PRAGMA table_info(topic_retries)')}
+        if {'record_id', 'outcome', 'created_at'}.issubset(cols):
+            ph = ','.join('?' for _ in parent_ids)
+            rrows = conn.execute(
+                f'SELECT record_id, outcome, created_at FROM topic_retries WHERE record_id IN ({ph}) ORDER BY created_at ASC',
+                parent_ids,
+            ).fetchall()
+            for rr in rrows:
+                retries_by_record.setdefault(rr['record_id'], []).append(dict(rr))
+
+    all_att_ids = [aid for r in parents for aid in (r.get('attachments') or [])]
+    uploads_map = list_uploads_map(conn, all_att_ids) if all_att_ids and table_exists(conn, 'uploads') else {}
 
     wrong_items = []
     progress_items = []
-    for r in rows:
+    for r in parents:
         is_wrong = WRONG_SOURCE in (r.get('source') or '') or str(r.get('title') or '').startswith('错题：')
         att_objs = [uploads_map[a] for a in r.get('attachments') or [] if a in uploads_map]
-        if is_wrong and not r.get('related_record_id'):
+        raw_subj = str(r.get('subject') or '').strip()
+        display_subj = tags.normalize_subject(raw_subj) or raw_subj or '科目待定'
+        if is_wrong:
             fups = followups_by_wrong.get(r['id'], [])
-            plan = fsrs.schedule_wrong(r, followups=fups, today=today)
-            item_tags = tags.extract_tags(r.get('subject', ''), r.get('title', ''), r.get('note', ''))
+            rts = retries_by_record.get(r['id'], [])
+            plan = fsrs.schedule_wrong(r, followups=fups, retries=rts, today=today)
+            item_tags = tags.extract_tags(display_subj, r.get('title', ''), r.get('note', ''))
             wrong_items.append(dict(
                 id=r['id'],
                 day=r['day'],
-                subject=tags.normalize_subject(r.get('subject', '')),
+                subject=display_subj,
                 title=r['title'],
                 note=r['note'],
                 attachments=att_objs,
@@ -165,12 +209,12 @@ def learning_snapshot(conn, child, today):
                 followup_count=len(fups),
                 review_plan=plan,
             ))
-        elif not r.get('related_record_id'):
+        else:
             progress_items.append(dict(
                 id=r['id'],
                 day=r['day'],
                 category=r.get('category') or '学习进展',
-                subject=tags.normalize_subject(r.get('subject', '')),
+                subject=display_subj,
                 title=r['title'],
                 note=r['note'],
                 attachments=att_objs,
@@ -178,21 +222,50 @@ def learning_snapshot(conn, child, today):
 
     priority_focus = sorted(
         [w for w in wrong_items if w.get('review_plan') is not None],
-        key=lambda w: (-(w['review_plan'].get('priority_score') or 0), w['day'], w['id']),
+        key=lambda w: (-(w['review_plan'].get('urgency') or 0), w['day'], w['id']),
     )[:8]
 
     tag_summary = tags.summarize_by_subject([
-        dict(subject=w['subject'], tags=[dict(name=t) for t in w['tags']])
+        dict(
+            subject=w['subject'],
+            tags=[dict(name=t) for t in w['tags']],
+            review_plan=w['review_plan'],
+            record_id=w['id'],
+        )
         for w in wrong_items
     ])
+
+    due_total = sum(1 for w in wrong_items if (w.get('review_plan') or {}).get('due_now'))
 
     return dict(
         wrong=wrong_items,
         progress=progress_items,
         priority_focus=priority_focus,
         tag_summary=tag_summary,
-        counts=dict(wrong=len(wrong_items), progress=len(progress_items), due_priority=len([p for p in priority_focus if p['review_plan'].get('due')])),
+        counts=dict(wrong=len(wrong_items), progress=len(progress_items), due_priority=due_total),
     )
+
+
+def due_fsrs_items(learning_snap, limit=6):
+    """Project FSRS due-now wrong questions for Today's 10-minute review pack (0-DDL)."""
+    items = []
+    for w in (learning_snap or {}).get('wrong') or []:
+        plan = w.get('review_plan') or {}
+        if not plan.get('due_now'):
+            continue
+        items.append(dict(
+            record_id=w['id'],
+            subject=w['subject'],
+            title=w['title'],
+            day=w['day'],
+            stage_label=plan.get('stage_label', '建议今日复测'),
+            reason=plan.get('reason', ''),
+            urgency=int(plan.get('urgency') or 0),
+            next_review_on=plan.get('next_review_on', ''),
+            overdue_days=int(plan.get('overdue_days') or 0),
+        ))
+    items.sort(key=lambda x: (-x['urgency'], -x['overdue_days'], x['record_id']))
+    return items[:int(limit)]
 
 
 def due_family_reviews(conn, child_id, day, today):
@@ -256,8 +329,11 @@ def defer_reviews_to_tomorrow(cfg, child, event_ids):
         return open_rw(cfg.db_path)
 
     def _profiles():
-        with _connect() as c:
+        c = _connect()
+        try:
             return load_profiles(c, cfg)
+        finally:
+            c.close()
 
     store = cal_mod.Store(_connect, _profiles, cfg.data)
     deferred = 0

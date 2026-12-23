@@ -88,8 +88,21 @@ VALID_OPTIONS = {
 EVENT_KINDS = frozenset({'mood', 'pause', 'help_request', 'autonomy_explore', 'focus_order'})
 _ALLOWED_PROFILE_FIELDS = frozenset({'child_id', *DEFAULT_PROFILE.keys()})
 _ALLOWED_EVENT_FIELDS = frozenset({'kind', 'mood', 'text', 'item_id', 'request_key', 'day'})
-_PRIVATE_MARKER_RE = re.compile(r'(参考答案|教师参考|标准答案|正确答案|原答[:：]|答案[:：]).*')
+_PRIVATE_MARKER_RE = re.compile(r'(参考答案|教师参考|标准答案|正确答案|原答[:：]|答案[:：]|家长核对[:：]|家长私密).*', re.DOTALL)
 _PREFIX_CLEAN_RE = re.compile(r'^(【待核】|错题[:：]|语文错题[:：]?|数学错题[:：]?|英语错题[:：]?|科学错题[:：]?)+')
+_PCT_NUM_RE = re.compile(r'\d+(?:\.\d+)?\s*[%％]')
+_ANXIETY_WORD_RE = re.compile(r'(又?粗心|马虎|太笨|真笨|好蠢|笨蛋|考砸|扣分|不及格|怎么老错|说了[好多几八十]+遍|比[哥姐弟妹]差|太差劲)')
+
+
+def is_older_grade(grade):
+    """Detect Grade 4–9 / middle school so older kids receive respectful, non-infantile tone."""
+    g = str(grade or '').strip()
+    if not g:
+        return False
+    if any(k in g for k in ('四', '五', '六', '七', '八', '九', '初', '高', '中学')):
+        return True
+    m = re.search(r'(\d+)', g)
+    return bool(m and int(m.group(1)) >= 4)
 
 
 def _now_iso(now=None):
@@ -340,19 +353,31 @@ def today_events(c, child_id, day):
 
 
 def recent_implicit_signals(c, child_id, today, days=14):
-    """Read last N days of child camp events to infer invisible adaptation hints (0-DDL)."""
-    out = {'days': days, 'pause_total': 0, 'help_total': 0, 'tired_stuck_days': 0, 'ready_days': 0, 'autonomy_days': 0, 'total_events': 0}
+    """Read last N days of child camp events with daily deduplication & 7-day half-life decay (0-DDL).
+
+    - Takes each natural day's LATEST mood (so recovering tired -> ready isn't permanently tainted).
+    - Separates healthy 3-minute self-regulation pauses from fatigue/frustration patterns.
+    """
+    out = {
+        'days': days, 'pause_total': 0, 'help_total': 0,
+        'tired_stuck_days': 0, 'tired_weighted': 0.0,
+        'ready_days': 0, 'ready_weighted': 0.0,
+        'autonomy_days': 0, 'autonomy_entries': [], 'total_events': 0,
+    }
     if not child_id or not today or not _has_table(c, 'child_motivation_events'):
         return out
     try:
-        cutoff = (dt.date.fromisoformat(str(today)) - dt.timedelta(days=days)).isoformat()
+        today_d = dt.date.fromisoformat(str(today))
+        cutoff = (today_d - dt.timedelta(days=days)).isoformat()
     except ValueError:
         return out
     rows = c.execute(
-        'SELECT day,kind,mood FROM child_motivation_events WHERE child_id=? AND day>=? ORDER BY id ASC',
+        'SELECT id,day,kind,mood,text FROM child_motivation_events WHERE child_id=? AND day>=? ORDER BY day ASC, id ASC',
         (child_id, cutoff),
     ).fetchall()
-    tired_days, ready_days, auto_days = set(), set(), set()
+    last_mood_by_day = {}
+    auto_days = set()
+    auto_entries = []
     for r in rows:
         out['total_events'] += 1
         k = r['kind']
@@ -360,16 +385,28 @@ def recent_implicit_signals(c, child_id, today, days=14):
             out['pause_total'] += 1
         elif k == 'help_request':
             out['help_total'] += 1
-        elif k == 'mood':
-            if r['mood'] in ('tired', 'stuck'):
-                tired_days.add(r['day'])
-            elif r['mood'] == 'ready':
-                ready_days.add(r['day'])
-        elif k == 'autonomy_explore':
+        elif k == 'mood' and r['mood'] in MOOD_OPTIONS:
+            last_mood_by_day[r['day']] = r['mood']
+        elif k == 'autonomy_explore' and r['text']:
             auto_days.add(r['day'])
-    out['tired_stuck_days'] = len(tired_days)
-    out['ready_days'] = len(ready_days)
+            auto_entries.append({'id': r['id'], 'day': r['day'], 'text': r['text']})
+
+    for d_str, mood in last_mood_by_day.items():
+        try:
+            age = max(0, (today_d - dt.date.fromisoformat(d_str)).days)
+        except ValueError:
+            age = 0
+        weight = 0.5 ** (age / 7.0)
+        if mood in ('tired', 'stuck'):
+            out['tired_stuck_days'] += 1
+            out['tired_weighted'] += weight
+        elif mood == 'ready':
+            out['ready_days'] += 1
+            out['ready_weighted'] += weight
+    out['tired_weighted'] = round(out['tired_weighted'], 2)
+    out['ready_weighted'] = round(out['ready_weighted'], 2)
     out['autonomy_days'] = len(auto_days)
+    out['autonomy_entries'] = auto_entries[-6:]
     return out
 
 
@@ -383,77 +420,92 @@ def read_state(c, child_id, day):
 
 
 def resolve_implicit_adaptation(profile, recent):
-    """Silently refine defaults from observed behavior so parents don't face a 17-button questionnaire."""
+    """Silently refine defaults from multi-day patterns without mislabeling healthy pauses or independent help."""
     effective = dict(profile)
     recent = recent or {}
     notes = []
     configured = bool(profile.get('configured'))
 
     if not configured:
-        if recent.get('pause_total', 0) >= 2 or recent.get('tired_stuck_days', 0) >= 2:
+        # Only shift to gentle_start on multi-day recency-weighted fatigue/stuck patterns (never for taking healthy breaks!)
+        if recent.get('tired_weighted', 0.0) >= 1.8 or recent.get('tired_stuck_days', 0) >= 3:
             effective['sensitivity_care'] = 'gentle_start'
-            notes.append('近期观察到孩子在卡壳或累时会用暂停放松，已悄悄保持「轻启动·每次只看 1 件事 + 5 分钟开头」，无需手动填表。')
-        elif recent.get('ready_days', 0) >= 3 and recent.get('tired_stuck_days', 0) == 0:
+            notes.append(f'近两周有 {recent.get("tired_stuck_days", 0)} 天反馈偏累或卡壳，已自动保持「一次只聚焦 1 题 + 5 分钟起步」，减少清单压迫感。')
+        elif recent.get('ready_weighted', 0.0) >= 2.2 and recent.get('tired_stuck_days', 0) == 0:
             effective['sensitivity_care'] = 'steady'
-            notes.append('近两周孩子状态比较平稳，已自动保持「稳步按节奏」展示；觉得多时孩子仍可一键只看 1 件事。')
-        if recent.get('help_total', 0) >= 2:
-            effective['social_energy'] = 'co_work'
-            notes.append('孩子卡住时愿意主动招手求助，开头 5 分钟安静陪坐往往最省力。')
+            notes.append('近两周整体精力比较平稳，保持「稳步按节奏」展示；觉得多时孩子仍可一键切换单题聚焦。')
+        if recent.get('pause_total', 0) > 0:
+            notes.append(f'近两周孩子主动使用暂停休息 {recent["pause_total"]} 次，这是健康的自我节奏调节。')
+        if recent.get('help_total', 0) > 0:
+            notes.append(f'卡壳时主动招手求助 {recent["help_total"]} 次，说明心理安全感不错，保持“等他求助再介入”最省力。')
 
     if not notes:
         if configured:
             notes.append('正按你微调过的偏好悄悄适配孩子端展示与负荷阈值（平时无需反复设置，需要调整时展开即可）。')
         else:
-            notes.append('已默认启用「轻启动护自信」隐形适配（孩子端一次只亮 1 件事、5 分钟起步），系统会随日常使用悄悄调整，不用先填问卷。')
+            notes.append('已默认启用「单题聚焦护自信」隐形适配（孩子端一次只亮 1 题、5 分钟起步），系统会随日常使用悄悄微调，不用先填问卷。')
 
     return effective, ' '.join(notes)
 
 
-def adaptations(profile):
-    """Deterministic, transparent adaptation hints derived from non-labeling preferences."""
+def adaptations(profile, grade=''):
+    """Deterministic, grade-aware adaptation hints derived from non-labeling preferences."""
     curiosity = profile.get('curiosity_style', 'why_first')
     structure = profile.get('structure_need', 'step_by_step')
     social = profile.get('social_energy', 'teach_back')
     sensitivity = profile.get('sensitivity_care', 'gentle_start')
+    older = is_older_grade(grade)
 
     focus_first = sensitivity == 'gentle_start'
     micro_min = 5 if (sensitivity == 'gentle_start' or structure == 'timebox') else 10
     overload_threshold = {'gentle_start': 3, 'steady': 4, 'challenge': 5}.get(sensitivity, 3)
 
-    welcome_map = {
-        ('gentle_start', 'why_first'): '一次只看眼前 1 件事，先试 5 分钟，弄懂一个小道理就超棒。',
-        ('gentle_start', 'hands_on'): '一次只看眼前 1 件事，先动手试 5 分钟，动起来就会顺很多。',
-        ('gentle_start', 'story'): '一次只看眼前 1 件事，把它当成今天的小探险，先试 5 分钟。',
-        ('challenge', 'why_first'): '选一件你想先攻克的事，想透原理再下手，节奏由你定。',
-        ('challenge', 'hands_on'): '挑一件最想攻克的任务先试手，看看今天能跨过几个卡点。',
-        ('challenge', 'story'): '挑一件最想先做的事，带着好奇心出发吧。',
-    }
-    welcome_cue = welcome_map.get(
-        (sensitivity, curiosity),
-        '先挑一项自己想先做的事，做完歇一会儿，再看看今天的成长。',
-    )
-
-    help_prompt = {
-        'teach_back': '卡住时别着急，试着把题意讲给家长听，讲着讲着灵感就来了。',
-        'co_work': '开头有点难？可以请家长安静陪你开个头，顺过前 5 分钟就会轻松很多。',
-        'independent': '卡住了可以先按「我的暂停键」歇 3 分钟换换脑子，需要时再招手找家长。',
-    }.get(social, '卡住了很正常，可以歇 3 分钟，也可以随时请家长搭把手。')
+    if older:
+        welcome_cue = (
+            '每次聚焦当前 1 题，先试 5 分钟找准卡点，节奏由你自己掌握。'
+            if focus_first
+            else '选一科最想先理顺的开始，做完一题看反馈，不赶数量。'
+        )
+        help_prompt = {
+            'teach_back': '卡住时把核心思路用一两句话理一遍，或者请小助手拆一步提示。',
+            'co_work': '开头不好切入时，可以约家长一起看前 5 分钟理清题意。',
+            'independent': '卡住了可以先暂停 3 分钟换换思路，需要时再给家长发一条求助。',
+        }.get(social, '卡住很正常，可以先歇 3 分钟，也可以随时请家长一起看。')
+    else:
+        welcome_map = {
+            ('gentle_start', 'why_first'): '一次只看眼前 1 题，先试 5 分钟，弄懂一个小道理就很棒。',
+            ('gentle_start', 'hands_on'): '一次只看眼前 1 题，先动手试 5 分钟，动起来就会顺很多。',
+            ('gentle_start', 'story'): '一次只看眼前 1 题，把它当成今天的小探险，先试 5 分钟。',
+            ('challenge', 'why_first'): '选一件你想先攻克的事，想透原理再下手，节奏由你定。',
+            ('challenge', 'hands_on'): '挑一件最想攻克的任务先试手，看看今天能跨过几个卡点。',
+            ('challenge', 'story'): '挑一件最想先做的事，带着好奇心出发吧。',
+        }
+        welcome_cue = welcome_map.get(
+            (sensitivity, curiosity),
+            '先挑一项自己想先做的事，做完歇一会儿，再看看今天的成长。',
+        )
+        help_prompt = {
+            'teach_back': '卡住时别着急，试着把题意讲给家长听，讲着讲着灵感就来了。',
+            'co_work': '开头有点难？可以请家长安静陪你开个头，顺过前 5 分钟就会轻松很多。',
+            'independent': '卡住了可以先按「歇 3 分钟」换换脑子，需要时再招手找家长。',
+        }.get(social, '卡住了很正常，可以歇 3 分钟，也可以随时请家长搭把手。')
 
     parent_tip_parts = []
     if sensitivity == 'gentle_start':
-        parent_tip_parts.append('清单压迫感会放大畏难：先陪孩子挑 1 件 5 分钟内能上手的小事，再谈后面')
+        parent_tip_parts.append('清单压迫感会放大畏难：先陪孩子聚焦 1 题、5 分钟内上手，再谈后面')
     elif sensitivity == 'challenge':
         parent_tip_parts.append('孩子愿意接受适度挑战：先肯定拆解策略，不因卡壳急着代答')
     else:
         parent_tip_parts.append('保持平稳节奏，完成一段后留出喘气时间')
     if social == 'teach_back':
-        parent_tip_parts.append('复盘时请他当“小老师”讲一遍思路，胜过家长反复讲解')
+        parent_tip_parts.append('复盘时请他把思路讲给你听，胜过家长反复讲解')
     elif social == 'co_work':
         parent_tip_parts.append('开头 5 分钟安静陪坐帮他越过启动阻力，进入状态后逐步退后')
     else:
         parent_tip_parts.append('给足不被打断的独立空间，等他主动招手再介入')
 
     return {
+        'age_tier': 'older' if older else 'younger',
         'focus_first_mode': focus_first,
         'micro_start_minutes': micro_min,
         'overload_threshold': overload_threshold,
@@ -467,17 +519,23 @@ def _safe_child_title(raw_title, subject=''):
     text = str(raw_title or '').strip()
     text = _PRIVATE_MARKER_RE.sub('', text)
     text = _PREFIX_CLEAN_RE.sub('', text).strip(' ：:·|-')
-    text = re.sub(r'\s+', ' ', text).strip()
+    text = _ANXIETY_WORD_RE.sub('', text)
+    text = _PCT_NUM_RE.sub('', text).replace('%', '').replace('％', '')
+    text = text.replace('已掌握', '稳步巩固中')
+    text = re.sub(r'\s+', ' ', text).strip(' ，,。！!？?：:·|-')
     if not text:
         text = f'{subject}学习小步' if subject else '一次认真尝试'
     return text[:48] + ('…' if len(text) > 48 else '')
 
 
 def sanitize_child_text(raw, limit=200):
-    """Strip parent-private markers, percentage mastery, and '已掌握' before rendering to child."""
+    """Strip parent-private markers (multi-line), judgmental venting, percentages, and '已掌握'."""
     text = str(raw or '').strip()
     text = _PRIVATE_MARKER_RE.sub('', text)
-    text = text.replace('%', '％').replace('已掌握', '稳步巩固中')
+    text = _PREFIX_CLEAN_RE.sub('', text)
+    text = _ANXIETY_WORD_RE.sub('', text)
+    text = _PCT_NUM_RE.sub('', text).replace('%', '').replace('％', '')
+    text = text.replace('已掌握', '稳步巩固中')
     text = re.sub(r'\s+', ' ', text).strip()
     return text[:limit]
 
@@ -494,27 +552,29 @@ def _is_unresolved_wrong(record):
     return False
 
 
-def victory_wall(child_name, records, limit=8):
-    """Derive child-safe growth-mindset victories strictly from this child's own records.
+def victory_wall(child_name, records, limit=8, *, autonomy_entries=(), grade=''):
+    """Derive child-safe growth-mindset victories strictly from this child's own records & autonomy sparks.
 
     Privacy guarantee: NEVER includes record['note'], teacher answers, parent comments,
     or other children's rows.
     """
+    older = is_older_grade(grade)
     own = [r for r in (records or []) if r.get('child') == child_name]
     by_id = {r['id']: r for r in own if isinstance(r.get('id'), int)}
 
-    # Collect followups per parent record id
+    # Collect verified followups per parent record id (skip unverified or failed followups)
     followups_by_parent = {}
     for r in own:
         fk = r.get('followup_kind') or ''
         rel = r.get('related_record_id')
-        if fk in ('订正', '复测', '独立复测') and isinstance(rel, int):
+        note = str(r.get('note') or '')
+        if fk in ('订正', '复测', '独立复测') and isinstance(rel, int) and '[核定:仍错]' not in note:
             followups_by_parent.setdefault(rel, []).append(r)
 
     wins = []
     seen_keys = set()
 
-    # 1. Resolved wrong questions (retest wins & corrections)
+    # 1. Verified resolved wrong questions (retest wins & corrections)
     for parent_id, fups in followups_by_parent.items():
         parent = by_id.get(parent_id)
         if not parent:
@@ -526,7 +586,14 @@ def victory_wall(child_name, records, limit=8):
         fk = latest.get('followup_kind') or '订正'
         is_retest = fk in ('复测', '独立复测')
         subj = str(parent.get('subject') or latest.get('subject') or '综合').strip() or '综合'
+        # Preserve child's own reflection from latest title if present
         title = _safe_child_title(parent.get('title') or latest.get('title'), subj)
+        l_title = str(latest.get('title') or '')
+        m_refl = re.search(r'（([^（）]{2,40})）$', l_title)
+        if m_refl:
+            refl_txt = sanitize_child_text(m_refl.group(1), 36)
+            if refl_txt and refl_txt not in title:
+                title = f'{title}（{refl_txt}）'
         day = str(latest.get('day') or parent.get('day') or '')
         key = ('wrong_win', parent_id)
         if key in seen_keys:
@@ -538,19 +605,21 @@ def victory_wall(child_name, records, limit=8):
             'subject': subj,
             'title': title,
             'kind': 'retest_win' if is_retest else 'correction_step',
-            'badge_label': '独立跨过卡点' if is_retest else '认真订正一步',
+            'badge_label': '独立攻克卡点' if is_retest else '理顺卡点一步',
             'encouragement': (
-                '上次遇到卡点，你靠自己重新试了一遍——大脑又长出新连接了！'
+                ('此前卡住的题型这次靠自己顺利跨过了，拆解思路越来越稳。' if older else '上次遇到卡点，你靠自己重新试顺了，方法真的管用！')
                 if is_retest
-                else '把卡住的地方理顺了，每一次订正都是在给大脑升级。'
+                else ('把卡住的步骤理顺了，下次遇到同型题会更从容。' if older else '把卡住的地方一步步理顺了，扎实推进了一步。')
             ),
         })
 
-    # 2. Standalone progress & interest moments (excluding raw wrong items & linked followups already counted)
+    # 2. Standalone progress, effort & interest moments
     for r in own:
         fk = r.get('followup_kind') or ''
         rel = r.get('related_record_id')
         if fk in ('订正', '复测', '独立复测') and isinstance(rel, int):
+            continue
+        if '[核定:仍错]' in str(r.get('note') or ''):
             continue
         cat = str(r.get('category') or '')
         if cat not in ('学习进展', '兴趣'):
@@ -566,33 +635,53 @@ def victory_wall(child_name, records, limit=8):
             continue
         seen_keys.add(key)
         is_interest = cat == '兴趣'
+        is_pending = fk == '待家长核对'
         wins.append({
             'id': f'moment-{rid}',
             'day': day,
             'subject': subj,
             'title': title,
             'kind': 'interest_spark' if is_interest else 'progress_note',
-            'badge_label': '自主探索火花' if is_interest else '成长小脚印',
+            'badge_label': '自主探索火花' if is_interest else ('认真完成待复盘' if is_pending else '成长脚印'),
             'encouragement': (
-                '好奇心是最好的引擎，保留这份自己想去探索的热情！'
-                if is_interest
-                else '又留下一个踏实的脚印，持续的小步积累最有力。'
+                '把时间留给真正好奇的事，保持这份探索节奏。' if is_interest
+                else ('已经认真写完这组练习，和家长一起快速核对就更稳了。' if is_pending else '又留下一个踏实的推进记录，稳步积累最有效。')
             ),
+        })
+
+    # 3. Child camp autonomy-explore choices (ensures picking an exploration topic actually lights up the wall!)
+    for ae in autonomy_entries or ():
+        txt = sanitize_child_text(ae.get('text') or '', 48)
+        if not txt:
+            continue
+        day = str(ae.get('day') or '')
+        key = ('autonomy', day, txt)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        wins.append({
+            'id': f'auto-{ae.get("id", day)}',
+            'day': day,
+            'subject': '自主探索',
+            'title': txt,
+            'kind': 'interest_spark',
+            'badge_label': '自主探索火花',
+            'encouragement': '这是你自己挑的探索小事，留出属于好奇心的时间很珍贵。',
         })
 
     wins.sort(key=lambda w: (w['day'], w['kind'] == 'retest_win', w['id']), reverse=True)
     return wins[:limit]
 
 
-def praise_cues(child_name, profile, records, signals, today):
-    """Generate 1-3 concrete, evidence-backed process-praise coaching scripts for parents."""
+def praise_cues(child_name, profile, records, signals, today, *, autonomy_entries=(), grade=''):
+    """Generate 1-3 concrete, evidence-backed strategy-praise conversation prompts for parents."""
     today_iso = _today_iso(today)
     try:
         cutoff = (dt.date.fromisoformat(today_iso) - dt.timedelta(days=7)).isoformat()
     except ValueError:
         cutoff = ''
 
-    wins = victory_wall(child_name, records, limit=12)
+    wins = victory_wall(child_name, records, limit=12, autonomy_entries=autonomy_entries, grade=grade)
     recent_wins = [w for w in wins if not cutoff or (w['day'] and w['day'] >= cutoff)]
     cues = []
 
@@ -600,29 +689,29 @@ def praise_cues(child_name, profile, records, signals, today):
     if retest:
         cues.append({
             'focus': '肯定攻克策略（胜任感）',
-            'script': f'“上次【{retest["subject"]}】的「{retest["title"]}」还卡了一下，这周你愿意重新试并理顺了，说明一步步拆开想这个方法真管用！”',
+            'script': f'“上次【{retest["subject"]}】的「{retest["title"]}」还卡了一下，这次你自己理顺做出来了，你是怎么想到关键那一步的？”',
             'evidence': f'{retest["day"]} · {retest["badge_label"]}',
         })
     else:
         corr = next((w for w in recent_wins if w['kind'] == 'correction_step'), None)
         if corr:
             cues.append({
-                'focus': '把错误变成成长信号（成长型思维）',
-                'script': f'“刚才【{corr["subject"]}】「{corr["title"]}」你没有逃避，而是把错处认真订正明白了，这正是大脑长新连接的时候。”',
+                'focus': '看见复盘方法（成长型思维）',
+                'script': f'“刚才【{corr["subject"]}】「{corr["title"]}」你一步步把卡住的地方理顺了，哪一步让你突然觉得清晰起来的？”',
                 'evidence': f'{corr["day"]} · {corr["badge_label"]}',
             })
 
     if signals.get('pause_count', 0) > 0 or signals.get('help_requests'):
         cues.append({
             'focus': '肯定自我调节与求助（心理安全）',
-            'script': '“今天遇到卡壳时你主动按下暂停/找我搭把手，没有硬扛着发脾气，这是特别成熟的学习习惯。”',
+            'script': '“遇到卡壳时你先停下来换口气/主动来找我一起看，很会照顾自己的学习节奏。”',
             'evidence': f'今日暂停 {signals.get("pause_count", 0)} 次 · 求助 {len(signals.get("help_requests") or [])} 次',
         })
 
     if signals.get('autonomy_explore'):
         cues.append({
             'focus': '看见自主探索（自主感）',
-            'script': f'“看到你今天自己安排了「{signals["autonomy_explore"]}」，我很喜欢你为自己的好奇心留时间。”',
+            'script': f'“看到你今天给自己安排了「{signals["autonomy_explore"]}」，里面有什么最有意思的发现，待会讲给我听听？”',
             'evidence': f'{signals.get("day", today_iso)} · 今日自主探索',
         })
     else:
@@ -630,24 +719,24 @@ def praise_cues(child_name, profile, records, signals, today):
         if prog and len(cues) < 2:
             cues.append({
                 'focus': '肯定持续投入（过程归因）',
-                'script': f'“我注意到你最近在【{prog["subject"]}】留下了「{prog["title"]}」这份认真记录，稳稳往前走比一次考满分更重要。”',
+                'script': f'“我注意到你最近在【{prog["subject"]}】留下了「{prog["title"]}」这份认真记录，这种稳步推进的方法很扎实。”',
                 'evidence': f'{prog["day"]} · {prog["badge_label"]}',
             })
 
     if not cues:
-        adapt = adaptations(profile)
+        adapt = adaptations(profile, grade=grade)
         cues.append({
             'focus': '开启无压正向对话（归属感）',
-            'script': '“今天不用一下做完所有事，你挑一件最顺手的小事先试 5 分钟，做完我们再一起看。”',
+            'script': '“今天不用一次做完所有事，你挑一件最顺手的小事先试 5 分钟，做完我们再一起看。”',
             'evidence': adapt['parent_strategy_tip'],
         })
 
     return cues[:3]
 
 
-def overload_guard(profile, signals, overdue_count=0, due_review_count=0):
+def overload_guard(profile, signals, overdue_count=0, due_review_count=0, grade=''):
     """Evaluate child mental-load guardrail without punishing or diagnosing."""
-    adapt = adaptations(profile)
+    adapt = adaptations(profile, grade=grade)
     threshold = adapt['overload_threshold']
     active_load = max(0, int(overdue_count or 0)) + max(0, int(due_review_count or 0))
     mood = signals.get('mood') or ''
@@ -690,10 +779,13 @@ def overload_guard(profile, signals, overdue_count=0, due_review_count=0):
 def build_parent_snapshot(child, records, today, state, overdue_count=0, due_review_count=0):
     """Parent-facing motivation & mental-health coaching snapshot."""
     profile = state['profile']
-    signals = state['signals']
-    effective_profile, implicit_hint = resolve_implicit_adaptation(profile, state.get('recent'))
-    adapt = adaptations(effective_profile)
-    wins = victory_wall(child['name'], records, limit=6)
+    signals = state.get('signals') or {}
+    recent = state.get('recent') or {}
+    grade = child.get('grade', '')
+    effective_profile, implicit_hint = resolve_implicit_adaptation(profile, recent)
+    adapt = adaptations(effective_profile, grade=grade)
+    auto_entries = recent.get('autonomy_entries') or []
+    wins = victory_wall(child['name'], records, limit=6, autonomy_entries=auto_entries, grade=grade)
     return {
         'child_id': child['id'],
         'profile': profile,
@@ -705,21 +797,26 @@ def build_parent_snapshot(child, records, today, state, overdue_count=0, due_rev
         'today_signals': signals,
         'victories': wins,
         'victory_count': len(wins),
-        'praise_cues': praise_cues(child['name'], effective_profile, records, signals, today),
+        'praise_cues': praise_cues(child['name'], effective_profile, records, signals, today, autonomy_entries=auto_entries, grade=grade),
         'praise_rule': '夸具体策略、努力与自我调节，不贴「真聪明 / 又粗心」特质标签，不比较兄弟。',
-        'overload_guard': overload_guard(effective_profile, signals, overdue_count=overdue_count, due_review_count=due_review_count),
+        'overload_guard': overload_guard(effective_profile, signals, overdue_count=overdue_count, due_review_count=due_review_count, grade=grade),
     }
 
 
 def build_child_snapshot(child, records, today, state):
-    """Child-facing growth camp snapshot (strictly isolated and sanitized)."""
+    """Child-facing growth camp snapshot (strictly isolated, grade-aware, and sanitized)."""
     profile = state['profile']
-    signals = state['signals']
-    effective_profile, _ = resolve_implicit_adaptation(profile, state.get('recent'))
-    adapt = adaptations(effective_profile)
-    wins = victory_wall(child['name'], records, limit=8)
+    signals = state.get('signals') or {}
+    recent = state.get('recent') or {}
+    grade = child.get('grade', '')
+    older = is_older_grade(grade)
+    effective_profile, _ = resolve_implicit_adaptation(profile, recent)
+    adapt = adaptations(effective_profile, grade=grade)
+    auto_entries = recent.get('autonomy_entries') or []
+    wins = victory_wall(child['name'], records, limit=8, autonomy_entries=auto_entries, grade=grade)
     return {
         'today': _today_iso(today),
+        'age_tier': adapt['age_tier'],
         'focus_first_mode': adapt['focus_first_mode'],
         'micro_start_minutes': adapt['micro_start_minutes'],
         'welcome_cue': adapt['welcome_cue'],
@@ -733,5 +830,9 @@ def build_child_snapshot(child, records, today, state):
         'checkin': signals,
         'victories': wins,
         'victory_count': len(wins),
-        'growth_note': '这里只记录你认真尝试和跨过卡点的脚印：不排名、不扣分，卡住了可以随时歇一会儿或找家长搭把手。',
+        'growth_note': (
+            '这里只记录你理顺卡点与自主探索的过程：不排名、不打分，卡住随时可以暂停或求助。'
+            if older
+            else '这里只记录你认真尝试和跨过卡点的脚印：不排名、不扣分，卡住了可以随时歇一会儿或找家长搭把手。'
+        ),
     }

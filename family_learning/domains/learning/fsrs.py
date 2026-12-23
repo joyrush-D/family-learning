@@ -25,7 +25,26 @@ HARD = 2
 GOOD = 3
 EASY = 4
 
-_FAIL_CUE = re.compile(r'仍错|还是错|又错|没做对|未做对|答错|做错|不会做|依然错|重做错|没背出|背不出|默错')
+_FAIL_CUE = re.compile(r'(?:^|[，,。；;\s])(?:复测仍错|仍错|还是错|又错|没做对|未做对|答错|做错|不会做|依然错|重做错|没背出|背不出|默错)(?!.*(?:全对|做对了|改对|订正对|独立过))')
+_VERDICT_PASS = '[核定:独立做对]'
+_VERDICT_HELP = '[核定:提示懂]'
+_VERDICT_FAIL = '[核定:仍错]'
+
+# FSRS-5 standard default parameters (MIT-licensed open-spaced-repetition/py-fsrs subset)
+_W6 = 1.48   # difficulty linear step
+_W7 = 0.06   # difficulty mean reversion
+_W8 = 1.54   # recall stability factor
+_W9 = 0.14   # stability decay exponent
+_W10 = 1.01  # retrievability sensitivity
+_W11 = 1.94  # forget stability base
+_W12 = 0.11  # forget difficulty exponent
+_W13 = 0.29  # forget stability exponent
+_W14 = 2.27  # forget retrievability sensitivity
+_W15 = 0.29  # hard penalty
+_W16 = 2.61  # easy bonus
+_W17 = 0.50  # short-term stability factor
+_W18 = 0.65  # short-term stability offset
+_D0_GOOD = 5.0
 
 
 def _parse_day(value):
@@ -50,7 +69,7 @@ def _clamp(val, lo, hi):
 
 
 def retrievability(elapsed_days, stability):
-    """FSRS-4.5 power-law retrievability in (0, 1]. Equals 0.9 when elapsed_days == stability."""
+    """FSRS-5 power-law retrievability in (0, 1]. Equals 0.9 when elapsed_days == stability."""
     if stability <= 0:
         return 0.0
     elapsed = max(0.0, float(elapsed_days))
@@ -64,48 +83,59 @@ def _next_interval(stability, desired=DESIRED_RETENTION):
 
 
 def _step(stability, difficulty, elapsed_days, rating, same_item=False):
-    """Advance FSRS (stability, difficulty) for one chronological review event."""
+    """Advance FSRS-5 (stability, difficulty) for one chronological review event.
+
+    - Linear-damped difficulty update prevents Difficulty Hell on repeated lapses.
+    - Same-day HARD (assisted correction) schedules +1 day overnight consolidation (not +3d!).
+    - Short-term cramming factor prevents rapid same-day repetition from inflating intervals.
+    """
     r = retrievability(elapsed_days, stability)
-    d_next = _clamp(difficulty - 0.65 * (rating - 3) + 0.05 * (5.0 - difficulty), 1.0, 10.0)
+    delta_d = -_W6 * (rating - 3)
+    d_linear = difficulty + delta_d * ((10.0 - difficulty) / 9.0)
+    d_next = _clamp(_W7 * _D0_GOOD + (1.0 - _W7) * d_linear, 1.0, 10.0)
 
     if rating == AGAIN:
-        # Lapse: drop stability sharply so the child revisits soon.
-        s_next = _clamp(max(1.0, min(stability * 0.45, 2.0)), 1.0, 2.0)
-        return s_next, _clamp(d_next + 0.4, 1.0, 10.0)
+        # FSRS-5 post-lapse stability (capped cleanly to prompt timely revisit without total amnesia)
+        s_forget = _W11 * (d_next ** -_W12) * (((stability + 1.0) ** _W13) - 1.0) * math.exp(_W14 * (1.0 - r))
+        s_next = _clamp(min(stability * 0.5, max(1.0, s_forget)), 1.0, 2.0)
+        return s_next, d_next
 
     if rating == HARD:
-        # Correction or assisted attempt: modest consolidation, capped tightly so help never fakes retention.
+        # Correction or assisted attempt: overnight +1d consolidation on same day; cautious growth later.
         if elapsed_days <= 0:
-            s_next = _clamp(max(stability * 1.15, 2.5), 2.0, 4.0)
-        elif stability < 5.0:
-            s_next = _clamp(max(stability * 1.35, 3.0), 2.0, 5.0)
+            s_next = 1.0
+        elif stability < 4.0:
+            s_next = _clamp(max(stability * 1.25, 2.0), 1.0, 4.0)
         else:
-            s_next = _clamp(stability * 1.08, 2.0, 10.0)
+            s_next = _clamp(stability * 1.12, 2.0, 10.0)
         return s_next, d_next
 
-    # GOOD or EASY (independent verification)
-    if elapsed_days <= 0:
-        # Same-day review: avoid cramming inflation (FSRS-5 short-term factor).
-        mult = 1.45 if same_item else 1.75
-        cap = 5.0 if same_item else 7.0
-        s_next = _clamp(max(stability * mult, 3.0), 2.0, cap)
+    # GOOD or EASY (verified independent recall)
+    if elapsed_days <= 0 or r > 0.95:
+        # FSRS-5 short-term stability guard: prevent same-day cramming from inflating long intervals!
+        short_mult = math.exp(_W17 * (rating - 3 + _W18))
+        cap = 3.0 if same_item else 5.0
+        s_next = _clamp(stability * min(short_mult, 1.5 if same_item else 1.8), 1.0, cap)
         return s_next, d_next
 
-    # Standard FSRS recall stability gain: grows more when recalled after a real interval (lower R).
-    gain = math.exp(0.92) * (11.0 - d_next) * (stability ** -0.2) * (math.exp(0.85 * (1.0 - r)) - 1.0)
-    if rating == EASY:
-        gain *= 1.25
+    # Standard FSRS-5 recall stability gain (grows meaningfully only after real spacing)
+    hard_pen = _W15 if rating == HARD else 1.0
+    easy_bon = _W16 if rating == EASY else 1.0
+    gain = math.exp(_W8) * (11.0 - d_next) * (stability ** -_W9) * (math.exp(_W10 * (1.0 - r)) - 1.0) * hard_pen * easy_bon
     if same_item:
-        # Re-doing the exact same question is weaker than a fresh similar question.
-        gain *= 0.45
-        s_next = _clamp(stability * (1.0 + max(0.25, gain)), 3.0, 14.0)
+        # Re-doing the exact same question is weaker evidence than an unseen similar variant
+        s_next = _clamp(stability * (1.0 + gain * 0.45), 2.0, 14.0)
     else:
-        s_next = _clamp(stability * (1.0 + max(0.55, gain)), 4.0, MAX_DAYS)
+        s_next = _clamp(stability * (1.0 + gain), 2.0, MAX_DAYS)
     return s_next, d_next
 
 
 def _event_from_followup(f):
-    """Map one saved 订正 / 复测 record into (day, rating, same_item, kind_label)."""
+    """Map one saved 订正 / 复测 record into (day, rating, same_item, kind_label).
+
+    Prefers explicit structured parent/auto verdicts (`[核定:...]`) over regex fallback,
+    and ignores unverified `待家长核对` submissions so unverified guesses never advance FSRS.
+    """
     if f.get('followup_basis') == 'history':
         return None
     day = _parse_day(f.get('day')) or _parse_day(f.get('created'))
@@ -115,6 +145,15 @@ def _event_from_followup(f):
     assist = str(f.get('assistance') or '').strip()
     rel = str(f.get('practice_relation') or '').strip()
     note = str(f.get('note') or '')
+
+    if kind == '待家长核对':
+        return None
+    if _VERDICT_FAIL in note:
+        return (day, AGAIN, False, '复测仍错')
+    if _VERDICT_PASS in note:
+        return (day, GOOD, rel != '相近的新题或新片段', '独立新题复测' if rel == '相近的新题或新片段' else '独立复测')
+    if _VERDICT_HELP in note:
+        return (day, HARD, True, '提示后理顺')
 
     if _FAIL_CUE.search(note):
         return (day, AGAIN, False, '复测仍错')
