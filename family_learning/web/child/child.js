@@ -34,14 +34,18 @@
     submitBusy: {},
     inlineLabs: {}, // { `${psetId}:${itemId}`: { unbundled, commonDen, open } }
     voiceKey: '', // active recording question key
+    voiceBusyKey: '', // active transcribing question key
     voiceRecorder: null,
     voiceChunks: [],
+    helpBusy: false,
+    autonomyBusy: false,
     lab: { active: 'borrow', unbundled: false, fracDen: 4, fracNum: 2, rectW: 4, rectH: 3, nlStart: -3, nlStep: 5 },
     unauth: false,
   };
 
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const cssEsc = (s) => (window.CSS && typeof window.CSS.escape === 'function') ? window.CSS.escape(String(s)) : String(s).replace(/["\\]/g, '\\$&');
 
   let toastTimer = null;
   function toast(msg) {
@@ -73,25 +77,105 @@
     return `⏸ 放松倒计时 ${m}:${s} · 喝口水、远眺放松一下，节奏由你定`;
   }
 
-  async function apiPost(url, body) {
-    const r = await fetch(url, {
+  function showUnauthScreen(msg) {
+    S.unauth = true;
+    const tabs = $('campTabs');
+    if (tabs) tabs.hidden = true;
+    const root = $('campRoot');
+    if (root) {
+      root.innerHTML = `<div class="camp-card camp-center"><h3>需要家长的专属链接</h3><p class="small">${esc(msg || '请家长在「营地与设置」里点一下生成专属链接，打开一次就会自动记住你。')}</p></div>`;
+    }
+  }
+
+  function showLoadError(msg) {
+    const root = $('campRoot');
+    if (root) {
+      root.innerHTML = `<div class="camp-card camp-center"><p>${esc(msg || '暂时没连上成长营地，等几秒再试一次吧。')}</p><button type="button" class="cbtn cbtn-primary" data-retry-boot>重新加载</button></div>`;
+    }
+  }
+
+  async function fetchWithTimeout(url, opts, timeoutMs) {
+    const ms = timeoutMs || 25000;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+    try {
+      return await fetch(url, Object.assign({ credentials: 'same-origin' }, opts || {}, ctrl ? { signal: ctrl.signal } : {}));
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw new Error('等待有点久，再试一次吧');
+      throw new Error('暂时连接不上家庭网络，稍后再试一次');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function refreshChildCsrf() {
+    const r = await fetchWithTimeout('/child/api/state', { method: 'GET' }, 20000);
+    if (r.status === 401) { showUnauthScreen(); return false; }
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.csrf) { S.csrf = d.csrf; return true; }
+    return false;
+  }
+
+  async function apiPost(url, body, _retried) {
+    const timeoutMs = (url === '/child/api/practice/coach') ? 60000 : 25000;
+    const r = await fetchWithTimeout(url, {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Child-CSRF': S.csrf },
       body: JSON.stringify(body || {}),
-    });
+    }, timeoutMs);
     const d = await r.json().catch(() => ({}));
+    if (r.status === 401) {
+      showUnauthScreen(d.error);
+      throw new Error(d.error || '请通过家长的专属链接重新进入');
+    }
+    if (r.status === 403 && d.code === 'child_csrf_invalid' && !_retried) {
+      if (await refreshChildCsrf()) return apiPost(url, body, true);
+    }
     if (!r.ok) throw new Error(d.error || '操作没成功，再试一次');
     return d;
   }
 
+  async function transcribeChildAudio(blob, lang, _retried) {
+    const r = await fetchWithTimeout(`/child/api/transcribe?lang=${encodeURIComponent(lang || 'zh')}`, {
+      method: 'POST',
+      headers: { 'X-Child-CSRF': S.csrf, 'Content-Type': blob.type || 'audio/webm' },
+      body: blob,
+    }, 60000);
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) {
+      showUnauthScreen(d.error);
+      throw new Error(d.error || '请通过家长的专属链接重新进入');
+    }
+    if (r.status === 403 && d.code === 'child_csrf_invalid' && !_retried) {
+      if (await refreshChildCsrf()) return transcribeChildAudio(blob, lang, true);
+    }
+    if (!r.ok) throw new Error(d.error || '语音转文字没成功');
+    return d;
+  }
+
+  async function withButtonBusy(btn, busyText, fn) {
+    if (!btn || btn.disabled) return;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    if (busyText) btn.textContent = busyText;
+    try {
+      await fn();
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
   async function toggleChildVoice(key, lang) {
+    if (S.voiceBusyKey) return;
     if (S.voiceKey === key && S.voiceRecorder) {
       S.voiceRecorder.stop();
       return;
     }
     if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      const inp = document.querySelector(`[data-q-input="${CSS.escape(key)}"]`);
+      const inp = document.querySelector(`[data-q-input="${cssEsc(key)}"]`);
       if (inp) inp.focus();
       toast('点键盘上的麦克风图标直接说出来，比打字快多啦！');
       return;
@@ -107,21 +191,19 @@
         S.voiceRecorder = null;
         const blob = new Blob(S.voiceChunks, { type: rec.mimeType || 'audio/webm' });
         if (!blob.size) { render(); return; }
+        S.voiceBusyKey = key;
+        render();
         try {
-          const r = await fetch(`/child/api/transcribe?lang=${encodeURIComponent(lang || 'zh')}`, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'X-Child-CSRF': S.csrf, 'Content-Type': blob.type || 'audio/webm' },
-            body: blob,
-          });
-          const d = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(d.error || '语音转文字没成功');
-          S.drafts[key] = ((S.drafts[key] || '') ? S.drafts[key] + ' ' : '') + (d.text || '');
+          const d = await transcribeChildAudio(blob, lang);
+          const liveInp = document.querySelector(`[data-q-input="${cssEsc(key)}"]`);
+          const base = liveInp ? liveInp.value : (S.drafts[key] || '');
+          S.drafts[key] = (base ? base + ' ' : '') + (d.text || '');
           saveDrafts(S.drafts);
           toast('语音已转成文字，核对一下就能提交啦！');
         } catch (e) {
           toast(e.message);
         } finally {
+          S.voiceBusyKey = '';
           render();
         }
       };
@@ -140,34 +222,39 @@
     const m = hash.match(/invite=([A-Za-z0-9_-]+)/);
     if (m) {
       try {
-        const res = await fetch('/child/api/redeem', {
+        const res = await fetchWithTimeout('/child/api/redeem', {
           method: 'POST',
-          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ invite: m[1] }),
-        });
+        }, 20000);
         const d = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(d.error || '邀请链接无效');
         S.csrf = d.csrf || '';
         history.replaceState(null, '', '/child/');
       } catch (e) {
-        S.unauth = true;
-        $('campRoot').innerHTML = `<div class="camp-card camp-center"><p>${esc(e.message)}</p></div>`;
+        showUnauthScreen(e.message);
         return;
       }
     }
-    await loadState();
+    try {
+      await loadState();
+    } catch (e) {
+      toast(e.message);
+      showLoadError(e.message);
+    }
   }
 
   async function loadState() {
-    const r = await fetch('/child/api/state', { credentials: 'same-origin' });
+    const r = await fetchWithTimeout('/child/api/state', { method: 'GET' }, 25000);
     if (r.status === 401) {
-      S.unauth = true;
-      $('campTabs').hidden = true;
-      $('campRoot').innerHTML = '<div class="camp-card camp-center"><h3>需要家长的专属链接</h3><p class="small">请家长在「营地与设置」里点一下生成专属链接，打开一次就会自动记住你。</p></div>';
+      showUnauthScreen();
       return;
     }
-    const d = await r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      throw new Error(d.error || '成长营地加载失败，再试一次吧');
+    }
+    S.unauth = false;
     S.data = d;
     if (d.csrf) S.csrf = d.csrf;
     const focusItem = (d.motivation?.checkin || {}).focus_item_id || '';
@@ -416,6 +503,7 @@
     const isMath = q.answer_type === 'math' || q.answer_type === 'remainder' || ps.subject === '数学';
     const asrReady = Boolean(S.data?.asr?.configured);
     const isRec = S.voiceKey === key;
+    const isVoiceBusy = S.voiceBusyKey === key;
 
     let doneBadge = '';
     if (q.done) {
@@ -461,7 +549,7 @@
           </details>
           <div class="q-acts">
             <button type="button" class="cbtn cbtn-primary" data-q-submit="${esc(ps.id)}" data-item-id="${esc(q.id)}" ${submitBusy ? 'disabled' : ''}>${submitBusy ? '检查中…' : '✓ 提交这步'}</button>
-            ${asrReady ? `<button type="button" class="cbtn${isRec ? ' is-rec' : ''}" data-q-voice="${esc(key)}" data-q-lang="${ps.subject === '英语' ? 'en' : 'zh'}">${isRec ? '⏹ 说完了' : '🎙️ 语音说思路'}</button>` : ''}
+            ${asrReady ? `<button type="button" class="cbtn${isRec ? ' is-rec' : ''}" data-q-voice="${esc(key)}" data-q-lang="${ps.subject === '英语' ? 'en' : 'zh'}" ${isVoiceBusy ? 'disabled' : ''}>${isVoiceBusy ? '转文字中…' : (isRec ? '⏹ 说完了' : '🎙️ 语音说思路')}</button>` : ''}
             <button type="button" class="cbtn" data-q-coach="${esc(ps.id)}" data-item-id="${esc(q.id)}" ${coachBusy ? 'disabled' : ''}>${coachBusy ? '思考中…' : '💬 聊聊我的思路'}</button>
             ${moreHints ? `<button type="button" class="cbtn" data-q-hint="${esc(ps.id)}" data-item-id="${esc(q.id)}">💡 给我一小步提示</button>` : ''}
           </div>
@@ -766,8 +854,14 @@
   }
 
   async function askHelper(text) {
-    const q = (text !== undefined ? text : S.helperInput).trim();
-    if (!q) return;
+    if (S.helperBusy) return;
+    const domInp = $('child-helper-input');
+    const raw = text !== undefined ? text : (domInp ? domInp.value : S.helperInput);
+    const q = String(raw || '').trim();
+    if (!q) {
+      toast('先写一个英语单词、语文易错字或数学概念吧');
+      return;
+    }
     S.helperInput = q;
     S.helperBusy = true;
     render();
@@ -785,6 +879,10 @@
     const t = ev.target.closest('button');
     if (!t) return;
 
+    if (t.dataset.retryBoot !== undefined) {
+      await withButtonBusy(t, '加载中…', async () => { await boot(); });
+      return;
+    }
     if (t.dataset.tab) {
       S.tab = t.dataset.tab;
       renderTabs();
@@ -792,16 +890,19 @@
       return;
     }
     if (t.dataset.mood) {
-      try {
-        S.data = await apiPost('/child/api/event', { kind: 'mood', mood: t.dataset.mood, request_key: 'mood-' + Date.now() });
-        S.editingMood = false;
-        if (t.dataset.mood === 'tired' || t.dataset.mood === 'stuck') {
-          S.showAllQuestions = false;
-          S.focusOverride = true;
-        }
-        renderTabs();
-        render();
-      } catch (e) { toast(e.message); }
+      const moodVal = t.dataset.mood;
+      await withButtonBusy(t, '记录中…', async () => {
+        try {
+          S.data = await apiPost('/child/api/event', { kind: 'mood', mood: moodVal, request_key: 'mood-' + Date.now() });
+          S.editingMood = false;
+          if (moodVal === 'tired' || moodVal === 'stuck') {
+            S.showAllQuestions = false;
+            S.focusOverride = true;
+          }
+          renderTabs();
+          render();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.editMood !== undefined) { S.editingMood = true; render(); return; }
@@ -825,14 +926,17 @@
     }
     if (t.dataset.pickFocusSet) {
       S.activeSetId = t.dataset.pickFocusSet;
-      apiPost('/child/api/event', { kind: 'focus_order', item_id: S.activeSetId, request_key: 'focus-' + Date.now() }).catch(() => {});
       render();
+      apiPost('/child/api/event', { kind: 'focus_order', item_id: S.activeSetId, request_key: 'focus-' + Date.now() })
+        .catch(() => { toast('已切换当前练习顺序'); });
       return;
     }
     if (t.dataset.startPause !== undefined) {
       try {
         S.data = await apiPost('/child/api/event', { kind: 'pause', text: '歇 3 分钟', request_key: 'pause-' + Date.now() });
-      } catch {}
+      } catch {
+        toast('已开始 3 分钟本地放松倒计时');
+      }
       S.pauseLeft = 180;
       clearInterval(S.pauseTimer);
       render();
@@ -852,20 +956,23 @@
     if (t.dataset.toggleHelp !== undefined) { S.showHelpBox = !S.showHelpBox; render(); return; }
     if (t.dataset.editAutonomy !== undefined) { S.editingAutonomy = true; render(); return; }
     if (t.dataset.autonomy) {
-      try {
-        S.data = await apiPost('/child/api/event', { kind: 'autonomy_explore', text: t.dataset.autonomy, request_key: 'auto-' + Date.now() });
-        S.editingAutonomy = false;
-        toast('已记下今天的自主探索，成长墙也亮起来了！');
-        renderTabs();
-        render();
-      } catch (e) { toast(e.message); }
+      const pick = t.dataset.autonomy;
+      await withButtonBusy(t, '记录中…', async () => {
+        try {
+          S.data = await apiPost('/child/api/event', { kind: 'autonomy_explore', text: pick, request_key: 'auto-' + Date.now() });
+          S.editingAutonomy = false;
+          toast('已记下今天的自主探索，成长墙也亮起来了！');
+          renderTabs();
+          render();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.insertSym && t.dataset.targetKey) {
       const k = t.dataset.targetKey;
       const sym = t.dataset.insertSym;
-      const inp = document.querySelector(`[data-q-input="${CSS.escape(k)}"]`);
-      const cur = S.drafts[k] !== undefined ? S.drafts[k] : (inp ? inp.value : '');
+      const inp = document.querySelector(`[data-q-input="${cssEsc(k)}"]`);
+      const cur = inp ? inp.value : (S.drafts[k] || '');
       S.drafts[k] = cur + sym;
       saveDrafts(S.drafts);
       if (inp) { inp.value = S.drafts[k]; inp.focus(); }
@@ -890,16 +997,23 @@
       return;
     }
     if (t.dataset.qHint) {
-      try {
-        S.data = await apiPost('/child/api/practice/hint', { practice_set_id: t.dataset.qHint, item_id: t.dataset.itemId });
-        render();
-      } catch (e) { toast(e.message); }
+      const psid = t.dataset.qHint, iid = t.dataset.itemId;
+      await withButtonBusy(t, '展开提示…', async () => {
+        try {
+          S.data = await apiPost('/child/api/practice/hint', { practice_set_id: psid, item_id: iid });
+          render();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.qCoach) {
       const key = t.dataset.qCoach + ':' + t.dataset.itemId;
       if (S.coachBusy[key]) return;
-      const thought = (S.drafts[key] || '').trim() || '我还在想第一步该怎么做';
+      const liveInp = document.querySelector(`[data-q-input="${cssEsc(key)}"]`);
+      const liveVal = liveInp ? liveInp.value : (S.drafts[key] || '');
+      S.drafts[key] = liveVal;
+      saveDrafts(S.drafts);
+      const thought = liveVal.trim() || '我还在想第一步该怎么做';
       S.coachBusy[key] = true;
       render();
       try {
@@ -917,8 +1031,13 @@
     if (t.dataset.qSubmit) {
       const key = t.dataset.qSubmit + ':' + t.dataset.itemId;
       if (S.submitBusy[key]) return;
-      const ans = (S.drafts[key] || '').trim();
-      const refl = (S.reflections[key] || '').trim();
+      const liveInp = document.querySelector(`[data-q-input="${cssEsc(key)}"]`);
+      const liveRefl = document.querySelector(`[data-q-refl="${cssEsc(key)}"]`);
+      const ans = String(liveInp ? liveInp.value : (S.drafts[key] || '')).trim();
+      const refl = String(liveRefl ? liveRefl.value : (S.reflections[key] || '')).trim();
+      S.drafts[key] = ans;
+      S.reflections[key] = refl;
+      saveDrafts(S.drafts);
       if (!ans) { toast('先写下你的想法或答案再提交'); return; }
       S.submitBusy[key] = true;
       render();
@@ -962,6 +1081,13 @@
     if (t.dataset.speak) { speakWord(t.dataset.speak, t.dataset.slow === '1'); }
   });
 
+  // Prevent Chinese IME Enter confirmation from prematurely submitting forms
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && (ev.isComposing || ev.keyCode === 229) && ev.target.matches('input[type="text"]')) {
+      ev.preventDefault();
+    }
+  });
+
   document.addEventListener('toggle', (ev) => {
     const k = ev.target?.dataset?.inlineLabDetails;
     if (k) {
@@ -986,27 +1112,48 @@
       await askHelper();
     } else if (ev.target.matches('[data-help-form]')) {
       ev.preventDefault();
-      const val = (S.helpDraft || $('helpNoteInput')?.value || '').trim() || '这一题需要搭把手';
-      try {
-        S.data = await apiPost('/child/api/event', { kind: 'help_request', text: val, request_key: 'help-' + Date.now() });
-        S.showHelpBox = false;
-        S.helpDraft = '';
-        toast('已经发给家长来搭把手啦！');
-        render();
-      } catch (e) { toast(e.message); }
+      if (S.helpBusy) return;
+      const liveVal = $('helpNoteInput')?.value ?? S.helpDraft;
+      const val = String(liveVal || '').trim() || '这一题需要搭把手';
+      const btn = ev.target.querySelector('button[type="submit"]');
+      S.helpBusy = true;
+      await withButtonBusy(btn, '发送中…', async () => {
+        try {
+          S.data = await apiPost('/child/api/event', { kind: 'help_request', text: val, request_key: 'help-' + Date.now() });
+          S.showHelpBox = false;
+          S.helpDraft = '';
+          toast('已经发给家长来搭把手啦！');
+          render();
+        } catch (e) { toast(e.message); }
+      });
+      S.helpBusy = false;
     } else if (ev.target.matches('[data-autonomy-form]')) {
       ev.preventDefault();
-      const val = (S.autonomyDraft || $('autonomyCustomInput')?.value || '').trim();
+      if (S.autonomyBusy) return;
+      const liveVal = $('autonomyCustomInput')?.value ?? S.autonomyDraft;
+      const val = String(liveVal || '').trim();
       if (!val) { toast('写一件今天想探索的小事吧'); return; }
-      try {
-        S.data = await apiPost('/child/api/event', { kind: 'autonomy_explore', text: val, request_key: 'auto-' + Date.now() });
-        S.editingAutonomy = false;
-        S.autonomyDraft = '';
-        toast('已记下今天的自主探索，成长墙也亮起来了！');
-        renderTabs();
-        render();
-      } catch (e) { toast(e.message); }
+      const btn = ev.target.querySelector('button[type="submit"]');
+      S.autonomyBusy = true;
+      await withButtonBusy(btn, '保存中…', async () => {
+        try {
+          S.data = await apiPost('/child/api/event', { kind: 'autonomy_explore', text: val, request_key: 'auto-' + Date.now() });
+          S.editingAutonomy = false;
+          S.autonomyDraft = '';
+          toast('已记下今天的自主探索，成长墙也亮起来了！');
+          renderTabs();
+          render();
+        } catch (e) { toast(e.message); }
+      });
+      S.autonomyBusy = false;
     }
+  });
+
+  window.addEventListener('error', () => {
+    toast('小营地刚才晃了一下，再点一次或刷新就好啦');
+  });
+  window.addEventListener('unhandledrejection', () => {
+    toast('刚才没保存成功，再试一次吧');
   });
 
   boot();

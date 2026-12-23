@@ -724,6 +724,79 @@ class TestV2CleanArchitecture(unittest.TestCase):
             urlopen(req_unauth, timeout=5)
         self.assertEqual(cm.exception.code, 401)
 
+    def test_15_m62_restart_safe_csrf_auto_cache_bust_and_casual_routing(self):
+        from family_learning import VERSION
+        import os, stat, zipfile
+
+        # 1. Server #1 -> fetch CSRF token -> shut down -> Server #2 on same data dir keeps token valid!
+        s1 = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        p1 = s1.server_address[1]
+        t1 = threading.Thread(target=s1.serve_forever, daemon=True)
+        t1.start()
+        try:
+            with urlopen(f'http://127.0.0.1:{p1}/api/day?child_id=child-1', timeout=5) as r:
+                tok1 = json.loads(r.read())['token']
+            # All 3 HTML entrypoints automatically carry ?v={VERSION} cache-busters
+            for url_path, expected_asset in (
+                ('/', f'/parent.js?v={VERSION}'),
+                ('/', f'/parent.css?v={VERSION}'),
+                ('/child/', f'/child/child.js?v={VERSION}'),
+                ('/child/', f'/child/child.css?v={VERSION}'),
+                ('/login', f'./login.js?v={VERSION}'),
+            ):
+                with urlopen(f'http://127.0.0.1:{p1}{url_path}', timeout=5) as r:
+                    html = r.read().decode('utf-8')
+                    self.assertIn(expected_asset, html, f'{url_path} missing {expected_asset}')
+        finally:
+            s1.shutdown()
+            s1.server_close()
+
+        # Verify .csrf_token is 0o600 and excluded from backups
+        tok_file = self.data / '.csrf_token'
+        self.assertTrue(tok_file.is_file())
+        if os.name != 'nt':
+            self.assertEqual(stat.S_IMODE(tok_file.stat().st_mode), 0o600)
+        bdir = self.data / 'backups'
+        bdir.mkdir(exist_ok=True)
+        zpath = bdir / 'check-no-csrf.zip'
+        backup.create(self.root, zpath)
+        with zipfile.ZipFile(zpath) as zf:
+            self.assertFalse(any('.csrf_token' in n for n in zf.namelist()))
+
+        # Server #2 accepts tok1 seamlessly (zero breakage on unrefreshed browser tabs!)
+        s2 = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        p2 = s2.server_address[1]
+        t2 = threading.Thread(target=s2.serve_forever, daemon=True)
+        t2.start()
+        self.addCleanup(s2.shutdown)
+        self.addCleanup(s2.server_close)
+        req_after_restart = Request(
+            f'http://127.0.0.1:{p2}/api/assistant/ask',
+            data=json.dumps({'child_id': 'child-1', 'text': '汇总今天微信和QQ群通知'}).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'X-Family-Token': tok1},
+            method='POST',
+        )
+        with urlopen(req_after_restart, timeout=5) as r:
+            ans = json.loads(r.read())
+        self.assertTrue(ans['ok'])
+        self.assertEqual(ans['intent'], 'inbox_summary')
+
+        # 2. Casual parent natural-language notice/homework questions NEVER misroute into fake wrong-questions!
+        for casual_q in (
+            '今天数学作业是什么',
+            '语文老师说了什么',
+            '今天作业有哪些',
+            '看看微信通知',
+            '英语听写什么时候',
+            '帮我看下今天有什么通知',
+        ):
+            r = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': casual_q})
+            self.assertEqual(r['intent'], 'inbox_summary', f'Misrouted casual query: {casual_q} -> {r["intent"]}')
+
+        # Genuine mistake mentioning homework still routes cleanly to wrong_and_practice
+        real_wrong = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': '今天数学作业第3题 42-15 算成 37 了'})
+        self.assertEqual(real_wrong['intent'], 'wrong_and_practice')
+
 
 if __name__ == '__main__':
     unittest.main()

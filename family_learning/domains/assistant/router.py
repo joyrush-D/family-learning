@@ -54,6 +54,12 @@ def _clean_short(text, prefix=''):
 
 
 _INBOX_SUMMARY_CACHE = {}
+
+
+def clear_inbox_summary_cache():
+    _INBOX_SUMMARY_CACHE.clear()
+
+
 _INBOX_SUMMARY_SCHEMA = {
     'type': 'object',
     'additionalProperties': False,
@@ -83,6 +89,7 @@ def _summarize_inbox_with_llm(cfg, child, day_snap):
         child['id'],
         len(highlights),
         len(recent_msgs),
+        int(dig.get('pending_notice_count') or 0),
         (recent_msgs[0].get('id') if recent_msgs else ''),
         (highlights[0].get('id') if highlights else ''),
     )
@@ -218,10 +225,23 @@ def ask(cfg, obj):
     valid_att_ids = [m['id'] for m in uploads_meta]
 
     # 0. WeChat & QQ school notice digest (don't hijack explicit mistake reports that happen to mention '群里')
-    _mistake_override = any(k in raw for k in ('错题', '错了', '算成', '写成', '忘退位', '忘进位', '答错'))
-    if not valid_att_ids and not _mistake_override and any(k in raw for k in (
-        '群通知', '微信群', 'QQ群', 'qq群', '汇总', '总结一下', '发了什么', '有什么作业', '今日通知', '老师通知', '群消息', '群里',
-    )):
+    _mistake_override = any(k in raw for k in ('错题', '错了', '算成', '写成', '忘退位', '忘进位', '答错', '错字', '拼错', '漏写', '不会做'))
+    _has_math_expr = bool(re.search(r'\d+\s*[+\-−×÷*/=]\s*\d+', raw))
+    _inbox_direct_kws = (
+        '群通知', '微信群', 'QQ群', 'qq群', '微信通知', 'QQ通知', 'qq通知',
+        '汇总', '总结一下', '总结通知', '整理通知', '整理一下通知',
+        '发了什么', '说了什么', '说了啥', '留了什么', '布置了',
+        '有什么作业', '今天作业', '今日作业', '今晚作业', '作业是什么', '作业有啥', '作业有哪些', '有哪些作业',
+        '今日通知', '今天通知', '最近通知', '老师通知', '学校通知', '班级通知',
+        '有什么通知', '看下通知', '看看通知', '看看微信', '看看QQ', '看看qq', '群消息', '群里',
+    )
+    _inbox_question = (
+        any(k in raw for k in ('作业', '通知', '老师', '学校', '班级', '家长会', '明天带', '听写'))
+        and any(k in raw for k in ('什么', '啥', '哪些', '有没有', '几', '什么时候', '看看', '查一下', '帮我看', '整理', '汇总', '总结'))
+    )
+    if not valid_att_ids and not _mistake_override and not _has_math_expr and (
+        any(k in raw for k in _inbox_direct_kws) or _inbox_question
+    ):
         from ..inbox import agenda as agenda_mod
         day_snap = agenda_mod.parent_day_snapshot(cfg, child['id'], today)
         dig = day_snap.get('digest') or {}

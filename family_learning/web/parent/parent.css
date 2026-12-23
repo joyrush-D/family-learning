@@ -62,12 +62,13 @@ img { max-width: 100%; display: block; }
   padding: 16px 18px; box-shadow: var(--shadow); min-width: 0; overflow-wrap: anywhere;
 }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-.card-title { margin: 0; font-size: 15.5px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+.card-title { margin: 0; font-size: 15.5px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .muted { color: var(--muted); }
 .small { font-size: 12.5px; }
 .badge {
-  display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 99px;
-  font-size: 12px; font-weight: 600; background: var(--accent-soft); color: var(--accent); white-space: nowrap;
+  display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 12px;
+  font-size: 12px; font-weight: 600; background: var(--accent-soft); color: var(--accent);
+  max-width: 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.35;
 }
 .badge.is-warm { background: var(--warm-bg); color: var(--warm); }
 .badge.is-soft { background: #eff1ee; color: var(--ink-2); }
@@ -198,8 +199,8 @@ details.fold > .fold-body { margin-top: 10px; display: flex; flex-direction: col
 .invite-box { padding: 12px; border-radius: 12px; background: var(--surface-soft); border: 1px solid #cde0d3; word-break: break-all; font-size: 13px; }
 .toast {
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 50;
-  background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 99px; font-size: 13.5px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+  background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 16px; font-size: 13.5px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.2); max-width: calc(100vw - 24px); text-align: center;
 }
 
 @media (max-width: 720px) {

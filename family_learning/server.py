@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 from socketserver import TCPServer
 import sqlite3
@@ -45,6 +46,41 @@ _STATIC_FILES = {
     '/login.html': ('login/login.html', 'text/html; charset=utf-8'),
     '/login.js': ('login/login.js', 'application/javascript; charset=utf-8'),
 }
+_HTML_ASSET_RE = re.compile(
+    rb'((?:href|src)=")((?:\.?/)(?:parent|child/child|login)\.(?:css|js))(?:\?v=[^"]*)?(")'
+)
+
+
+def _version_html(body_bytes):
+    """Automatically append ?v={VERSION} to first-party JS/CSS tags so browser caches never drift."""
+    ver = VERSION.encode('ascii')
+    return _HTML_ASSET_RE.sub(lambda m: m.group(1) + m.group(2) + b'?v=' + ver + m.group(3), body_bytes)
+
+
+def _load_or_create_csrf_token(data_path):
+    """Persist per-install anti-CSRF token (0o600 dotfile, excluded from backups) so restarts never break open tabs."""
+    p = Path(data_path) / '.csrf_token'
+    try:
+        if p.is_file() and not p.is_symlink():
+            tok = p.read_text(encoding='utf-8').strip()
+            if 32 <= len(tok) <= 128 and re.fullmatch(r'[A-Za-z0-9_-]+', tok):
+                return tok
+    except OSError:
+        pass
+    tok = secrets.token_urlsafe(32)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name('.csrf_token.tmp.' + secrets.token_hex(4))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, (tok + '\n').encode('ascii'))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+    return tok
 
 
 class CleanHTTPServer(ThreadingHTTPServer):
@@ -86,12 +122,22 @@ class FamilyHandler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         try:
-            self.request.settimeout(30)
+            self.request.settimeout(60)
         except OSError:
             pass
 
     def log_message(self, *args):
         pass
+
+    def _log_error_meta(self, status, extra=''):
+        """Log strictly privacy-safe metadata (no query strings, no bodies, no user names) for >=400 responses."""
+        try:
+            path_only = urlsplit(getattr(self, 'path', '') or '').path or '/'
+            cmd = getattr(self, 'command', '?') or '?'
+            suffix = f' {extra}' if extra else ''
+            print(f'[HTTP] {status} {cmd} {path_only}{suffix}', file=sys.stderr, flush=True)
+        except Exception:
+            pass
 
     @property
     def cfg(self):
@@ -255,6 +301,10 @@ class FamilyHandler(BaseHTTPRequestHandler):
     def _send(self, status, body, content_type, extra_headers=None):
         if isinstance(body, str):
             body = body.encode('utf-8')
+        if status == 200 and content_type.startswith('text/html'):
+            body = _version_html(body)
+        if status >= 400:
+            self._log_error_meta(status)
         headers = {
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
@@ -309,6 +359,9 @@ class FamilyHandler(BaseHTTPRequestHandler):
             self._json(403, {'error': str(e), 'code': 'access_error'})
         except (sqlite3.Error, OSError):
             self._json(503, {'error': '服务暂时繁忙，请稍后刷新重试', 'code': 'service_unavailable'})
+        except Exception as e:
+            self._log_error_meta(500, f'exc={type(e).__name__}')
+            self._json(500, {'error': '服务遇到临时异常，请稍后刷新重试', 'code': 'internal_error'})
 
     def _handle_get(self):
         if not self._valid_host():
@@ -427,6 +480,9 @@ class FamilyHandler(BaseHTTPRequestHandler):
             self._json(403, {'error': str(e), 'code': 'access_error'})
         except (sqlite3.Error, OSError):
             self._json(503, {'error': '保存暂时遇到繁忙，请稍后重试', 'code': 'service_unavailable'})
+        except Exception as e:
+            self._log_error_meta(500, f'exc={type(e).__name__}')
+            self._json(500, {'error': '服务遇到临时异常，请稍后重试', 'code': 'internal_error'})
 
     def _handle_post(self):
         if not self._valid_host():
@@ -540,7 +596,9 @@ class FamilyHandler(BaseHTTPRequestHandler):
                     motivation.save_profile(conn, cid, obj)
                 return self._json(200, {'ok': True})
             if path == '/api/inbox/refresh':
-                return self._json(200, {'ok': True, **inbox_worker.run_once(self.cfg)})
+                res = inbox_worker.run_once(self.cfg)
+                assistant_router.clear_inbox_summary_cache()
+                return self._json(200, {'ok': True, **res})
             if path == '/api/practice/review-photo':
                 cid = str(obj.get('child_id') or '').strip()
                 psid = str(obj.get('practice_set_id') or '').strip()
@@ -625,7 +683,7 @@ def _should_enable_tls(cfg):
 def create_server(cfg=None, host='0.0.0.0', port=None, use_tls=None):
     cfg = cfg or RuntimeConfig()
     cfg.ensure_dirs()
-    token = secrets.token_urlsafe(32)
+    token = _load_or_create_csrf_token(cfg.data)
     bind_port = cfg.port if port is None else int(port)
     want_tls = _should_enable_tls(cfg) if use_tls is None else bool(use_tls)
     if want_tls:

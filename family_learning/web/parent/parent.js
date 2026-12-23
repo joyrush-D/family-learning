@@ -20,8 +20,10 @@
       err: '',
     },
     paperPhotoTarget: '', // practice_set_id awaiting 📷 拍回批改卷 upload
+    paperUploading: false,
     paperGrades: {}, // { psetId: { verdict, summary, item_results, source } }
     refreshingInbox: false,
+    pickingChild: false,
     inviteUrl: '',
     recorder: null,
     recChunks: [],
@@ -66,9 +68,45 @@
     }
   }
 
+  let _redirectingLogin = false;
+  function handleParentUnauth() {
+    if (_redirectingLogin) return;
+    _redirectingLogin = true;
+    toast('家长登录已过期，正在跳转到登录页…');
+    setTimeout(() => { location.href = '/login'; }, 600);
+  }
+
+  async function fetchWithTimeout(url, opts, timeoutMs) {
+    const ms = timeoutMs || 25000;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+    try {
+      return await fetch(url, Object.assign({ credentials: 'same-origin' }, opts || {}, ctrl ? { signal: ctrl.signal } : {}));
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw new Error('等待响应超时，请检查家庭网络后重试');
+      throw new Error('暂时连接不上家庭服务，请检查网络后重试');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function timeoutForUrl(url) {
+    const u = String(url || '');
+    if (
+      u.startsWith('/api/assistant/ask') || u.startsWith('/api/upload') ||
+      u.startsWith('/api/transcribe') || u.startsWith('/api/inbox/refresh') ||
+      u.startsWith('/api/practice/generate') || u.startsWith('/api/practice/review-photo')
+    ) return 75000;
+    return 25000;
+  }
+
   async function apiGet(url) {
-    const r = await fetch(url, { credentials: 'same-origin' });
+    const r = await fetchWithTimeout(url, { method: 'GET' }, 25000);
     const d = await r.json().catch(() => ({}));
+    if (r.status === 401 && d.code === 'parent_unauthenticated') {
+      handleParentUnauth();
+      throw new Error(d.error || '请先登录家长端');
+    }
     if (!r.ok) throw new Error(d.error || `请求失败 (${r.status})`);
     return d;
   }
@@ -82,13 +120,16 @@
   }
 
   async function apiPost(url, body, extraHeaders, _retried) {
-    const r = await fetch(url, {
+    const r = await fetchWithTimeout(url, {
       method: 'POST',
-      credentials: 'same-origin',
       headers: Object.assign({ 'Content-Type': 'application/json', 'X-Family-Token': S.token }, extraHeaders || {}),
       body: JSON.stringify(body || {}),
-    });
+    }, timeoutForUrl(url));
     const d = await r.json().catch(() => ({}));
+    if (r.status === 401 && d.code === 'parent_unauthenticated') {
+      handleParentUnauth();
+      throw new Error(d.error || '请先登录家长端');
+    }
     // Seamlessly recover from stale CSRF token after a server restart/upgrade without forcing manual reload!
     if (r.status === 403 && d.code === 'csrf_invalid' && !_retried) {
       await refreshCsrfToken();
@@ -96,6 +137,21 @@
     }
     if (!r.ok) throw new Error(d.error || `操作失败 (${r.status})`);
     return d;
+  }
+
+  async function withButtonBusy(btn, busyText, fn) {
+    if (!btn || btn.disabled) return;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    if (busyText) btn.textContent = busyText;
+    try {
+      await fn();
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
   }
 
   // Zero-dependency client-side Canvas red/blue pen ink erasure & optional bbox crop (wrong-notebook inspired)
@@ -137,16 +193,19 @@
   }
 
   async function uploadRawFile(file, _retried) {
-    const r = await fetch('/api/upload', {
+    const r = await fetchWithTimeout('/api/upload', {
       method: 'POST',
-      credentials: 'same-origin',
       headers: {
         'X-Family-Token': S.token,
         'X-Filename': encodeURIComponent(file.name || 'paper.jpg'),
       },
       body: file,
-    });
+    }, 75000);
     const d = await r.json().catch(() => ({}));
+    if (r.status === 401 && d.code === 'parent_unauthenticated') {
+      handleParentUnauth();
+      throw new Error(d.error || '请先登录家长端');
+    }
     if (r.status === 403 && d.code === 'csrf_invalid' && !_retried) {
       await refreshCsrfToken();
       return uploadRawFile(file, true);
@@ -155,8 +214,27 @@
     return d;
   }
 
+  async function transcribeRawBlob(blob, _retried) {
+    const r = await fetchWithTimeout('/api/transcribe', {
+      method: 'POST',
+      headers: { 'X-Family-Token': S.token, 'Content-Type': blob.type || 'audio/webm' },
+      body: blob,
+    }, 75000);
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401 && d.code === 'parent_unauthenticated') {
+      handleParentUnauth();
+      throw new Error(d.error || '请先登录家长端');
+    }
+    if (r.status === 403 && d.code === 'csrf_invalid' && !_retried) {
+      await refreshCsrfToken();
+      return transcribeRawBlob(blob, true);
+    }
+    if (!r.ok) throw new Error(d.error || '语音转写失败');
+    return d;
+  }
+
   async function uploadPhoto(file) {
-    if (!file) return;
+    if (!file || S.asst.uploading) return;
     S.asst.uploading = true;
     S.asst.err = '';
     render();
@@ -166,6 +244,7 @@
       toast(d.mime === 'application/pdf' ? 'PDF 原件已附好，将自动读前 3 页' : '试卷照片已附好，直接说一句或点发送即可');
     } catch (e) {
       S.asst.err = e.message;
+      toast(e.message);
     } finally {
       S.asst.uploading = false;
       render();
@@ -173,7 +252,8 @@
   }
 
   async function uploadPaperReviewPhoto(psetId, file) {
-    if (!file || !psetId) return;
+    if (!file || !psetId || S.paperUploading) return;
+    S.paperUploading = true;
     toast('正在上传并核对批改卷照片…');
     try {
       const d = await uploadRawFile(file);
@@ -187,6 +267,8 @@
       render();
     } catch (e) {
       toast(e.message);
+    } finally {
+      S.paperUploading = false;
     }
   }
 
@@ -215,18 +297,14 @@
         S.asst.busy = true;
         render();
         try {
-          const r = await fetch('/api/transcribe', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'X-Family-Token': S.token, 'Content-Type': blob.type || 'audio/webm' },
-            body: blob,
-          });
-          const d = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(d.error || '语音转写失败');
-          S.asst.text = (S.asst.text ? S.asst.text + ' ' : '') + (d.text || '');
+          const d = await transcribeRawBlob(blob);
+          const domInput = document.querySelector('[data-asst-input]');
+          const curTxt = domInput ? domInput.value : S.asst.text;
+          S.asst.text = (curTxt ? curTxt + ' ' : '') + (d.text || '');
           toast('语音已转文字，确认无误点发送即可');
         } catch (e) {
           S.asst.err = e.message;
+          toast(e.message);
         } finally {
           S.asst.busy = false;
           render();
@@ -254,6 +332,7 @@
   }
 
   async function askAssistant(overrideText) {
+    if (S.asst.busy) return;
     const domInput = document.querySelector('[data-asst-input]');
     const rawVal = overrideText !== undefined ? overrideText : (domInput ? domInput.value : S.asst.text);
     const text = String(rawVal || '').trim();
@@ -292,11 +371,38 @@
     }
   }
 
+  function syncMistakeDraftsFromDom() {
+    const ms = S.asst.reply?.card?.mistakes;
+    if (!Array.isArray(ms)) return;
+    document.querySelectorAll('[data-toggle-mistake]').forEach((el) => {
+      const idx = Number(el.dataset.toggleMistake);
+      if (ms[idx]) ms[idx].selected = Boolean(el.checked);
+    });
+    document.querySelectorAll('[data-edit-m-subj]').forEach((el) => {
+      const idx = Number(el.dataset.editMSubj);
+      if (ms[idx]) ms[idx].subject = el.value;
+    });
+    document.querySelectorAll('[data-edit-m-title]').forEach((el) => {
+      const idx = Number(el.dataset.editMTitle);
+      if (ms[idx]) ms[idx].title = el.value.trim() || ms[idx].title;
+    });
+    document.querySelectorAll('[data-edit-q-prompt]').forEach((el) => {
+      const [mIdx, qIdx] = el.dataset.editQPrompt.split(':').map(Number);
+      if (ms[mIdx] && ms[mIdx].practice_items && ms[mIdx].practice_items[qIdx]) {
+        ms[mIdx].practice_items[qIdx].prompt = el.value.trim() || ms[mIdx].practice_items[qIdx].prompt;
+      }
+    });
+  }
+
   function buildEditedConfirmPayload(act) {
+    syncMistakeDraftsFromDom();
     const res = S.asst.reply;
     const c = res?.card || {};
     if (c.kind === 'wrong_practice' && Array.isArray(c.mistakes) && c.mistakes.length) {
       const selected = c.mistakes.filter((m) => m.selected !== false);
+      if (!selected.length) {
+        throw new Error('请至少勾选 1 道错题再保存');
+      }
       if (act.action === 'save_multi_and_assign' || act.action === 'save_multi_wrong' || selected.length > 1) {
         return {
           action: act.action.includes('assign') ? 'save_multi_and_assign' : 'save_multi_wrong',
@@ -310,7 +416,7 @@
           payload: Object.assign({}, act.payload, {
             subject: m.subject,
             title: m.title,
-            note: `题面与情况：${m.summary}\n认知错因：${m.error_cause_label || ''}`,
+            note: m.note || `题面与情况：${m.summary}\n认知错因：${m.error_cause_label || ''}`,
             practice_items: m.practice_items,
           }),
         };
@@ -340,6 +446,7 @@
       await loadDay();
     } catch (e) {
       S.asst.err = e.message;
+      toast(e.message);
       render();
     } finally {
       S.asst.confirming = false;
@@ -549,6 +656,7 @@
           <button type="button" class="btn btn-quiet" data-clear-reply>收起</button>
         </div>
         ${body}
+        ${S.asst.err ? `<p class="asst-err" role="status">${esc(S.asst.err)}</p>` : ''}
         ${actsHTML}
         ${S.asst.okMsg ? `<p class="asst-ok" role="status">✓ ${esc(S.asst.okMsg)}</p>` : ''}
       </div>
@@ -710,7 +818,7 @@
           if (st.fill) return `<button type="button" class="starter-chip" data-starter-fill="${esc(st.fill)}">${esc(st.label)}</button>`;
           return `<button type="button" class="starter-chip" data-starter="${esc(st.run)}">${esc(st.label)}</button>`;
         }).join('')}</div>`}
-        ${S.asst.err ? `<p class="asst-err" role="status">${esc(S.asst.err)}</p>` : ''}
+        ${S.asst.err && !S.asst.reply ? `<p class="asst-err" role="status">${esc(S.asst.err)}</p>` : ''}
         ${renderAssistantReply()}
       </section>
 
@@ -1067,12 +1175,37 @@
     `;
   }
 
+  function foldIdentity(el) {
+    if (!el) return '';
+    const pset = el.closest('[data-parent-pset]')?.dataset?.parentPset || '';
+    const sum = (el.querySelector('summary')?.textContent || '').trim().slice(0, 40);
+    return pset ? (pset + ':' + sum) : sum;
+  }
+
   function render() {
     const root = $('appRoot');
     if (!root || !S.data) return;
+    // Preserve any user-expanded <details> folds across state refreshes
+    const openFolds = new Set();
+    root.querySelectorAll('details[open]').forEach((d) => {
+      const k = foldIdentity(d);
+      if (k) openFolds.add(k);
+    });
     if (S.tab === 'learning') root.innerHTML = renderLearningTab();
     else if (S.tab === 'settings') root.innerHTML = renderSettingsTab();
     else root.innerHTML = renderTodayTab();
+    if (openFolds.size) {
+      root.querySelectorAll('details').forEach((d) => {
+        if (openFolds.has(foldIdentity(d))) d.open = true;
+      });
+    }
+  }
+
+  function renderLoadError(msg) {
+    const root = $('appRoot');
+    if (root) {
+      root.innerHTML = `<div class="card"><p class="asst-err" role="status">${esc(msg)}</p><button type="button" class="btn btn-primary" data-retry-load>重新加载</button></div>`;
+    }
   }
 
   // Event delegation
@@ -1080,13 +1213,32 @@
     const t = ev.target.closest('button');
     if (!t) return;
 
+    if (t.dataset.retryLoad !== undefined) {
+      await withButtonBusy(t, '加载中…', async () => {
+        try { await loadDay(); } catch (e) { toast(e.message); renderLoadError(e.message); }
+      });
+      return;
+    }
     if (t.dataset.tab) { S.tab = t.dataset.tab; syncUrl(); renderHeader(); render(); return; }
     if (t.dataset.gotoTab) { S.tab = t.dataset.gotoTab; syncUrl(); renderHeader(); render(); return; }
     if (t.dataset.pickChild) {
+      if (S.pickingChild || t.dataset.pickChild === S.childId) return;
+      const prevChild = S.childId;
+      S.pickingChild = true;
       S.childId = t.dataset.pickChild;
       syncUrl();
-      S.asst.reply = null; S.asst.okMsg = ''; S.inviteUrl = '';
-      await loadDay();
+      renderHeader();
+      try {
+        S.asst.reply = null; S.asst.okMsg = ''; S.asst.err = ''; S.inviteUrl = '';
+        await loadDay();
+      } catch (e) {
+        S.childId = prevChild;
+        syncUrl();
+        renderHeader();
+        toast(e.message);
+      } finally {
+        S.pickingChild = false;
+      }
       return;
     }
     if (t.id === 'asstPhotoBtn' || t.dataset.starterPhoto !== undefined) { $('asstPhotoInput')?.click(); return; }
@@ -1095,6 +1247,8 @@
     if (t.dataset.starterFill) {
       S.tab = 'today'; renderHeader();
       S.asst.text = t.dataset.starterFill;
+      S.asst.err = '';
+      S.asst.okMsg = '';
       render();
       const inp = document.querySelector('[data-asst-input]');
       if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
@@ -1102,6 +1256,7 @@
     }
     if (t.dataset.starter) { S.tab = 'today'; renderHeader(); await askAssistant(t.dataset.starter); return; }
     if (t.id === 'refreshInboxBtn') {
+      if (S.refreshingInbox) return;
       S.refreshingInbox = true; render();
       try {
         const res = await apiPost('/api/inbox/refresh', {});
@@ -1113,11 +1268,13 @@
     }
     if (t.dataset.deinkImg) {
       const bbox = t.dataset.deinkBbox ? t.dataset.deinkBbox.split(',').map(Number) : null;
-      try {
-        S.asst.deinkedUrl = await generateDeinkedPreview(t.dataset.deinkImg, bbox);
-        toast('已生成去红/蓝笔手写预览！');
-        render();
-      } catch (e) { toast(e.message); }
+      await withButtonBusy(t, '处理中…', async () => {
+        try {
+          S.asst.deinkedUrl = await generateDeinkedPreview(t.dataset.deinkImg, bbox);
+          toast('已生成去红/蓝笔手写预览！');
+          render();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.paperPhoto) {
@@ -1131,92 +1288,120 @@
     if (t.dataset.taskDone || t.dataset.taskReopen) {
       const id = t.dataset.taskDone || t.dataset.taskReopen;
       const st = t.dataset.taskDone ? '已完成' : '待跟进';
-      try {
-        await apiPost('/api/task/status', { task_id: id, status: st });
-        toast(st === '已完成' ? '已标记完成' : '已恢复待办');
-        await loadDay();
-      } catch (e) { toast(e.message); }
+      await withButtonBusy(t, '保存中…', async () => {
+        try {
+          await apiPost('/api/task/status', { task_id: id, status: st });
+          toast(st === '已完成' ? '已标记完成' : '已恢复待办');
+          await loadDay();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.noticeAct) {
-      try {
-        await apiPost('/api/notice/action', { item_id: t.dataset.noticeId, action: t.dataset.noticeAct });
-        toast(t.dataset.noticeAct === 'accept' ? '已加入今日事项' : '已忽略');
-        await loadDay();
-      } catch (e) { toast(e.message); }
+      const act = t.dataset.noticeAct;
+      const nid = t.dataset.noticeId;
+      await withButtonBusy(t, '处理中…', async () => {
+        try {
+          await apiPost('/api/notice/action', { item_id: nid, action: act });
+          toast(act === 'accept' ? '已加入今日事项' : '已忽略');
+          await loadDay();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.genPractice) {
-      t.disabled = true;
-      try {
-        const res = await apiPost('/api/practice/generate', { child_id: S.childId, record_id: Number(t.dataset.genPractice) });
-        toast(`已生成 ${res.items_count} 道巩固新题并派到孩子成长营地！`);
-        await loadDay();
-      } catch (e) { toast(e.message); t.disabled = false; }
+      const rid = Number(t.dataset.genPractice);
+      await withButtonBusy(t, '出题中…', async () => {
+        try {
+          const res = await apiPost('/api/practice/generate', { child_id: S.childId, record_id: rid });
+          toast(`已生成 ${res.items_count} 道巩固新题并派到孩子成长营地！`);
+          await loadDay();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.reviewPset && t.dataset.verdict) {
-      t.disabled = true;
-      try {
-        const res = await apiPost('/api/practice/review', {
-          child_id: S.childId,
-          practice_set_id: t.dataset.reviewPset,
-          verdict: t.dataset.verdict,
-        });
-        delete S.paperGrades[t.dataset.reviewPset];
-        toast(`已核定：${res.label}（已同步更新复习曲线）`);
-        await loadDay();
-      } catch (e) { toast(e.message); t.disabled = false; }
+      const psetId = t.dataset.reviewPset;
+      const verdict = t.dataset.verdict;
+      await withButtonBusy(t, '回写中…', async () => {
+        try {
+          const res = await apiPost('/api/practice/review', {
+            child_id: S.childId,
+            practice_set_id: psetId,
+            verdict,
+          });
+          delete S.paperGrades[psetId];
+          toast(`已核定：${res.label}（已同步更新复习曲线）`);
+          await loadDay();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.motKey) {
-      try {
-        const p = S.data?.motivation?.profile || {};
-        const payload = {
-          child_id: S.childId,
-          curiosity_style: p.curiosity_style || 'why_first',
-          structure_need: p.structure_need || 'step_by_step',
-          social_energy: p.social_energy || 'teach_back',
-          sensitivity_care: p.sensitivity_care || 'gentle_start',
-          autonomy_pick: p.autonomy_pick || '自由阅读',
-          [t.dataset.motKey]: t.dataset.motVal,
-        };
-        await apiPost('/api/motivation/profile', payload);
-        toast('偏好已更新');
-        await loadDay();
-      } catch (e) { toast(e.message); }
+      const mKey = t.dataset.motKey;
+      const mVal = t.dataset.motVal;
+      await withButtonBusy(t, '更新中…', async () => {
+        try {
+          const p = S.data?.motivation?.profile || {};
+          const payload = {
+            child_id: S.childId,
+            curiosity_style: p.curiosity_style || 'why_first',
+            structure_need: p.structure_need || 'step_by_step',
+            social_energy: p.social_energy || 'teach_back',
+            sensitivity_care: p.sensitivity_care || 'gentle_start',
+            autonomy_pick: p.autonomy_pick || '自由阅读',
+            [mKey]: mVal,
+          };
+          await apiPost('/api/motivation/profile', payload);
+          toast('偏好已更新');
+          await loadDay();
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.id === 'genInviteBtn') {
-      try {
-        const res = await apiPost('/api/child/invite', { child_id: S.childId });
-        const isLoop = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
-        S.inviteUrl = (isLoop && res.share_url) ? res.share_url : (location.origin + res.path);
-        render();
-        toast('专属链接已生成');
-      } catch (e) { toast(e.message); }
+      await withButtonBusy(t, '生成中…', async () => {
+        try {
+          const res = await apiPost('/api/child/invite', { child_id: S.childId });
+          const isLoop = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+          S.inviteUrl = (isLoop && res.share_url) ? res.share_url : (location.origin + res.path);
+          render();
+          toast('专属链接已生成');
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.id === 'revokeChildBtn') {
-      try {
-        await apiPost('/api/child/revoke', { child_id: S.childId });
-        S.inviteUrl = '';
-        render();
-        toast('已停用并吊销该孩子的营地会话，随时可重新生成链接开启');
-      } catch (e) { toast(e.message); }
+      await withButtonBusy(t, '吊销中…', async () => {
+        try {
+          await apiPost('/api/child/revoke', { child_id: S.childId });
+          S.inviteUrl = '';
+          render();
+          toast('已停用并吊销该孩子的营地会话，随时可重新生成链接开启');
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.id === 'parentLogoutBtn') {
-      try {
-        await apiPost('/api/parent/logout', {}, { 'X-Family-Login': '1' });
-        location.href = '/login';
-      } catch (e) { toast(e.message); }
+      await withButtonBusy(t, '退出中…', async () => {
+        try {
+          await apiPost('/api/parent/logout', {}, { 'X-Family-Login': '1' });
+          location.href = '/login';
+        } catch (e) { toast(e.message); }
+      });
       return;
     }
     if (t.dataset.printSheet) { printWorksheet(t.dataset.printSheet, t.dataset.printPset || ''); return; }
     if (t.dataset.copyInvite !== undefined && S.inviteUrl) {
       try { await navigator.clipboard.writeText(S.inviteUrl); toast('已复制到剪贴板'); }
       catch { toast('请长按或选中上方链接复制'); }
+    }
+  });
+
+  // Prevent Chinese IME Enter confirmation from prematurely submitting forms
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && (ev.isComposing || ev.keyCode === 229) && ev.target.matches('input[type="text"], input[type="url"]')) {
+      ev.preventDefault();
     }
   });
 
@@ -1235,7 +1420,10 @@
     } else if (el.dataset.toggleMistake !== undefined) {
       const idx = Number(el.dataset.toggleMistake);
       const ms = S.asst.reply?.card?.mistakes;
-      if (ms && ms[idx]) { ms[idx].selected = el.checked; render(); }
+      if (ms && ms[idx]) {
+        ms[idx].selected = el.checked;
+        el.closest('[data-mistake-idx]')?.classList.toggle('is-dim', !el.checked);
+      }
     } else if (el.dataset.editMSubj !== undefined) {
       const idx = Number(el.dataset.editMSubj);
       const ms = S.asst.reply?.card?.mistakes;
@@ -1266,14 +1454,17 @@
       await askAssistant();
     } else if (ev.target.matches('[data-model-form]')) {
       ev.preventDefault();
+      const btn = ev.target.querySelector('button[type="submit"]');
       const fd = new FormData(ev.target);
       const obj = {};
       for (const [k, v] of fd.entries()) obj[k] = String(v || '').trim();
-      try {
-        await apiPost('/api/settings/model', obj);
-        toast('AI 模型配置已保存');
-        await loadDay();
-      } catch (e) { toast(e.message); }
+      await withButtonBusy(btn, '保存中…', async () => {
+        try {
+          await apiPost('/api/settings/model', obj);
+          toast('AI 模型配置已保存');
+          await loadDay();
+        } catch (e) { toast(e.message); }
+      });
     }
   });
 
@@ -1288,8 +1479,16 @@
     }
   });
 
+  // Global safety net: never let an unexpected runtime error fail silently
+  window.addEventListener('error', () => {
+    toast('页面刚才遇到一点小异常，可重试或刷新页面');
+  });
+  window.addEventListener('unhandledrejection', () => {
+    toast('刚才的操作未完成，请重试或刷新页面');
+  });
+
   loadDay().catch((e) => {
-    const root = $('appRoot');
-    if (root) root.innerHTML = `<div class="card"><p class="asst-err">${esc(e.message)}</p></div>`;
+    toast(e.message);
+    renderLoadError(e.message);
   });
 })();
