@@ -3,6 +3,12 @@ import re
 
 
 _EN_WORD_RE = re.compile(r'\b[A-Za-z]{3,24}\b')
+_URL_RE = re.compile(r'(?:https?://|www\.)[^\s<>"\'，。；！？、）】》]+', re.IGNORECASE)
+_EN_IGNORE_WORDS = frozenset((
+    'unit', 'page', 'book', 'test', 'pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif', 'mp3', 'mp4',
+    'http', 'https', 'www', 'com', 'org', 'net', 'edu', 'gov', 'html', 'htm', 'php', 'jsp', 'aspx',
+    'weixin', 'url', 'link', 'app', 'share', 'index', 'php', 'api', 'child', 'invite', 'family',
+))
 
 _ENGLISH_CARDS = {
     'library': {
@@ -417,10 +423,30 @@ def chinese_scaffold_card(text):
     }
 
 
-def extract_english_words(text):
-    ignore = {'unit', 'page', 'book', 'test', 'pdf', 'jpg', 'png'}
+def extract_urls(text):
+    """Extract clean http(s) / www URLs from free-form parent or child text."""
     seen = []
-    for w in _EN_WORD_RE.findall(str(text or '')):
-        if w.lower() not in ignore and w.lower() not in [x.lower() for x in seen]:
+    for raw in _URL_RE.findall(str(text or '')):
+        u = raw.rstrip('.,;:!?)]}，。；！？、）】》')
+        if not u:
+            continue
+        if u.lower().startswith('www.'):
+            u = 'https://' + u
+        if u not in seen:
+            seen.append(u)
+    return seen
+
+
+def strip_urls(text):
+    """Remove URLs before running subject/English-word heuristics so links never become spelling words."""
+    return re.sub(r'\s+', ' ', _URL_RE.sub(' ', str(text or ''))).strip()
+
+
+def extract_english_words(text):
+    cleaned = strip_urls(text)
+    seen = []
+    for w in _EN_WORD_RE.findall(cleaned):
+        lw = w.lower()
+        if lw not in _EN_IGNORE_WORDS and lw not in [x.lower() for x in seen]:
             seen.append(w)
     return seen

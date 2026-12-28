@@ -47,7 +47,7 @@ _STATIC_FILES = {
     '/login.js': ('login/login.js', 'application/javascript; charset=utf-8'),
 }
 _HTML_ASSET_RE = re.compile(
-    rb'((?:href|src)=")((?:\.?/)(?:parent|child/child|login)\.(?:css|js))(?:\?v=[^"]*)?(")'
+    rb'((?:href|src)=")((?:\.?/)(?:parent|child/child|child|login)\.(?:css|js))(?:\?v=[^"]*)?(")'
 )
 
 
@@ -373,6 +373,9 @@ class FamilyHandler(BaseHTTPRequestHandler):
         if path == '/api/health':
             return self._json(200, {'ok': True, 'version': VERSION, 'today': self.cfg.today(), 'tls': self._is_https()})
 
+        if path == '/favicon.ico':
+            return self._send(204, b'', 'image/x-icon')
+
         if path == '/family-ca.crt':
             ca_bytes = tls.ca_certificate(self.cfg.data)
             if not ca_bytes:
@@ -381,8 +384,11 @@ class FamilyHandler(BaseHTTPRequestHandler):
                 'Content-Disposition': 'attachment; filename="family-ca.crt"',
             })
 
+        if path == '/child':
+            return self._send(302, b'', 'text/plain; charset=utf-8', {'Location': 'child/'})
+
         # Child public assets & child API (completely isolated from parent auth)
-        if path in ('/child', '/child/', '/child/child.js', '/child/child.css', '/login.html', '/login.js'):
+        if path in ('/child/', '/child/child.js', '/child/child.css', '/login.html', '/login.js'):
             rel, mime = _STATIC_FILES[path]
             return self._serve_static(rel, mime)
 
@@ -503,9 +509,21 @@ class FamilyHandler(BaseHTTPRequestHandler):
             try:
                 obj = self._read_json(4096)
                 res = camp_mod.redeem_invite(self.cfg, obj.get('invite', ''))
+                is_proxied = bool(
+                    self.headers.get('X-Forwarded-For')
+                    or self.headers.get('X-Real-IP')
+                    or self.headers.get('X-Forwarded-Proto')
+                )
+                is_https = self._is_https()
                 # Only emit `; Secure` when the actual connection is HTTPS so LAN HTTP never burns invites!
-                sec_flag = '; Secure' if (self._is_https() and (self.cfg.child_secure or not self._is_loopback())) else ''
-                cpath = '/child/' if (self._is_loopback() or not self._is_https()) else (self.cfg.child_cookie_path or '/child/')
+                sec_flag = '; Secure' if is_https else ''
+                cpath = '/child/'
+                if is_proxied or is_https:
+                    ac = self._matching_access_config()
+                    if ac and auth._path(ac) != '/':
+                        cpath = auth._path(ac) + 'child/'
+                    elif self.cfg.child_cookie_path:
+                        cpath = self.cfg.child_cookie_path
                 cookie = f'{camp_mod.COOKIE_NAME}={res["secret"]}; Path={cpath}; HttpOnly; SameSite=Lax; Max-Age={camp_mod.SESSION_TTL}{sec_flag}'
                 return self._json(200, {'ok': True, 'child_id': res['child_id'], 'csrf': res['csrf']}, {'Set-Cookie': cookie})
             except (camp_mod.CampError, ValueError) as e:

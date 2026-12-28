@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import re
 
+from ...core import llm
 from ...core.config import TZ, load_profiles
 from ...core.db import open_read_only, table_exists
 from ...core.storage import list_uploads_map
@@ -63,6 +64,9 @@ def parent_day_snapshot(cfg, child_id='', day=''):
 
         child = next((p for p in children if p['id'] == child_id), None) if child_id else (children[0] if children else None)
         health = inbox_store.sources_health(conn, cfg)
+        llm_alert = llm.health_alert(cfg.data, cfg.db_path)
+        if llm_alert and llm_alert not in health['alerts']:
+            health['alerts'].insert(0, llm_alert)
 
         if child is None:
             return {

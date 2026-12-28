@@ -232,6 +232,41 @@ def _ledger_record(db_path, task, model, protocol, state, elapsed_ms, usage=(Non
         pass
 
 
+def health_alert(data_path, db_path):
+    """Read-only (0-DDL) check: warn parent immediately if the configured LLM API key is failing with 401/403."""
+    st = model_state(data_path)
+    if not st.get('configured'):
+        return ''
+    conn = open_read_only(db_path)
+    if conn is None:
+        return ''
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_runtime'").fetchone():
+            return ''
+        row = conn.execute('SELECT state, last_run, last_error FROM agent_runtime WHERE id=1').fetchone()
+        if row is None:
+            return ''
+        err = str(row['last_error'] or '')
+        if not any(tok in err for tok in ('401', '403', 'Unauthorized', '鉴权失败')):
+            return ''
+        # Clear alert automatically once user edits private/model.json after last_run
+        mpath = Path(data_path) / 'model.json'
+        if mpath.is_file() and row['last_run']:
+            try:
+                last_dt = dt.datetime.fromisoformat(str(row['last_run']))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=TZ)
+                if mpath.stat().st_mtime > last_dt.timestamp() + 1:
+                    return ''
+            except (ValueError, OSError):
+                pass
+        return 'AI 模型接口鉴权失败（HTTP 401/403，API Key 可能已过期），识图与群摘要已暂退本地模式，请去「营地与设置」更新密钥'
+    except sqlite3.Error:
+        return ''
+    finally:
+        conn.close()
+
+
 def usage_summary(db_path):
     """Read-only usage summary from llm_usage_ledger (0-DDL)."""
     conn = open_read_only(db_path)
@@ -340,6 +375,9 @@ def chat_json(messages, schema, task_name, *, data_path, db_path=None, use_light
             if e.code == 400 and strict_mode and any(k in err_body for k in ('json_schema', 'response_format', 'strict', 'format')):
                 strict_mode = False
                 continue
+            if e.code in (401, 403):
+                _ledger_record(db_path, task_name, model, proto, 'failed', (time.monotonic() - started) * 1000)
+                raise LLMError(f'模型鉴权失败（HTTP {e.code}），API Key 可能已过期或无效，请在「营地与设置」更新密钥') from None
             if e.code in (429, 502, 503, 504) and attempt == 0:
                 time.sleep(1.2)
                 continue

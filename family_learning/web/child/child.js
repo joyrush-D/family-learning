@@ -47,6 +47,18 @@
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const cssEsc = (s) => (window.CSS && typeof window.CSS.escape === 'function') ? window.CSS.escape(String(s)) : String(s).replace(/["\\]/g, '\\$&');
 
+  // Subpath-safe base: works at both `/child/` (LAN) and `/family/child/` (public HTTPS reverse proxy)
+  const CHILD_BASE = (() => {
+    const p = location.pathname || '/child/';
+    if (p.endsWith('/index.html')) return p.slice(0, -'index.html'.length) || '/child/';
+    return p.endsWith('/') ? p : (p + '/');
+  })();
+  const childUrl = (p) => {
+    const s = String(p || '');
+    if (s.startsWith('/child/')) return CHILD_BASE + s.slice('/child/'.length);
+    return CHILD_BASE + s.replace(/^\/+/, '');
+  };
+
   let toastTimer = null;
   function toast(msg) {
     const el = $('campToast');
@@ -98,8 +110,9 @@
     const ms = timeoutMs || 25000;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+    const targetUrl = String(url || '').startsWith('/child/') ? childUrl(url) : url;
     try {
-      return await fetch(url, Object.assign({ credentials: 'same-origin' }, opts || {}, ctrl ? { signal: ctrl.signal } : {}));
+      return await fetch(targetUrl, Object.assign({ credentials: 'same-origin' }, opts || {}, ctrl ? { signal: ctrl.signal } : {}));
     } catch (err) {
       if (err && err.name === 'AbortError') throw new Error('等待有点久，再试一次吧');
       throw new Error('暂时连接不上家庭网络，稍后再试一次');
@@ -230,7 +243,7 @@
         const d = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(d.error || '邀请链接无效');
         S.csrf = d.csrf || '';
-        history.replaceState(null, '', '/child/');
+        history.replaceState(null, '', CHILD_BASE);
       } catch (e) {
         showUnauthScreen(e.message);
         return;

@@ -4,16 +4,24 @@ Read-only `ask()` (strictly 0-DDL) parses parent photo(s) + voice/text into a cr
 with 1-click confirm actions executed by `confirm()`.
 """
 import datetime as dt
+import html as html_mod
+import ipaddress
 import re
 import secrets
+import socket
 import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from ...core import auth as auth_mod
 from ...core import llm, pdf as pdf_mod
 from ...core import storage
 from ...core.config import TZ, load_profiles
 from ...core.db import open_read_only
 from ..growth import camp as camp_mod
 from ..growth import motivation
+from ..inbox import store as inbox_store
 from ..learning import records as rec_mod
 from ..learning import tags as tag_mod
 from . import math_verifier, practice_gen, scaffolds
@@ -35,15 +43,160 @@ _SUBJECT_PATTERNS = (
 
 
 def detect_subject(text):
-    low = str(text or '').lower()
+    clean = scaffolds.strip_urls(text)
+    low = clean.lower()
     for subj, kws in _SUBJECT_PATTERNS:
         if any(k in low for k in kws):
             return subj
-    if scaffolds.extract_english_words(text):
+    if scaffolds.extract_english_words(clean):
         return '英语'
-    if re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', str(text or '')):
+    if re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', clean):
         return '数学'
     return '科目待定'
+
+
+_BLOCKED_HOST_SUFFIXES = ('.local', '.invalid', '.example', '.test', '.localhost', '.internal')
+
+
+def _is_safe_public_url(url):
+    """Strictly validate public HTTP(S) URL and reject loopback/RFC1918/link-local/reserved IPs (SSRF guard)."""
+    try:
+        parsed = urlsplit(str(url or '').strip())
+    except ValueError:
+        return False, ''
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        return False, ''
+    host = parsed.hostname.strip().lower().rstrip('.')
+    if not host or host == 'localhost' or any(host.endswith(suf) for suf in _BLOCKED_HOST_SUFFIXES):
+        return False, host
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            return False, host
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == 'https' else 80), type=socket.SOCK_STREAM)
+        except OSError:
+            return False, host
+        if not infos:
+            return False, host
+        for _, _, _, _, sockaddr in infos:
+            try:
+                resolved = ipaddress.ip_address(sockaddr[0])
+                if not resolved.is_global:
+                    return False, host
+            except ValueError:
+                return False, host
+    return True, host
+
+
+class _SafePublicRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urljoin(req.full_url, newurl)
+        ok, _ = _is_safe_public_url(target)
+        if not ok:
+            raise HTTPError(req.full_url, 403, 'blocked private redirect', headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _peek_public_url(url):
+    """SSRF-safe, bounded public webpage title/meta peek; degrades cleanly on login/anti-bot/offline pages."""
+    parsed = urlsplit(str(url or '').strip())
+    host = (parsed.hostname or '').lower()
+    base = {
+        'url': url,
+        'host': host,
+        'title': '',
+        'excerpt': '',
+        'readable': False,
+        'access_limited': False,
+    }
+    ok, _ = _is_safe_public_url(url)
+    if not ok:
+        base['access_limited'] = True
+        return base
+
+    opener = build_opener(ProxyHandler({}), _SafePublicRedirect())
+    req = Request(
+        url,
+        headers={
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Safari/605.1.15',
+            'Accept': 'text/html,text/plain;q=0.9,*/*;q=0.1',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+        },
+        method='GET',
+    )
+    try:
+        with opener.open(req, timeout=4.5) as resp:
+            ctype = (resp.headers.get('Content-Type') or '').lower()
+            if ctype and not any(t in ctype for t in ('text/html', 'text/plain', 'application/xhtml')):
+                base['access_limited'] = True
+                return base
+            raw = resp.read(256 * 1024)
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError):
+        base['access_limited'] = True
+        return base
+
+    text = ''
+    for enc in ('utf-8', 'gb18030'):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not text:
+        text = raw.decode('utf-8', 'replace')
+
+    m_title = re.search(r'<title[^>]*>(.*?)</title>', text, re.IGNORECASE | re.DOTALL)
+    title = re.sub(r'\s+', ' ', html_mod.unescape(re.sub(r'<[^>]+>', '', m_title.group(1)))).strip()[:100] if m_title else ''
+    m_desc = (
+        re.search(r'<meta[^>]+(?:name|property)=["\'](?:description|og:description)["\'][^>]+content=["\']([^"\']{4,300})["\']', text, re.IGNORECASE)
+        or re.search(r'<meta[^>]+content=["\']([^"\']{4,300})["\'][^>]+(?:name|property)=["\'](?:description|og:description)["\']', text, re.IGNORECASE)
+    )
+    excerpt = re.sub(r'\s+', ' ', html_mod.unescape(m_desc.group(1))).strip()[:200] if m_desc else ''
+
+    gate_blob = f'{title} {excerpt}'.lower()
+    if any(k in gate_blob for k in ('环境异常', '验证', 'captcha', 'cloudflare', 'access denied', '403 forbidden', '请登录', '安全验证', 'just a moment')):
+        base['access_limited'] = True
+        return base
+    if title:
+        base['title'] = title
+        base['excerpt'] = excerpt
+        base['readable'] = True
+    else:
+        base['access_limited'] = True
+    return base
+
+
+def _is_own_family_url(cfg, url):
+    """Detect if the parent pasted our own family web URL or child camp invite URL into the assistant bar."""
+    try:
+        parsed = urlsplit(str(url or '').strip())
+    except ValueError:
+        return False, False
+    path_low = (parsed.path or '').lower()
+    frag_low = (parsed.fragment or '').lower()
+    is_child_invite = '/child' in path_low and ('invite=' in frag_low or path_low.endswith('/child') or path_low.endswith('/child/'))
+    host = (parsed.hostname or '').lower()
+    own_hosts = {'127.0.0.1', 'localhost'}
+    if cfg.lan_url:
+        h = (urlsplit(cfg.lan_url).hostname or '').lower()
+        if h:
+            own_hosts.add(h)
+    if cfg.child_public_url:
+        h = (urlsplit(cfg.child_public_url).hostname or '').lower()
+        if h:
+            own_hosts.add(h)
+    try:
+        ac = auth_mod.read_config(cfg.data)
+        if ac:
+            h = (urlsplit(ac.get('base_url', '')).hostname or '').lower()
+            if h:
+                own_hosts.add(h)
+    except auth_mod.AccessError:
+        pass
+    is_own = bool(host and (host in own_hosts or auth_mod.lan_address(host)))
+    return is_own, is_child_invite
 
 
 def _clean_short(text, prefix=''):
@@ -169,8 +322,8 @@ def ask(cfg, obj):
 
     if not raw and not att_ids:
         raise AssistantError('拍张试卷照片，或直接语音/打字说一句就行')
-    if len(raw) > 800:
-        raise AssistantError('单次说明请控制在 800 字以内')
+    if len(raw) > 2000:
+        raise AssistantError('单次说明请控制在 2000 字以内')
 
     today = cfg.today()
     conn = open_read_only(cfg.db_path)
@@ -223,10 +376,104 @@ def ask(cfg, obj):
                 pdf_notes.append('已附 PDF 原件（本机未装 PDF 渲染工具，可截图上传）')
 
     valid_att_ids = [m['id'] for m in uploads_meta]
+    urls = scaffolds.extract_urls(raw)
+    text_no_urls = scaffolds.strip_urls(raw)
+
+    # -1. Submitted URL / Link handling (never misclassify https://... as English spelling words!)
+    if urls and not valid_att_ids:
+        first_url = urls[0]
+        is_own, is_child_invite = _is_own_family_url(cfg, first_url)
+        if is_child_invite or (is_own and not text_no_urls):
+            return {
+                'ok': True,
+                'intent': 'link_self_entry',
+                'reply': (
+                    '这是孩子「成长营地」专属入口链接，请直接复制发给孩子在平板或手机浏览器里打开即可，不用发给小助手哦：'
+                    if is_child_invite
+                    else '这是咱们家庭系统自己的访问地址，直接在浏览器地址栏打开即可，不用粘贴进小助手哦：'
+                ),
+                'card': {
+                    'kind': 'link_note',
+                    'url': first_url,
+                    'urls': urls[:3],
+                    'host': (urlsplit(first_url).hostname or '').lower(),
+                    'title': '孩子成长营地专属入口' if is_child_invite else '家庭学习空间入口',
+                    'excerpt': '在浏览器直接点开即可使用。',
+                    'readable': True,
+                    'access_limited': False,
+                    'is_self_entry': True,
+                },
+                'confirm_action': None,
+                'secondary_action': None,
+            }
+
+        explicit_wrong_with_url = (
+            any(k in text_no_urls for k in ('错题', '错了', '算成', '写成', '忘退位', '忘进位', '答错', '错字', '拼错', '漏写', '出题', '巩固'))
+            or bool(re.search(r'\d+\s*[+\-−×÷*/=]\s*\d+', text_no_urls))
+        )
+        if not explicit_wrong_with_url:
+            peek = _peek_public_url(first_url)
+            link_subj = detect_subject(f'{text_no_urls} {peek["title"]}')
+            clean_user_label = _clean_short(text_no_urls)
+            display_title = peek['title'] or clean_user_label or f'网页链接（{peek["host"] or "外部资料"}）'
+            note_lines = [f'链接：{u}' for u in urls[:3]]
+            if clean_user_label and clean_user_label != display_title:
+                note_lines.insert(0, f'家长备注：{clean_user_label}')
+            if peek['excerpt']:
+                note_lines.append(f'页面摘要：{peek["excerpt"]}')
+            full_note = '\n'.join(note_lines)
+            if peek['readable']:
+                reply_msg = f'已识别这个链接「{display_title}」，可以一键加入今日待办或收藏到学习资料；如果想针对里面某道错题出巩固题，截图后点左侧 📷 发给我就行：'
+            else:
+                reply_msg = '已收到这个链接（该网站需要登录、防抓取或在微信/App 内打开，系统无法直接代读正文）。你可以先一键加入今日待办或收藏；如果要提取错题，截图后点左侧 📷 发给我即可：'
+            return {
+                'ok': True,
+                'intent': 'link_capture',
+                'reply': reply_msg,
+                'card': {
+                    'kind': 'link_note',
+                    'url': first_url,
+                    'urls': urls[:3],
+                    'host': peek['host'],
+                    'title': display_title,
+                    'excerpt': peek['excerpt'],
+                    'subject': link_subj if link_subj != '科目待定' else '通知',
+                    'readable': peek['readable'],
+                    'access_limited': peek['access_limited'],
+                    'is_self_entry': False,
+                },
+                'confirm_action': {
+                    'action': 'save_link_task',
+                    'label': '加入今日待办（保留可点链接）',
+                    'payload': {
+                        'child_id': child['id'],
+                        'title': display_title[:100],
+                        'due': today,
+                        'action': full_note[:1000],
+                        'source': '家长链接收藏',
+                    },
+                },
+                'secondary_action': {
+                    'action': 'save_progress',
+                    'label': '收藏到学习进展与资料',
+                    'payload': {
+                        'child_id': child['id'],
+                        'subject': link_subj,
+                        'title': f'资料链接：{display_title[:80]}',
+                        'note': full_note[:1500],
+                        'day': today,
+                        'category': '学习进展',
+                        'attachments': [],
+                    },
+                },
+            }
+
+    # For all downstream NLP / subject / mistake matching, use URL-stripped text while preserving links in notes
+    work_text = text_no_urls or raw
 
     # 0. WeChat & QQ school notice digest (don't hijack explicit mistake reports that happen to mention '群里')
-    _mistake_override = any(k in raw for k in ('错题', '错了', '算成', '写成', '忘退位', '忘进位', '答错', '错字', '拼错', '漏写', '不会做'))
-    _has_math_expr = bool(re.search(r'\d+\s*[+\-−×÷*/=]\s*\d+', raw))
+    _mistake_override = any(k in work_text for k in ('错题', '错了', '算成', '写成', '忘退位', '忘进位', '答错', '错字', '拼错', '漏写', '不会做'))
+    _has_math_expr = bool(re.search(r'\d+\s*[+\-−×÷*/=]\s*\d+', work_text))
     _inbox_direct_kws = (
         '群通知', '微信群', 'QQ群', 'qq群', '微信通知', 'QQ通知', 'qq通知',
         '汇总', '总结一下', '总结通知', '整理通知', '整理一下通知',
@@ -357,10 +604,10 @@ def ask(cfg, obj):
             }
 
     # 2. English multisensory word card + practice generation (when single-item English focus, not multi-mistake list)
-    is_multi_input = len(practice_gen._split_local_multi_text(raw)) >= 2
-    en_words = scaffolds.extract_english_words(raw)
-    en_intent = any(k in raw for k in ('记不住', '背不住', '背不下', '单词', '怎么记', '拼不', '拼错'))
-    if en_words and not valid_att_ids and not is_multi_input and (en_intent or len(raw.split()) <= 3):
+    is_multi_input = len(practice_gen._split_local_multi_text(work_text)) >= 2
+    en_words = scaffolds.extract_english_words(work_text)
+    en_intent = any(k in work_text for k in ('记不住', '背不住', '背不下', '单词', '怎么记', '拼不', '拼错'))
+    if en_words and not valid_att_ids and not is_multi_input and (en_intent or len(work_text.split()) <= 3):
         cards = [scaffolds.english_word_card(w, context=raw) for w in en_words[:3]]
         gen = practice_gen.generate_practice(cfg, child, '英语', raw, seen_prompts=seen_prompts)
         note = '\n'.join([
@@ -491,8 +738,8 @@ def ask(cfg, obj):
         }
 
     # 5. CORE M6 LOOP: Single Photo/Voice -> 1-5 Editable Mistakes + Cognitive Causes + BBoxes + Practice!
-    if is_wrong or re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', raw) or subj != '科目待定':
-        multi = practice_gen.generate_multi_mistakes(cfg, child, subj, raw, image_items=image_items, seen_prompts=seen_prompts)
+    if is_wrong or re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', work_text) or subj != '科目待定':
+        multi = practice_gen.generate_multi_mistakes(cfg, child, subj, work_text, image_items=image_items, seen_prompts=seen_prompts)
         mistakes = multi['mistakes']
         src_kind = multi['source']
         enriched = []
@@ -502,6 +749,8 @@ def ask(cfg, obj):
                 f'题面与情况：{m["wrong_summary"]}',
                 f'认知错因：{m["error_cause_label"]}',
             ]
+            if urls:
+                note_lines.append('参考链接：' + ' '.join(urls[:3]))
             if valid_att_ids:
                 note_lines.append(f'原图：已附 {len(valid_att_ids)} 份试卷/作业原件')
             if pdf_notes:
@@ -744,6 +993,20 @@ def confirm(cfg, obj):
             message=f'已回写巩固结果：{res["label"]}，FSRS-5 记忆间隔已同步更新！',
         )
 
+    if action == 'save_link_task':
+        saved = inbox_store.save_manual_task(
+            cfg, child,
+            title=payload.get('title') or '网页资料链接',
+            due=payload.get('due') or today,
+            source=payload.get('source') or '家长链接收藏',
+            action=payload.get('action') or '',
+            request_key=req_key,
+        )
+        return dict(
+            ok=True, action=action, task_id=saved['task_id'],
+            message='已加入「今日与近期要做的事」，点开就能直接访问原链接！',
+        )
+
     if action == 'defer_due_reviews':
         res = rec_mod.defer_reviews_to_tomorrow(cfg, child, payload.get('event_ids') or [])
         return dict(
@@ -759,11 +1022,21 @@ def child_helper_reply(text, grade=''):
     raw = re.sub(r'\s+', ' ', str(text or '')).strip()
     if not raw:
         raise AssistantError('写一个记不住的英语单词、语文易错字词，或一个有点糊涂的数学概念，我来陪你想！')
-    if len(raw) > 120:
+    if scaffolds.extract_urls(raw) and not scaffolds.strip_urls(raw):
+        return {
+            'ok': True, 'intent': 'link_hint',
+            'reply': '学习小伙伴打不开网页链接哦——直接把里面卡住的那个英语单词、易错字或数学小问题发给我，我陪你拆小步！',
+            'card': {
+                'life_analogy': '比如直接发 “library”、“形近字戴和带怎么分” 或 “退位减法”。',
+                'micro_step': '把你最卡的那 1 个词或 1 小步写出来发给我试试！',
+            },
+        }
+    clean = scaffolds.strip_urls(raw) or raw
+    if len(clean) > 120:
         raise AssistantError('每次发一个词或一句简短问题就好')
 
     older = motivation.is_older_grade(grade)
-    words = scaffolds.extract_english_words(raw)
+    words = scaffolds.extract_english_words(clean)
     if words:
         card = scaffolds.english_word_card(words[0])
         return {

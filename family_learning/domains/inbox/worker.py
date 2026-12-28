@@ -7,18 +7,20 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+from pathlib import Path
 import re
 import secrets
 import sys
 
 from ...core import llm, pdf as pdf_mod, storage
-from ...core.config import RuntimeConfig, json_canonical
+from ...core.config import TZ, RuntimeConfig, json_canonical
 from ...core.db import ensure_schema, table_exists, tx
 from . import store as inbox_store
 
 
 BATCH_LIMIT = 20
 MAX_BATCH_VISION_IMAGES = 3
+AUTH_ERROR_COOLDOWN_SECONDS = 900  # 15 min backoff when API key returns 401/403 (resets immediately on model.json edit)
 _NOISE_KINDS = frozenset(('sticker', 'emoji', 'recalled', 'system'))
 _CHATTER_RE = re.compile(r'^(#接龙|收到|好的|谢谢|辛苦|已打卡|打卡|赞|👍|🌹|👌|🙏|请假)')
 
@@ -240,6 +242,34 @@ def _extract_batch(cfg, child_id, source_name, messages, *, recent_titles=(), at
     return _extract_local(filtered, today=today, att_by_mid=att_by_mid), True, ''
 
 
+def _in_auth_cooldown(cfg, conn):
+    """Avoid hammering a 401/403 dead API key every 60s; resets immediately if model.json is updated."""
+    if not table_exists(conn, 'agent_runtime'):
+        return False
+    row = conn.execute('SELECT last_run, last_error FROM agent_runtime WHERE id=1').fetchone()
+    if row is None:
+        return False
+    err = str(row['last_error'] or '')
+    if not any(tok in err for tok in ('401', '403', 'Unauthorized', '鉴权失败')):
+        return False
+    if not row['last_run']:
+        return False
+    try:
+        last_dt = dt.datetime.fromisoformat(str(row['last_run']))
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=TZ)
+    except ValueError:
+        return False
+    mpath = Path(cfg.data) / 'model.json'
+    try:
+        if mpath.is_file() and mpath.stat().st_mtime > last_dt.timestamp() + 1:
+            return False
+    except OSError:
+        pass
+    age = (dt.datetime.now(TZ) - last_dt).total_seconds()
+    return 0 <= age < AUTH_ERROR_COOLDOWN_SECONDS
+
+
 def run_once(cfg):
     """Process one bounded batch of newly ingested unprocessed WeChat/QQ messages (zero silent drops + media PDF/image)."""
     config = inbox_store.load_agent_config(cfg)
@@ -265,6 +295,8 @@ def run_once(cfg):
             f'WHERE processed=0 AND source_id IN ({ph}) ORDER BY rowid ASC LIMIT ?',
             (*enabled_ids, BATCH_LIMIT),
         ).fetchall()
+        if rows and llm.model_state(cfg.data).get('configured') and _in_auth_cooldown(cfg, conn):
+            return {'state': 'auth_cooldown', 'processed': 0, 'created': 0, 'deferred': len(rows)}
 
     by_source = {}
     for r in rows:

@@ -736,12 +736,12 @@ class TestV2CleanArchitecture(unittest.TestCase):
         try:
             with urlopen(f'http://127.0.0.1:{p1}/api/day?child_id=child-1', timeout=5) as r:
                 tok1 = json.loads(r.read())['token']
-            # All 3 HTML entrypoints automatically carry ?v={VERSION} cache-busters
+            # All 3 HTML entrypoints automatically carry subpath-safe ?v={VERSION} cache-busters
             for url_path, expected_asset in (
-                ('/', f'/parent.js?v={VERSION}'),
-                ('/', f'/parent.css?v={VERSION}'),
-                ('/child/', f'/child/child.js?v={VERSION}'),
-                ('/child/', f'/child/child.css?v={VERSION}'),
+                ('/', f'./parent.js?v={VERSION}'),
+                ('/', f'./parent.css?v={VERSION}'),
+                ('/child/', f'./child.js?v={VERSION}'),
+                ('/child/', f'./child.css?v={VERSION}'),
                 ('/login', f'./login.js?v={VERSION}'),
             ):
                 with urlopen(f'http://127.0.0.1:{p1}{url_path}', timeout=5) as r:
@@ -796,6 +796,125 @@ class TestV2CleanArchitecture(unittest.TestCase):
         # Genuine mistake mentioning homework still routes cleanly to wrong_and_practice
         real_wrong = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': '今天数学作业第3题 42-15 算成 37 了'})
         self.assertEqual(real_wrong['intent'], 'wrong_and_practice')
+
+    def test_16_m63_url_submission_subpath_cookie_and_llm_401_alert(self):
+        from urllib.request import HTTPRedirectHandler, build_opener
+        from family_learning.core import llm
+
+        # 1. URLs NEVER become English spelling words in scaffolds, parent router, or child helper
+        self.assertEqual(scaffolds.extract_english_words('https://mp.weixin.qq.com/s/AbCdEf12345'), [])
+        self.assertEqual(scaffolds.extract_english_words('复习 library https://example.invalid/doc'), ['library'])
+
+        # 2. External link submission returns link_capture (NOT english_memory!) and saves cleanly to today's tasks
+        long_url = 'https://example.invalid/homework/sheet?' + ('param=' + 'a' * 100 + '&') * 9
+        self.assertGreater(len(long_url), 900)
+        lk = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': f'本周数学拓展资料 {long_url}'})
+        self.assertEqual(lk['intent'], 'link_capture')
+        self.assertEqual(lk['card']['kind'], 'link_note')
+        self.assertEqual(lk['confirm_action']['action'], 'save_link_task')
+        conf = assistant.confirm(self.cfg, {
+            'action': 'save_link_task',
+            'payload': lk['confirm_action']['payload'],
+            'request_key': 'link-task-001',
+        })
+        self.assertTrue(conf['ok'])
+        snap = agenda.parent_day_snapshot(self.cfg, 'child-1')
+        self.assertTrue(any('本周数学拓展资料' in t['title'] for t in snap['tasks']['open']))
+
+        # 3. Mistake + URL routes to real math wrong_and_practice (NEVER English!) and preserves link in note
+        mw = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': '数学 42-15 算成 37 忘退位 https://example.invalid/q1'})
+        self.assertEqual(mw['intent'], 'wrong_and_practice')
+        self.assertEqual(mw['card']['subject'], '数学')
+        self.assertIn('https://example.invalid/q1', mw['card']['mistakes'][0]['note'])
+
+        # 4. Self child-invite URL pasted into assistant gets friendly guidance
+        inv_ask = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': 'http://192.168.3.20:8765/child/#invite=abc123xyz987'})
+        self.assertEqual(inv_ask['intent'], 'link_self_entry')
+
+        # 5. Child helper handles URLs gracefully (never teaches spelling "https"!)
+        ch_u = assistant.child_helper_reply('https://example.invalid/page1', grade='三年级')
+        self.assertEqual(ch_u['intent'], 'link_hint')
+        self.assertNotIn('ht · tps', json.dumps(ch_u, ensure_ascii=False))
+
+        # 6. Strict SSRF guard blocks loopback, RFC1918 LAN, link-local metadata, and test hosts
+        for blocked in (
+            'http://127.0.0.1:8765/api/day',
+            'http://192.168.3.20:8765/',
+            'http://169.254.169.254/latest/meta-data/',
+            'http://localhost:8765/',
+            'http://printer.local/',
+            'https://example.invalid/test',
+        ):
+            ok, _ = assistant._is_safe_public_url(blocked)
+            self.assertFalse(ok, f'SSRF guard failed to block {blocked}')
+
+        # 7. Reverse-proxied public HTTPS subpath `/family` sets child cookie Path=/family/child/ + Secure even from 127.0.0.1 tunnel
+        acfg = auth.make_config('https://family.example.invalid/family', 'parent', 'a-very-strong-test-passphrase-123')
+        config.atomic_write_json(self.data / 'access.json', acfg)
+        s = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        port = s.server_address[1]
+        th = threading.Thread(target=s.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(s.shutdown)
+        self.addCleanup(s.server_close)
+        base = f'http://127.0.0.1:{port}'
+
+        inv = camp.create_invite(self.cfg, 'child-1')
+        req_proxied = Request(
+            f'{base}/child/api/redeem',
+            data=json.dumps({'invite': inv['invite']}).encode('utf-8'),
+            headers={
+                'Content-Type': 'application/json',
+                'Host': 'family.example.invalid',
+                'X-Forwarded-Proto': 'https',
+                'X-Forwarded-For': '203.0.113.55',
+            },
+            method='POST',
+        )
+        with urlopen(req_proxied, timeout=5) as r:
+            ck = r.headers.get('Set-Cookie') or ''
+            self.assertIn('Path=/family/child/', ck)
+            self.assertIn('; Secure', ck)
+
+        # GET /child redirects relatively to child/ (preserving /family/child/), and /favicon.ico returns 204
+        class _NoRedir(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = build_opener(_NoRedir())
+        with self.assertRaises(HTTPError) as cm_red:
+            opener.open(f'{base}/child', timeout=5)
+        self.assertEqual(cm_red.exception.code, 302)
+        self.assertEqual(cm_red.exception.headers.get('Location'), 'child/')
+        with urlopen(f'{base}/favicon.ico', timeout=5) as r:
+            self.assertEqual(r.status, 204)
+
+        # 8. LLM 401 auth error surfaces homepage alert & puts worker in cooldown until model.json is updated
+        config.atomic_write_json(self.data / 'model.json', {
+            'base_url': 'https://api.example.invalid/v1', 'model': 'm1', 'light_model': '', 'api_key': 'expired', 'reasoning_effort': '',
+        })
+        config.atomic_write_json(self.data / 'agent.json', {
+            'enabled': True,
+            'sources': [{'id': 'wx3@chatroom', 'platform': 'wechat', 'child_id': 'child-1', 'name': '三班', 'enabled': True, 'cursor': '0'}],
+        })
+        now_iso = self.cfg.now_iso()
+        inbox_store.ingest(self.cfg, {
+            'source_id': 'wx3@chatroom', 'expected_cursor': '0', 'cursor': '1',
+            'checked_at': now_iso, 'last_message_time': now_iso,
+            'messages': [{'id': '1', 'time': now_iso, 'kind': 'text', 'sender': '老师', 'text': '今日数学作业第10页', 'unread': True}],
+            'error': '',
+        })
+        with db.tx(self.cfg.db_path, immediate=True) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO agent_runtime(id, state, last_run, last_error) VALUES (1, 'degraded', ?, ?)",
+                (now_iso, '模型鉴权失败（HTTP 401）'),
+            )
+        alert_txt = llm.health_alert(self.data, self.cfg.db_path)
+        self.assertIn('401', alert_txt)
+        snap_alert = agenda.parent_day_snapshot(self.cfg, 'child-1')
+        self.assertTrue(any('401' in a for a in snap_alert['sources_health']['alerts']))
+        w_cool = worker.run_once(self.cfg)
+        self.assertEqual(w_cool['state'], 'auth_cooldown')
 
 
 if __name__ == '__main__':

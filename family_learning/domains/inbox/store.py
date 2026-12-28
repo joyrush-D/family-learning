@@ -241,6 +241,27 @@ def sources_health(conn, cfg):
     return {'enabled': config['enabled'], 'sources': items, 'alerts': alerts}
 
 
+def save_manual_task(cfg, child, *, title, due='', source='家长链接收藏', action='', request_key=''):
+    """Save one parent-confirmed manual task / link item idempotently into `manual_tasks` (0 new DDL)."""
+    clean_title = str(title or '').replace('\x00', '').strip()[:120]
+    if not clean_title:
+        raise InboxError('事项标题不能为空')
+    clean_due = str(due or '').strip()[:20]
+    clean_source = str(source or '家长添加').strip()[:40]
+    clean_action = str(action or '').replace('\x00', '').strip()[:1200]
+    seed = str(request_key or '').strip() or f'{child["id"]}:{clean_title}:{clean_action[:120]}'
+    tid = 'M' + hashlib.sha256(seed.encode('utf-8')).hexdigest()[:10].upper()
+    with tx(cfg.db_path, immediate=True) as conn:
+        ensure_schema(conn)
+        conn.execute(
+            '''INSERT OR REPLACE INTO manual_tasks
+               (id, child, title, due, original_status, source, action)
+               VALUES (?,?,?,?,?,?,?)''',
+            (tid, child['name'], clean_title, clean_due, '待跟进', clean_source, clean_action),
+        )
+    return {'ok': True, 'task_id': tid, 'title': clean_title}
+
+
 def update_task_status(cfg, task_id, status, note=''):
     """Mark any task (`manual_tasks` or `agent_items`) done / pending cleanly."""
     if status not in ('已完成', '待跟进', '已取消'):

@@ -42,6 +42,32 @@
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  // Subpath-safe URL resolver: works seamlessly both at `/` (LAN) and `/family/` (public HTTPS reverse proxy)
+  const APP_BASE = (() => {
+    const p = location.pathname || '/';
+    if (p.endsWith('/index.html')) return p.slice(0, -'index.html'.length) || '/';
+    return p.endsWith('/') ? p : (p + '/');
+  })();
+  const appUrl = (p) => APP_BASE + String(p || '').replace(/^\/+/, '');
+  const assetUrl = (u) => {
+    const s = String(u || '');
+    return s.startsWith('/upload/') ? appUrl(s) : s;
+  };
+  const safeHttpUrl = (u) => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '';
+  function linkifyEsc(text) {
+    const s = String(text ?? '');
+    const re = /https?:\/\/[^\s<>"'，。；！？、）】》]+/gi;
+    let out = '', last = 0, m;
+    while ((m = re.exec(s)) !== null) {
+      out += esc(s.slice(last, m.index));
+      const clean = m[0].replace(/[.,;:!?)\]\}，。；！？、）】》]+$/, '');
+      const trail = m[0].slice(clean.length);
+      out += `<a href="${esc(clean)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline;word-break:break-all">${esc(clean)}</a>${esc(trail)}`;
+      last = m.index + m[0].length;
+    }
+    return out + esc(s.slice(last));
+  }
+
   let toastTimer = null;
   function toast(msg) {
     const el = $('toast');
@@ -73,15 +99,16 @@
     if (_redirectingLogin) return;
     _redirectingLogin = true;
     toast('家长登录已过期，正在跳转到登录页…');
-    setTimeout(() => { location.href = '/login'; }, 600);
+    setTimeout(() => { location.href = appUrl('/login'); }, 600);
   }
 
   async function fetchWithTimeout(url, opts, timeoutMs) {
     const ms = timeoutMs || 25000;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+    const targetUrl = String(url || '').startsWith('/') ? appUrl(url) : url;
     try {
-      return await fetch(url, Object.assign({ credentials: 'same-origin' }, opts || {}, ctrl ? { signal: ctrl.signal } : {}));
+      return await fetch(targetUrl, Object.assign({ credentials: 'same-origin' }, opts || {}, ctrl ? { signal: ctrl.signal } : {}));
     } catch (err) {
       if (err && err.name === 'AbortError') throw new Error('等待响应超时，请检查家庭网络后重试');
       throw new Error('暂时连接不上家庭服务，请检查网络后重试');
@@ -535,14 +562,14 @@
       }];
       const firstImg = (c.attachments || []).find((a) => a.mime && a.mime.startsWith('image/'));
       const thumbs = (c.attachments || []).length
-        ? `<div class="photo-strip">${c.attachments.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener">${a.mime && a.mime.startsWith('image/') ? `<img src="${esc(a.url)}" alt="${esc(a.name)}">` : `<span class="small" style="padding:6px;display:block">📄 PDF</span>`}</a>`).join('')}</div>`
+        ? `<div class="photo-strip">${c.attachments.map((a) => `<a href="${esc(assetUrl(a.url))}" target="_blank" rel="noopener">${a.mime && a.mime.startsWith('image/') ? `<img src="${esc(assetUrl(a.url))}" alt="${esc(a.name)}">` : `<span class="small" style="padding:6px;display:block">📄 PDF</span>`}</a>`).join('')}</div>`
         : '';
       const srcBadge = c.practice_source === 'llm'
         ? '<span class="badge">AI 识图出题</span>'
         : '<span class="badge is-soft">本地模板出题 · 可直接改字</span>';
       const subjs = ['数学', '语文', '英语', '科学', '综合'];
       body = `
-        <div class="row-meta">${srcBadge}${mistakes.length > 1 ? `<span class="badge is-warm">一拍拆出 ${mistakes.length} 道错题</span>` : ''}${firstImg ? `<button type="button" class="btn btn-quiet" data-deink-img="${esc(firstImg.url)}">✨ 去红/蓝笔手写预览</button>` : ''}</div>
+        <div class="row-meta">${srcBadge}${mistakes.length > 1 ? `<span class="badge is-warm">一拍拆出 ${mistakes.length} 道错题</span>` : ''}${firstImg ? `<button type="button" class="btn btn-quiet" data-deink-img="${esc(assetUrl(firstImg.url))}">✨ 去红/蓝笔手写预览</button>` : ''}</div>
         ${c.child_tired_today ? '<div class="small" style="color:var(--warm)">🌙 孩子今天在营地反馈有点累，已默认优先推荐「先存错题，明天再练」。</div>' : ''}
         ${thumbs}
         ${S.asst.deinkedUrl ? `<div class="deink-box"><div class="small muted" style="margin-bottom:4px">去手写淡化预览（可右键保存或截图留白卷）：</div><img src="${esc(S.asst.deinkedUrl)}" alt="去手写预览" style="max-height:220px;border-radius:8px;border:1px solid var(--line)"></div>` : ''}
@@ -555,7 +582,7 @@
                   ${subjs.map((s) => `<option value="${s}" ${m.subject === s ? 'selected' : ''}>${s}</option>`).join('')}
                 </select>
                 ${m.error_cause_label ? `<span class="badge is-soft">错因：${esc(m.error_cause_label)}</span>` : ''}
-                ${firstImg && m.bbox && m.bbox.length === 4 ? `<button type="button" class="btn btn-quiet" data-deink-img="${esc(firstImg.url)}" data-deink-bbox="${esc(m.bbox.join(','))}">✂️ 裁本题去手写</button>` : ''}
+                ${firstImg && m.bbox && m.bbox.length === 4 ? `<button type="button" class="btn btn-quiet" data-deink-img="${esc(assetUrl(firstImg.url))}" data-deink-bbox="${esc(m.bbox.join(','))}">✂️ 裁本题去手写</button>` : ''}
               </div>
               <input type="text" class="edit-mini" data-edit-m-title="${mIdx}" value="${esc(m.title)}" placeholder="错题标题（可直接微调）">
               ${renderPracticePreview(m.practice_items, mIdx)}
@@ -637,6 +664,20 @@
           `).join('')}</div>`
         : '<p class="small muted">近 48 小时暂未发现新的群作业或重要通知。</p>';
       body = `<div class="row-meta">${chs}${!ai && c.generated_at ? `<span class="small muted">更新于 ${esc(c.generated_at)}</span>` : ''}</div>${aiHTML}${hls}`;
+    } else if (c.kind === 'link_note') {
+      const safeU = safeHttpUrl(c.url);
+      body = `
+        <div class="script-box" data-link-card>
+          <div class="row-meta" style="margin-bottom:6px">
+            <span class="badge">${c.is_self_entry ? '🔗 家庭入口链接' : (c.readable ? '🔗 已读取网页标题' : '🔗 已识别链接')}</span>
+            ${c.host ? `<span class="badge is-soft">${esc(c.host)}</span>` : ''}
+            ${c.subject ? `<span class="badge is-soft">${esc(c.subject)}</span>` : ''}
+          </div>
+          <div><strong>${esc(c.title || '网页链接')}</strong></div>
+          ${c.excerpt ? `<p class="small muted" style="margin:6px 0 0">${esc(c.excerpt)}</p>` : ''}
+          ${safeU ? `<div class="small" style="margin-top:8px;word-break:break-all"><a href="${esc(safeU)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline">${esc(safeU)}</a></div>` : ''}
+        </div>
+      `;
     } else if (c.kind === 'quick_hints') {
       body = `<div class="asst-starters">${(c.examples || []).map((ex) => `<button type="button" class="starter-chip" data-starter-fill="${esc(ex)}">${esc(ex)}</button>`).join('')}</div>`;
     }
@@ -798,8 +839,8 @@
         <form class="asst-bar" data-asst-form>
           <input type="file" id="asstPhotoInput" accept="image/*,.heic,.heif,application/pdf" multiple hidden>
           <button type="button" class="asst-icon-btn" id="asstPhotoBtn" title="拍试卷、选照片或 PDF" aria-label="拍试卷、选照片或 PDF" ${S.asst.uploading ? 'disabled' : ''}>📷</button>
-          <input type="text" class="asst-input" data-asst-input value="${esc(S.asst.text)}" maxlength="800"
-            placeholder="拍张整页试卷，或语音说一句（支持一次说多道错题或回传打印卷）…" ${S.asst.busy ? 'disabled' : ''}>
+          <input type="text" class="asst-input" data-asst-input value="${esc(S.asst.text)}" maxlength="2000"
+            placeholder="拍张整页试卷，或语音说一句（支持一次说多道错题、贴链接或回传打印卷）…" ${S.asst.busy ? 'disabled' : ''}>
           ${asrReady ? `<button type="button" class="asst-icon-btn${S.asst.recording ? ' is-rec' : ''}" id="asstMicBtn" title="${micSupported ? '点击录音转文字' : '局域网 HTTP 模式：点此聚焦并使用手机键盘语音输入'}" aria-label="语音输入">${S.asst.recording ? '⏹' : '🎙️'}</button>` : ''}
           <button type="submit" class="btn btn-primary asst-send" ${S.asst.busy ? 'disabled' : ''}>${S.asst.busy ? '整理中…' : '发送'}</button>
         </form>
@@ -807,7 +848,7 @@
           <div class="asst-thumbs" data-asst-thumbs>
             ${S.asst.attachments.map((a) => `
               <div class="asst-thumb">
-                ${a.mime === 'application/pdf' ? '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:12px;font-weight:700;color:var(--accent)">PDF</div>' : `<img src="${esc(a.url)}" alt="${esc(a.name)}">`}
+                ${a.mime === 'application/pdf' ? '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:12px;font-weight:700;color:var(--accent)">PDF</div>' : `<img src="${esc(assetUrl(a.url))}" alt="${esc(a.name)}">`}
                 <button type="button" data-rm-att="${esc(a.id)}" aria-label="移除原件">×</button>
               </div>
             `).join('')}
@@ -903,7 +944,7 @@
                     ${h.media_unread ? '<span class="badge is-warm">📎 含群图片/文件未自动读图</span>' : ''}
                   </div>
                   ${h.body && h.body !== h.title ? `<p class="row-body">${esc(h.body)}</p>` : ''}
-                  ${(h.attachments || []).length ? `<div class="photo-strip">${h.attachments.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener">${a.mime && a.mime.startsWith('image/') ? `<img src="${esc(a.url)}" alt="${esc(a.name)}">` : `<span class="small" style="padding:6px;display:block">📎 ${esc(a.name)}</span>`}</a>`).join('')}</div>` : ''}
+                  ${(h.attachments || []).length ? `<div class="photo-strip">${h.attachments.map((a) => `<a href="${esc(assetUrl(a.url))}" target="_blank" rel="noopener">${a.mime && a.mime.startsWith('image/') ? `<img src="${esc(assetUrl(a.url))}" alt="${esc(a.name)}">` : `<span class="small" style="padding:6px;display:block">📎 ${esc(a.name)}</span>`}</a>`).join('')}</div>` : ''}
                 </div>
                 ${h.kind === 'notice' ? `
                   <div class="row-acts">
@@ -972,7 +1013,7 @@
                     ${t.due ? `<span>截止 ${esc(t.due)}</span>` : ''}
                     <span>${esc(t.source)}</span>
                   </div>
-                  ${t.action ? `<p class="row-body">${esc(t.action)}</p>` : ''}
+                  ${t.action ? `<p class="row-body">${linkifyEsc(t.action)}</p>` : ''}
                 </div>
                 <div class="row-acts">
                   <button type="button" class="btn" data-task-done="${esc(t.id)}">✓ 完成</button>
@@ -1040,8 +1081,8 @@
                     ${(w.tags || []).map((t) => `<span class="badge is-soft">${esc(t)}</span>`).join('')}
                   </div>
                   ${w.review_plan && w.review_plan.reason ? `<p class="small muted" style="margin:4px 0 0">${esc(w.review_plan.reason)}</p>` : ''}
-                  ${w.note ? `<p class="row-body">${esc(w.note)}</p>` : ''}
-                  ${(w.attachments || []).length ? `<div class="photo-strip">${w.attachments.map((a) => `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>`).join('')}</div>` : ''}
+                  ${w.note ? `<p class="row-body">${linkifyEsc(w.note)}</p>` : ''}
+                  ${(w.attachments || []).length ? `<div class="photo-strip">${w.attachments.map((a) => `<a href="${esc(assetUrl(a.url))}" target="_blank" rel="noopener"><img src="${esc(assetUrl(a.url))}" alt="${esc(a.name)}"></a>`).join('')}</div>` : ''}
                 </div>
                 <div class="row-acts">
                   <button type="button" class="btn btn-primary" data-gen-practice="${w.id}">出巩固新题派给孩子</button>
@@ -1091,7 +1132,7 @@
                 <div class="row-main">
                   <div class="row-title">${esc(r.title)}</div>
                   <div class="row-meta"><span class="badge is-soft">${esc(r.subject)} · ${esc(r.category)}</span><span>${esc(r.day)}</span></div>
-                  ${r.note ? `<p class="row-body">${esc(r.note)}</p>` : ''}
+                  ${r.note ? `<p class="row-body">${linkifyEsc(r.note)}</p>` : ''}
                 </div>
               </div>
             `).join('')}
@@ -1163,7 +1204,7 @@
           <details class="fold">
             <summary>配置视觉识图与出题 AI 模型（密钥仅存本机 private/model.json）</summary>
             <form class="fold-body" data-model-form>
-              <label class="small">接口地址（Base URL）<input type="url" class="edit-mini" name="base_url" value="${esc(m.base_url || '')}" placeholder="https://api.openai.com/v1"></label>
+              <label class="small">接口地址（Base URL）<input type="text" inputmode="url" class="edit-mini" name="base_url" value="${esc(m.base_url || '')}" placeholder="https://api.openai.com/v1"></label>
               <label class="small">主模型名（视觉识图/出题）<input type="text" class="edit-mini" name="model" value="${esc(m.model || '')}" placeholder="gpt-4o / qwen-vl-max"></label>
               <label class="small">轻模型名（群通知/苏格拉底，可选）<input type="text" class="edit-mini" name="light_model" value="${esc(m.light_model || '')}" placeholder="可选"></label>
               <label class="small">API Key（留空保持原密钥不变）<input type="password" class="edit-mini" name="api_key" value="" placeholder="${m.has_api_key ? '已配置密钥（留空不修改）' : '填写 API Key'}"></label>
@@ -1364,7 +1405,7 @@
         try {
           const res = await apiPost('/api/child/invite', { child_id: S.childId });
           const isLoop = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
-          S.inviteUrl = (isLoop && res.share_url) ? res.share_url : (location.origin + res.path);
+          S.inviteUrl = (isLoop && res.share_url) ? res.share_url : (location.origin + appUrl(res.path));
           render();
           toast('专属链接已生成');
         } catch (e) { toast(e.message); }
@@ -1386,7 +1427,7 @@
       await withButtonBusy(t, '退出中…', async () => {
         try {
           await apiPost('/api/parent/logout', {}, { 'X-Family-Login': '1' });
-          location.href = '/login';
+          location.href = appUrl('/login');
         } catch (e) { toast(e.message); }
       });
       return;
