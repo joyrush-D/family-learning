@@ -481,6 +481,60 @@
     }
   }
 
+  function collectTranscriptFromDom() {
+    const items = S.asst.reply?.card?.items;
+    if (!Array.isArray(items)) return [];
+    const out = [];
+    document.querySelectorAll('[data-transcribe-row]').forEach((row) => {
+      const idx = Number(row.dataset.transcribeRow);
+      const base = items[idx] || {};
+      const item_no = (row.querySelector('[data-tr-no]')?.value || base.item_no || `第${idx + 1}题`).trim();
+      const subject = (row.querySelector('[data-tr-subj]')?.value || base.subject || '数学').trim();
+      const question_text = (row.querySelector('[data-tr-q]')?.value || '').trim();
+      const child_written = (row.querySelector('[data-tr-w]')?.value || '').trim();
+      if (question_text || child_written) {
+        out.push({ item_no, subject, question_text, child_written, bbox: base.bbox || [] });
+      }
+    });
+    return out;
+  }
+
+  async function confirmTranscriptAndGenerate() {
+    if (S.asst.busy) return;
+    const confirmed = collectTranscriptFromDom();
+    if (!confirmed.length) {
+      S.asst.err = '请至少填写 1 道已核对的题目或孩子手写答案再继续';
+      toast(S.asst.err);
+      render();
+      return;
+    }
+    const cardAtts = (S.asst.reply?.card?.attachments || []).map((a) => a.id);
+    const attIds = cardAtts.length ? cardAtts : S.asst.attachments.map((a) => a.id);
+    S.asst.busy = true;
+    S.asst.err = '';
+    S.asst.okMsg = '';
+    render();
+    try {
+      const res = await apiPost('/api/assistant/ask', {
+        child_id: S.childId,
+        text: S.asst.reply?.card?.user_note || '',
+        attachments: attIds,
+        confirmed_transcript: confirmed,
+      });
+      S.asst.reply = res;
+      S.asst.draftKey = 'asst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      toast('已按你核对的手写原答生成 15 分钟巩固题与家长小抄！');
+    } catch (e) {
+      S.asst.err = e.message;
+      toast(e.message);
+    } finally {
+      S.asst.busy = false;
+      render();
+      const repEl = document.querySelector('[data-assistant-reply]');
+      if (repEl) repEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
   function printWorksheet(mode, psetId) {
     const allPsets = S.data?.practice_sets || [];
     const psets = psetId
@@ -499,19 +553,26 @@
     const isParent = mode === 'parent';
     const blocks = targetSets.map((ps) => `
       <h3>${esc(ps.short_code || '')} · ${esc(ps.subject)} · ${esc(ps.title)}（${esc(ps.day)}）</h3>
-      ${!isParent ? '<div style="font-size:12px;color:#444;margin-bottom:8px">做完回传核对： [ ] 独立做对 &nbsp;&nbsp; [ ] 提示/讲解后懂了 &nbsp;&nbsp; [ ] 还有卡点需再练（可语音对小助手说“打印卷 ' + esc(ps.short_code || '') + ' 独立全对”或拍照回传）</div>' : ''}
+      ${isParent
+        ? `<div style="font-size:12.5px;color:#2c5e4a;background:#f2f7f3;padding:8px 10px;border-radius:8px;margin-bottom:10px">
+            <strong>⏱ 约 15 分钟分段节奏：</strong>先带看例题（3 分钟）→ 引导练习（6 分钟）→ 独立做并自己检查（6 分钟）。<strong>到点就停，没做完留到下一次！</strong>
+            ${ps.meta && ps.meta.adaptive_basis ? `<div style="margin-top:4px;color:#465a50">🎯 本次选题依据：${esc(ps.meta.adaptive_basis)}</div>` : ''}
+          </div>`
+        : '<div style="font-size:12px;color:#444;margin-bottom:8px">做完回传核对： [ ] 独立做对（已口头讲清思路） &nbsp;&nbsp; [ ] 提示/讲解后懂了 &nbsp;&nbsp; [ ] 还有卡点需再练（可对小助手说“打印卷 ' + esc(ps.short_code || '') + ' 独立全对”或拍照回传）</div>'}
       ${(ps.items || []).map((q, idx) => `
         <div class="print-q">
-          <div><strong>第 ${idx + 1} 步（${esc(q.role_label)}）：</strong>${esc(q.prompt)}</div>
+          <div><strong>${isParent && q.stage_title ? esc(q.stage_title) : ('第 ' + (idx + 1) + ' 步（' + esc(q.role_label) + '）')}：</strong>${esc(q.prompt)}</div>
           ${isParent
-            ? `<div style="margin-top:6px;color:#2c5e4a"><strong>家长核对参考：</strong>${esc(q.parent_reference || '重点听孩子讲清思路')}</div>`
+            ? `<div style="margin-top:6px;color:#7a4b12"><strong>💬 家长引导问句：</strong>${esc(q.coach_question || '先听孩子说说第一步的想法')}</div>
+               <div style="margin-top:4px;color:#2c5e4a"><strong>🗝 家长核对参考：</strong>${esc(q.parent_reference || '重点听孩子讲清思路')}</div>`
             : '<div class="print-blank-space"></div>'}
         </div>
       `).join('')}
+      ${isParent ? '<div style="font-size:12px;color:#555;margin-top:8px">做完记录区分：① 独立做对 → 请孩子口头讲一遍思路，确认不是蒙的再入日历；② 提示后做对 → 不视作已会，明日换新数字再练同型；③ 还有卡点 → 保持同难度换例题不加难。</div>' : ''}
     `).join('');
     el.innerHTML = `
-      <h2 style="margin:0 0 6px">${isParent ? '家长核对参考页' : '阶梯巩固小练习（空白卷）'}</h2>
-      <div style="font-size:13px;color:#555;margin-bottom:14px">孩子：${esc(childName)} &nbsp;&nbsp; 日期：${esc(day)}${isParent ? ' &nbsp;&nbsp; （仅家长核对用，请勿直接给孩子抄写）' : ' &nbsp;&nbsp; 慢慢想，先做热身超小步！'}</div>
+      <h2 style="margin:0 0 6px">${isParent ? '家长 15 分钟陪练小抄（含引导问句与参考）' : '15 分钟巩固小练习（孩子空白卷）'}</h2>
+      <div style="font-size:13px;color:#555;margin-bottom:14px">孩子：${esc(childName)} &nbsp;&nbsp; 日期：${esc(day)}${isParent ? ' &nbsp;&nbsp; （仅家长陪练用，请勿直接给孩子看答案）' : ' &nbsp;&nbsp; 慢慢想，到 15 分钟就停！'}</div>
       ${blocks || '<p>暂无可打印的巩固练习。</p>'}
     `;
     document.body.classList.add('is-print-sheet');
@@ -537,14 +598,14 @@
     return `<div class="practice-list" data-practice-preview>${items.map((q, idx) => `
       <div class="practice-q">
         <div class="practice-q-top">
-          <span class="badge">${esc(q.role_label || ('第 ' + (idx + 1) + ' 步'))}</span>
+          <span class="badge">${esc(q.stage_title || q.role_label || ('第 ' + (idx + 1) + ' 步'))}</span>
           ${q.lab_spec ? '<span class="badge is-soft">🧪 含本题动手实验</span>' : ''}
           ${q.audio_text ? '<span class="badge is-soft">🔊 含听写朗读</span>' : ''}
         </div>
         ${mIdx !== undefined
           ? `<textarea rows="2" class="edit-mini" data-edit-q-prompt="${mIdx}:${idx}">${esc(q.prompt)}</textarea>`
           : `<p>${esc(q.prompt)}</p>`}
-        ${q.parent_reference ? `<details class="practice-ref"><summary>家长核对参考（孩子端不可见）</summary><p>${esc(q.parent_reference)}</p></details>` : ''}
+        ${(q.coach_question || q.parent_reference) ? `<details class="practice-ref"><summary>家长陪练引导问句与参考（孩子端不可见）</summary>${q.coach_question ? `<p style="color:#7a4b12"><strong>💬 引导问句：</strong>${esc(q.coach_question)}</p>` : ''}${q.parent_reference ? `<p><strong>🗝 核对参考：</strong>${esc(q.parent_reference)}</p>` : ''}</details>` : ''}
       </div>
     `).join('')}</div>`;
   }
@@ -555,7 +616,44 @@
     const c = res.card || {};
     let body = '';
 
-    if (c.kind === 'wrong_practice') {
+    if (c.kind === 'photo_transcribe') {
+      const subjs = ['数学', '语文', '英语', '科学', '综合'];
+      const items = Array.isArray(c.items) ? c.items : [];
+      const thumbs = (c.attachments || []).length
+        ? `<div class="photo-strip">${c.attachments.map((a) => `<a href="${esc(assetUrl(a.url))}" target="_blank" rel="noopener">${a.mime && a.mime.startsWith('image/') ? `<img src="${esc(assetUrl(a.url))}" alt="${esc(a.name)}">` : `<span class="small" style="padding:6px;display:block">📄 PDF</span>`}</a>`).join('')}</div>`
+        : '';
+      body = `
+        <div class="row-meta">
+          <span class="badge is-warm">第 1 步 · 先核对孩子手写原答（暂不判对错）</span>
+          <span class="badge is-soft">${c.source === 'llm' ? '视觉原样转写' : '本地核对模板'}</span>
+        </div>
+        ${thumbs}
+        <div class="item-list" data-transcribe-card>
+          ${items.map((it, idx) => `
+            <div class="mistake-draft-card" data-transcribe-row="${idx}">
+              <div class="mistake-draft-head">
+                <input type="text" class="edit-mini" data-tr-no="${idx}" value="${esc(it.item_no || ('第' + (idx + 1) + '题'))}" style="width:92px" placeholder="题号">
+                <select class="edit-select" data-tr-subj="${idx}">
+                  ${subjs.map((s) => `<option value="${s}" ${it.subject === s ? 'selected' : ''}>${s}</option>`).join('')}
+                </select>
+                ${items.length > 1 ? `<button type="button" class="btn btn-quiet" data-tr-del="${idx}">删除</button>` : ''}
+              </div>
+              ${it.unclear_flag ? `<div class="alert-strip" style="padding:6px 10px;font-size:12.5px">⚠️ ${esc(it.unclear_note || ((it.item_no || '本题') + ' 有字迹看不清，请对照原图确认'))}</div>` : ''}
+              <label class="small muted">题目原文（可核对修改）
+                <textarea rows="2" class="edit-mini" data-tr-q="${idx}" placeholder="如：42 - 15 = ?">${esc(it.question_text || '')}</textarea>
+              </label>
+              <label class="small muted">孩子实际写的答案（保留原写法，不要替孩子改对）
+                <input type="text" class="edit-mini" data-tr-w="${idx}" value="${esc(it.child_written || '')}" placeholder="如：37（或留空表示未写）">
+              </label>
+            </div>
+          `).join('')}
+        </div>
+        <div class="asst-actions">
+          <button type="button" class="btn btn-primary" data-tr-confirm ${S.asst.busy ? 'disabled' : ''}>${S.asst.busy ? '生成中…' : '✓ 核对无误 → 判定并生成 15 分钟巩固题'}</button>
+          <button type="button" class="btn btn-quiet" data-tr-add>+ 补一题</button>
+        </div>
+      `;
+    } else if (c.kind === 'wrong_practice') {
       const mistakes = Array.isArray(c.mistakes) && c.mistakes.length ? c.mistakes : [{
         id: 'm1', selected: true, subject: c.subject, title: c.title, summary: c.summary,
         error_cause_label: c.error_cause_label || '', bbox: [], tags: c.tags || [], practice_items: c.practice_items || [],
@@ -741,6 +839,7 @@
     const msgs = d.recent_messages || [];
     const psets = d.practice_sets || [];
     const dueReviews = d.due_reviews || [];
+    const upcomingReviews = d.upcoming_reviews || [];
     const dueFsrs = d.due_fsrs || [];
     const activeChildName = d.child?.name || '当前孩子';
     const micSupported = Boolean(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
@@ -750,7 +849,7 @@
       const statusMap = {
         completed: ['已完成 ✓', 'badge'],
         submitted: ['已提交 · 待家长核对', 'badge is-warm'],
-        needs_retry: ['还有卡点 · 建议再练', 'badge is-warm'],
+        needs_retry: ['还有卡点 · 保持难度再练', 'badge is-warm'],
         in_progress: ['孩子练习中', 'badge is-soft'],
         assigned: ['待孩子开始', 'badge is-soft'],
       };
@@ -760,6 +859,7 @@
         return Boolean(r.answer || r.last_attempt || r.hints_used);
       });
       const prevRev = ps.parent_review;
+      const pmeta = ps.meta || {};
       const pgrade = S.paperGrades[ps.id];
 
       const reviewItemsHTML = (ps.items || []).map((q, idx) => {
@@ -769,23 +869,35 @@
         return `
           <div class="practice-q">
             <div class="practice-q-top">
-              <span class="badge is-soft">第 ${idx + 1} 步 · ${esc(q.role_label)}</span>
+              <span class="badge is-soft">${esc(q.stage_title || ('第 ' + (idx + 1) + ' 步 · ' + q.role_label))}</span>
               <span class="small muted">${esc(verTxt)}${r.hints_used ? ` · 用了 ${r.hints_used} 次提示` : ''}${r.attempts ? ` · 尝试 ${r.attempts} 次` : ''}</span>
             </div>
             <p>${esc(q.prompt)}</p>
+            ${q.coach_question ? `<div class="small" style="margin-top:4px;color:#7a4b12"><strong>💬 家长引导问句：</strong>${esc(q.coach_question)}</div>` : ''}
             <div class="child-ans-box"><strong>孩子作答：</strong>${childAns ? esc(childAns) : '<span class="muted">（暂未填写）</span>'}</div>
             ${r.reflection ? `<div class="small muted" style="margin-top:4px">孩子自反思：${esc(r.reflection)}</div>` : ''}
-            ${q.parent_reference ? `<div class="small" style="margin-top:4px;color:var(--accent)"><strong>家长核对参考：</strong>${esc(q.parent_reference)}</div>` : ''}
+            ${q.parent_reference ? `<div class="small" style="margin-top:4px;color:var(--accent)"><strong>🗝 家长核对参考：</strong>${esc(q.parent_reference)}</div>` : ''}
           </div>
         `;
       }).join('');
+
+      const nextStepBox = (prevRev && prevRev.next_step) ? `
+        <div class="script-box" data-next-step-box style="margin-top:8px">
+          <div><strong>📅 下一步安排：</strong>${esc(prevRev.next_step.summary)}</div>
+          ${prevRev.next_step.button_label && prevRev.next_step.record_id ? `
+            <div class="row-acts" style="margin-top:6px">
+              <button type="button" class="btn btn-primary" data-gen-practice="${prevRev.next_step.record_id}" data-gen-mode="${esc(prevRev.next_step.mode || '')}">${esc(prevRev.next_step.button_label)}</button>
+            </div>
+          ` : ''}
+        </div>
+      ` : '';
 
       const gradePreviewHTML = pgrade ? `
         <div class="script-box" data-paper-grade-box>
           <div><strong>📷 批改卷照片核对建议：</strong>${esc(pgrade.summary)}</div>
           ${(pgrade.item_results || []).length ? `<div class="small muted" style="margin-top:4px">${pgrade.item_results.map((ir) => `${esc(ir.item_id)}: ${esc(ir.observed_answer || ir.note)} (${esc(ir.status)})`).join(' · ')}</div>` : ''}
           <div class="row-acts" style="margin-top:6px">
-            <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="${esc(pgrade.verdict)}">✓ 按照片建议一键回写 FSRS</button>
+            <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="${esc(pgrade.verdict)}" data-from-photo="1">✓ 按照片建议一键回写并排日历</button>
           </div>
         </div>
       ` : '';
@@ -801,24 +913,32 @@
                 <span class="${stCls}">${esc(stLabel)}</span>
                 <span>${esc(ps.day)}</span>
                 <span>进度：${ps.done_count} / ${ps.total_count} 题</span>
+                ${ps.hints_used_total ? `<span>· 共用提示 ${ps.hints_used_total} 次</span>` : ''}
                 ${prevRev ? `<span>· ${esc(prevRev.label)}</span>` : ''}
               </div>
+              ${pmeta.adaptive_basis ? `<div class="small muted" style="margin-top:4px">🎯 ${esc(pmeta.adaptive_basis)}</div>` : ''}
             </div>
             <div class="row-acts">
               <button type="button" class="btn btn-quiet" data-paper-photo="${esc(ps.id)}">📷 拍回批改卷</button>
-              <button type="button" class="btn btn-quiet" data-print-sheet="student" data-print-pset="${esc(ps.id)}">🖨 本组空白卷</button>
-              <button type="button" class="btn btn-quiet" data-print-sheet="parent" data-print-pset="${esc(ps.id)}">🗝 参考页</button>
+              <button type="button" class="btn btn-quiet" data-print-sheet="student" data-print-pset="${esc(ps.id)}">🖨 孩子空白卷</button>
+              <button type="button" class="btn btn-quiet" data-print-sheet="parent" data-print-pset="${esc(ps.id)}">📋 家长15分钟小抄</button>
             </div>
           </div>
           ${gradePreviewHTML}
+          ${nextStepBox}
           <details class="fold" style="margin-top:8px" ${ps.status === 'submitted' ? 'open' : ''}>
-            <summary>${hasAnyAttempt ? '核对孩子作答与一键回标（驱动 FSRS 记忆曲线）' : '查看题目、参考答案或线下核对回标'}</summary>
+            <summary>${hasAnyAttempt ? '核对孩子作答、看 15 分钟引导小抄与回写日历' : '展开家长 15 分钟陪练小抄（含引导问句）或线下核对'}</summary>
             <div class="fold-body">
+              <div class="small muted" style="background:var(--surface-soft);padding:6px 10px;border-radius:8px">⏱ <strong>约 15 分钟节奏</strong>：先带看例题 → 再引导练 → 最后独立做并自己检查。<strong>到点就停，没做完留到下一次。</strong></div>
               ${reviewItemsHTML}
-              <div class="row-acts" style="padding-top:4px">
-                <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="independent_pass">✓ 独立做对</button>
-                <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="helped_pass">💡 提示/讲解后懂了</button>
-                <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="still_wrong">🔁 还有卡点（缩短间隔）</button>
+              <label class="small" style="display:flex;align-items:center;gap:6px;cursor:pointer;padding-top:4px">
+                <input type="checkbox" data-oral-check="${esc(ps.id)}" ${prevRev && prevRev.oral_explained ? 'checked' : ''}>
+                <strong>已请孩子口头讲一遍思路（标「独立做对」前请确认不是蒙的）</strong>
+              </label>
+              <div class="row-acts" style="padding-top:2px">
+                <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="independent_pass">✓ 独立做对（排入日历）</button>
+                <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="helped_pass">💡 提示后懂了（明日换新数）</button>
+                <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="still_wrong">🔁 还有卡点（保难度再练）</button>
               </div>
             </div>
           </details>
@@ -866,10 +986,10 @@
       ${psets.length ? `
         <section class="card" data-assigned-practices>
           <div class="card-head">
-            <h2 class="card-title">派给孩子的巩固新题 <span class="badge">${psets.length} 组</span></h2>
+            <h2 class="card-title">派给孩子的 15 分钟巩固练习 <span class="badge">${psets.length} 组</span></h2>
             <div class="row-acts">
-              <button type="button" class="btn btn-quiet" data-print-sheet="student">🖨 打印未完空白卷</button>
-              <button type="button" class="btn btn-quiet" data-print-sheet="parent">🗝 家长参考页</button>
+              <button type="button" class="btn btn-quiet" data-print-sheet="student">🖨 打印空白卷</button>
+              <button type="button" class="btn btn-quiet" data-print-sheet="parent">📋 家长15分钟小抄</button>
             </div>
           </div>
           <div class="item-list">
@@ -878,11 +998,11 @@
         </section>
       ` : ''}
 
-      ${(dueFsrs.length || dueReviews.length) ? `
+      ${(dueFsrs.length || dueReviews.length || upcomingReviews.length) ? `
         <section class="card" data-due-reviews>
           <div class="card-head">
-            <h2 class="card-title">今日 10 分钟到期轻复测 <span class="badge is-warm">${dueFsrs.length + dueReviews.length} 项</span></h2>
-            ${dueReviews.length ? '<button type="button" class="btn btn-quiet" data-starter="今晚孩子有点累，帮我减点量">太累了？一键顺延</button>' : '<span class="small muted">按 FSRS-5 记忆曲线自动排出</span>'}
+            <h2 class="card-title">📅 家庭复习日历与到期轻复测 <span class="badge${(dueFsrs.length + dueReviews.length) ? ' is-warm' : ''}">${dueFsrs.length + dueReviews.length} 项今日 · ${upcomingReviews.length} 项后续日历</span></h2>
+            ${dueReviews.length ? '<button type="button" class="btn btn-quiet" data-starter="今晚孩子有点累，帮我减点量">太累了？一键顺延</button>' : '<span class="small muted">核定后自动回写家庭复习日历</span>'}
           </div>
           <div class="item-list">
             ${dueFsrs.map((f) => `
@@ -897,15 +1017,26 @@
                   ${f.reason ? `<p class="row-body small muted">${esc(f.reason)}</p>` : ''}
                 </div>
                 <div class="row-acts">
-                  <button type="button" class="btn btn-primary" data-gen-practice="${f.record_id}">出新题复测</button>
+                  <button type="button" class="btn btn-primary" data-gen-practice="${f.record_id}">出 15 分钟复测</button>
                 </div>
               </div>
             `).join('')}
             ${dueReviews.map((r) => `
-              <div class="row-item">
+              <div class="row-item" data-cal-review-row>
                 <div class="row-main">
                   <div class="row-title">${esc(r.title)}</div>
-                  <div class="row-meta"><span class="badge is-warm">日历复习</span><span>${esc(r.day)} ${esc(r.start_time || '')}</span></div>
+                  <div class="row-meta"><span class="badge is-warm">日历到期复习</span><span>${esc(r.day)} ${esc(r.start_time || '')}</span></div>
+                  ${r.note ? `<p class="row-body small muted">${esc(r.note)}</p>` : ''}
+                </div>
+                ${r.review && r.review.record_id ? `<div class="row-acts"><button type="button" class="btn btn-primary" data-gen-practice="${r.review.record_id}">出 15 分钟复测</button></div>` : ''}
+              </div>
+            `).join('')}
+            ${upcomingReviews.map((r) => `
+              <div class="row-item" data-cal-upcoming-row>
+                <div class="row-main">
+                  <div class="row-title">${esc(r.title)}</div>
+                  <div class="row-meta"><span class="badge">📅 日历后续复习 · ${esc(r.day)}</span><span>${esc(r.start_time || '19:00')}</span></div>
+                  ${r.note ? `<p class="row-body small muted">${esc(r.note)}</p>` : ''}
                 </div>
               </div>
             `).join('')}
@@ -1070,25 +1201,49 @@
         </div>
         ${wrong.length ? `
           <div class="item-list" id="groveLearningList">
-            ${wrong.map((w) => `
-              <article class="row-item">
-                <div class="row-main">
-                  <div class="row-title">${esc(w.title)}</div>
-                  <div class="row-meta">
-                    <span class="badge is-soft">${esc(w.subject)}</span>
-                    <span>${esc(w.day)}</span>
-                    ${w.review_plan ? `<span class="badge${w.review_plan.due_now ? ' is-warm' : ''}">${esc(w.review_plan.stage_label || '按节奏复测')}</span>` : ''}
-                    ${(w.tags || []).map((t) => `<span class="badge is-soft">${esc(t)}</span>`).join('')}
+            ${wrong.map((w) => {
+              const kc = w.knowledge_card || null;
+              const lp = w.last_practice || null;
+              const cr = w.calendar_review || null;
+              return `
+              <article class="row-item" style="flex-direction:column;align-items:stretch" data-wrong-card="${w.id}">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+                  <div class="row-main">
+                    <div class="row-title">${esc(w.title)}</div>
+                    <div class="row-meta">
+                      <span class="badge is-soft">${esc(w.subject)}</span>
+                      <span>${esc(w.day)}</span>
+                      ${w.review_plan ? `<span class="badge${w.review_plan.due_now ? ' is-warm' : ''}">${esc(w.review_plan.stage_label || '按节奏复测')}</span>` : ''}
+                      ${cr ? `<span class="badge">📅 日历复习 ${esc(cr.day)}</span>` : ''}
+                      ${lp && lp.verdict_label ? `<span class="badge is-soft">上次：${esc(lp.verdict_label)}${lp.hints_used ? `（提示${lp.hints_used}次）` : ''}</span>` : ''}
+                      ${(w.tags || []).map((t) => `<span class="badge is-soft">${esc(t)}</span>`).join('')}
+                    </div>
+                    ${w.review_plan && w.review_plan.reason ? `<p class="small muted" style="margin:4px 0 0">${esc(w.review_plan.reason)}</p>` : ''}
+                    ${w.note ? `<p class="row-body">${linkifyEsc(w.note)}</p>` : ''}
+                    ${(w.attachments || []).length ? `<div class="photo-strip">${w.attachments.map((a) => `<a href="${esc(assetUrl(a.url))}" target="_blank" rel="noopener"><img src="${esc(assetUrl(a.url))}" alt="${esc(a.name)}"></a>`).join('')}</div>` : ''}
                   </div>
-                  ${w.review_plan && w.review_plan.reason ? `<p class="small muted" style="margin:4px 0 0">${esc(w.review_plan.reason)}</p>` : ''}
-                  ${w.note ? `<p class="row-body">${linkifyEsc(w.note)}</p>` : ''}
-                  ${(w.attachments || []).length ? `<div class="photo-strip">${w.attachments.map((a) => `<a href="${esc(assetUrl(a.url))}" target="_blank" rel="noopener"><img src="${esc(assetUrl(a.url))}" alt="${esc(a.name)}"></a>`).join('')}</div>` : ''}
+                  <div class="row-acts">
+                    <button type="button" class="btn btn-primary" data-gen-practice="${w.id}">出 15 分钟巩固题与小抄</button>
+                  </div>
                 </div>
-                <div class="row-acts">
-                  <button type="button" class="btn btn-primary" data-gen-practice="${w.id}">出巩固新题派给孩子</button>
-                </div>
+                ${kc ? `
+                  <details class="fold" style="margin-top:8px" data-knowledge-fold="${w.id}">
+                    <summary>📖 打开知识点与前置概念：${esc(kc.concept)}</summary>
+                    <div class="fold-body">
+                      <div class="script-box">
+                        <div><strong>对应知识点：</strong>${esc(kc.concept)}</div>
+                        <div style="margin-top:4px"><strong>退回前置概念：</strong>${esc(kc.prereq_name)}</div>
+                        ${kc.prereq_why ? `<div class="small muted" style="margin-top:2px">${esc(kc.prereq_why)}</div>` : ''}
+                        ${kc.life_analogy ? `<div style="margin-top:6px"><strong>🌱 生活例子：</strong>${esc(kc.life_analogy)}</div>` : ''}
+                        ${kc.micro_step ? `<div style="margin-top:6px"><strong>热身超小步：</strong>${esc(kc.micro_step)}</div>` : ''}
+                        ${kc.check_prompt ? `<div class="small" style="margin-top:6px;color:var(--accent)"><strong>🎤 检核问句：</strong>${esc(kc.check_prompt)}</div>` : ''}
+                      </div>
+                    </div>
+                  </details>
+                ` : ''}
               </article>
-            `).join('')}
+            `;
+            }).join('')}
           </div>
         ` : '<p class="small muted">还没有错题记录——去首页「成长小助手」拍张试卷或说一句就能记下来并自动出巩固题。</p>'}
       </section>
@@ -1323,6 +1478,32 @@
       $('paperReturnInput')?.click();
       return;
     }
+    if (t.dataset.trConfirm !== undefined) { await confirmTranscriptAndGenerate(); return; }
+    if (t.dataset.trAdd !== undefined) {
+      const items = S.asst.reply?.card?.items;
+      if (Array.isArray(items) && items.length < 6) {
+        const synced = collectTranscriptFromDom();
+        S.asst.reply.card.items = synced.map((x, i) => Object.assign({}, items[i] || {}, x));
+        S.asst.reply.card.items.push({
+          id: 't' + (S.asst.reply.card.items.length + 1),
+          item_no: `第${S.asst.reply.card.items.length + 1}题`,
+          subject: '数学', question_text: '', child_written: '', unclear_flag: false, unclear_note: '', bbox: [],
+        });
+        render();
+      }
+      return;
+    }
+    if (t.dataset.trDel !== undefined) {
+      const idx = Number(t.dataset.trDel);
+      const items = S.asst.reply?.card?.items;
+      if (Array.isArray(items) && items.length > 1) {
+        const synced = collectTranscriptFromDom();
+        synced.splice(idx, 1);
+        S.asst.reply.card.items = synced;
+        render();
+      }
+      return;
+    }
     if (t.dataset.confirm) { await confirmAssistant(t.dataset.confirm); return; }
     if (t.dataset.clearReply !== undefined) { S.asst.reply = null; S.asst.okMsg = ''; S.asst.err = ''; S.asst.deinkedUrl = ''; render(); return; }
     if (t.dataset.speak) { speakWord(t.dataset.speak, t.dataset.slow === '1'); return; }
@@ -1352,10 +1533,12 @@
     }
     if (t.dataset.genPractice) {
       const rid = Number(t.dataset.genPractice);
+      const mode = t.dataset.genMode || '';
       await withButtonBusy(t, '出题中…', async () => {
         try {
-          const res = await apiPost('/api/practice/generate', { child_id: S.childId, record_id: rid });
-          toast(`已生成 ${res.items_count} 道巩固新题并派到孩子成长营地！`);
+          const res = await apiPost('/api/practice/generate', { child_id: S.childId, record_id: rid, mode });
+          toast(res.adaptive_basis ? `已生成 ${res.items_count} 道 15 分钟巩固题：${res.adaptive_basis}` : `已生成 ${res.items_count} 道巩固新题并派到孩子成长营地！`);
+          S.tab = 'today'; syncUrl(); renderHeader();
           await loadDay();
         } catch (e) { toast(e.message); }
       });
@@ -1364,15 +1547,23 @@
     if (t.dataset.reviewPset && t.dataset.verdict) {
       const psetId = t.dataset.reviewPset;
       const verdict = t.dataset.verdict;
+      const oralBox = document.querySelector(`[data-oral-check="${psetId}"]`);
+      const oralChecked = Boolean(oralBox && oralBox.checked);
+      if (verdict === 'independent_pass' && !oralChecked && !t.dataset.fromPhoto) {
+        toast('先请孩子口头讲一遍思路并勾选上方确认，再标「独立做对」（确认不是蒙的）');
+        if (oralBox) oralBox.focus();
+        return;
+      }
       await withButtonBusy(t, '回写中…', async () => {
         try {
           const res = await apiPost('/api/practice/review', {
             child_id: S.childId,
             practice_set_id: psetId,
             verdict,
+            oral_explained: oralChecked || Boolean(t.dataset.fromPhoto),
           });
           delete S.paperGrades[psetId];
-          toast(`已核定：${res.label}（已同步更新复习曲线）`);
+          toast((res.next_step && res.next_step.summary) ? res.next_step.summary : `已核定：${res.label}（已同步更新复习日历）`);
           await loadDay();
         } catch (e) { toast(e.message); }
       });

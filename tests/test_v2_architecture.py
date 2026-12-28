@@ -95,17 +95,34 @@ class TestV2CleanArchitecture(unittest.TestCase):
         self.assertEqual(up['mime'], 'image/png')
         self.assertEqual(storage.save_upload(self.cfg, TINY_PNG, 'math-test-p3.png', request_key='up-m4-0001')['id'], up['id'])
 
-        # 2. Parent describes mistake alongside photo
+        # 2. M7 Step 1: Photo upload MUST verbatim-transcribe first BEFORE judging or generating practice
+        tr_res = assistant.ask(self.cfg, {
+            'child_id': 'child-1',
+            'text': '第3题 42-15 算成 37 了，十位忘退位',
+            'attachments': [up['id']],
+        })
+        self.assertEqual(tr_res['intent'], 'photo_transcribe_preview')
+        self.assertEqual(tr_res['card']['kind'], 'photo_transcribe')
+        self.assertIsNone(tr_res['confirm_action'])
+        self.assertNotIn('practice_items', tr_res['card'])
+
+        # 2b. Parent confirms/edits verbatim handwriting -> now judges & generates 15-min coached practice
         ask_res = assistant.ask(self.cfg, {
             'child_id': 'child-1',
             'text': '第3题 42-15 算成 37 了，十位忘退位',
             'attachments': [up['id']],
+            'confirmed_transcript': [{
+                'item_no': '第3题',
+                'subject': '数学',
+                'question_text': '42 - 15 = ?',
+                'child_written': '37（十位忘退位）',
+            }],
         })
         self.assertEqual(ask_res['intent'], 'wrong_and_practice')
         self.assertEqual(ask_res['confirm_action']['action'], 'save_and_assign_practice')
         items = ask_res['card']['practice_items']
         self.assertGreaterEqual(len(items), 2)
-        self.assertTrue(all(it.get('parent_reference') for it in items))
+        self.assertTrue(all(it.get('parent_reference') and it.get('coach_question') for it in items))
 
         # 3. Parent clicks 1-click "Save Wrong + Assign Practice to Child"
         conf = assistant.confirm(self.cfg, {
@@ -136,8 +153,8 @@ class TestV2CleanArchitecture(unittest.TestCase):
 
         ch_snap = camp.child_snapshot(self.cfg, child)
         blob = json.dumps(ch_snap, ensure_ascii=False)
-        # Strict privacy & pedagogy assertions
-        for forbidden in ('parent_reference', '家长私密备注', '参考答案', '示例乙', '已掌握', '%'):
+        # Strict privacy & pedagogy assertions (including M7 coach_question & stage_title never leaking to child!)
+        for forbidden in ('parent_reference', 'coach_question', 'stage_title', '家长私密备注', '参考答案', '示例乙', '已掌握', '%'):
             self.assertNotIn(forbidden, blob, f'Child payload leaked forbidden token: {forbidden}')
 
         self.assertEqual(len(ch_snap['practices']), 1)
@@ -915,6 +932,105 @@ class TestV2CleanArchitecture(unittest.TestCase):
         self.assertTrue(any('401' in a for a in snap_alert['sources_health']['alerts']))
         w_cool = worker.run_once(self.cfg)
         self.assertEqual(w_cool['state'], 'auth_cooldown')
+
+    def test_17_m7_15min_math_loop_transcribe_knowledge_coaching_verdicts_and_calendar(self):
+        # 1. Photo upload -> verbatim handwriting transcription first (0-DDL, zero practice generated yet)
+        up = storage.save_upload(self.cfg, TINY_PNG, 'math-p1.png')
+        before_sha = hashlib.sha256(self.cfg.db_path.read_bytes()).hexdigest()
+        tr = assistant.ask(self.cfg, {
+            'child_id': 'child-1',
+            'text': '第2题 52-17 写成 45',
+            'attachments': [up['id']],
+        })
+        self.assertEqual(tr['intent'], 'photo_transcribe_preview')
+        self.assertEqual(tr['card']['kind'], 'photo_transcribe')
+        self.assertTrue(tr['card']['items'][0]['unclear_flag'])
+        self.assertEqual(before_sha, hashlib.sha256(self.cfg.db_path.read_bytes()).hexdigest())
+
+        # Parent edits & confirms verbatim handwriting -> generates 15-min coached practice & saves verbatim note
+        ask2 = assistant.ask(self.cfg, {
+            'child_id': 'child-1',
+            'attachments': [up['id']],
+            'confirmed_transcript': [{
+                'item_no': '第2题', 'subject': '数学',
+                'question_text': '52 - 17 = ?', 'child_written': '45',
+            }],
+        })
+        self.assertEqual(ask2['intent'], 'wrong_and_practice')
+        q_items = ask2['card']['practice_items']
+        self.assertEqual(sum(int(q.get('stage_minutes') or 0) for q in q_items), 15)
+        self.assertTrue(all(q.get('coach_question') and q.get('stage_title') for q in q_items))
+
+        saved = assistant.confirm(self.cfg, {
+            'action': ask2['confirm_action']['action'],
+            'payload': ask2['confirm_action']['payload'],
+            'request_key': 'm7-confirm-001',
+        })
+        rid = saved['record_id']
+        psid1 = saved['practice_set_id']
+
+        # 2. Original wrong-question card directly carries knowledge_card + prerequisite step-back AND verbatim note
+        snap0 = agenda.parent_day_snapshot(self.cfg, 'child-1')
+        wcard = next(w for w in snap0['learning']['wrong'] if w['id'] == rid)
+        self.assertIn('题目原文：52 - 17 = ?', wcard['note'])
+        self.assertIn('孩子原写：45', wcard['note'])
+        self.assertTrue(wcard.get('knowledge_card'))
+        self.assertIn('退位', wcard['knowledge_card']['concept'])
+        self.assertIn('1个十', wcard['knowledge_card']['prereq_name'])
+
+        # 3. Child requests 2 hints -> Parent grades `helped_pass` -> NOT independent, schedules tomorrow + swap_numbers
+        child = {'id': 'child-1', 'name': '示例甲', 'grade': '三年级'}
+        camp.practice_request_hint(self.cfg, child, psid1, 'q1')
+        camp.practice_request_hint(self.cfg, child, psid1, 'q2')
+        rev_help = camp.parent_review_practice(self.cfg, child, psid1, 'helped_pass', note='提示十位退位后算对了')
+        self.assertEqual(rev_help['next_step']['kind'], 'swap_numbers_same_type')
+        self.assertTrue(rev_help['calendar_review']['event_id'])
+        tomorrow = (dt.date.fromisoformat(self.cfg.today()) + dt.timedelta(days=1)).isoformat()
+        self.assertEqual(rev_help['calendar_review']['day'], tomorrow)
+
+        # Verify next practice generation reads recent hints & verdict before generating!
+        s = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        port = s.server_address[1]
+        th = threading.Thread(target=s.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(s.shutdown)
+        self.addCleanup(s.server_close)
+        base = f'http://127.0.0.1:{port}'
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            d_after_help = json.loads(r.read())
+        tok = d_after_help['token']
+        # Upcoming calendar review is visibly shown right after verdict!
+        self.assertTrue(any(u['review']['record_id'] == rid and u['day'] == tomorrow for u in d_after_help['upcoming_reviews']))
+
+        req_gen = Request(
+            f'{base}/api/practice/generate',
+            data=json.dumps({'child_id': 'child-1', 'record_id': rid}).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'X-Family-Token': tok},
+            method='POST',
+        )
+        with urlopen(req_gen, timeout=5) as r:
+            g_res = json.loads(r.read())
+        self.assertTrue(g_res['ok'])
+        self.assertEqual(g_res['difficulty_policy'], 'hold_same_level')  # because child used 2 hints!
+        self.assertIn('提示 2 次', g_res['adaptive_basis'])
+        psid2 = g_res['practice_set_id']
+
+        # 4. Still wrong -> hold_same_level, updates same calendar event (0 duplicates!)
+        rev_stuck = camp.parent_review_practice(self.cfg, child, psid2, 'still_wrong', note='十位还漏减1')
+        self.assertEqual(rev_stuck['next_step']['kind'], 'hold_same_level')
+        self.assertEqual(rev_stuck['calendar_review']['event_id'], rev_help['calendar_review']['event_id'])
+
+        # 5. Independent pass (oral_explained=True) -> schedules further interval back to calendar, still 1 single row!
+        rev_ind = camp.parent_review_practice(self.cfg, child, psid2, 'independent_pass', oral_explained=True)
+        self.assertEqual(rev_ind['next_step']['kind'], 'calendar_scheduled')
+        self.assertTrue(rev_ind['oral_explained'])
+        self.assertGreater(rev_ind['calendar_review']['day'], self.cfg.today())
+
+        snap_final = agenda.parent_day_snapshot(self.cfg, 'child-1')
+        cal_for_rid = [u for u in snap_final['upcoming_reviews'] if u['review']['record_id'] == rid]
+        self.assertEqual(len(cal_for_rid), 1, 'Repeated reviews on one mistake must update 1 calendar event, not duplicate')
+        wcard_final = next(w for w in snap_final['learning']['wrong'] if w['id'] == rid)
+        self.assertEqual(wcard_final['calendar_review']['day'], rev_ind['calendar_review']['day'])
 
 
 if __name__ == '__main__':

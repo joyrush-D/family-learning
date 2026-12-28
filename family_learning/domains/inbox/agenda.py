@@ -327,11 +327,12 @@ def parent_day_snapshot(cfg, child_id='', day=''):
             'highlights': digest_highlights,
         }
 
-        # 5. Learning snapshot, due family reviews (calendar + FSRS projection), assigned practice sets, and implicit motivation
-        learning = rec_mod.learning_snapshot(conn, child, today) if conn is not None else {
+        # 5. Learning snapshot, due/upcoming family reviews (calendar + FSRS projection), assigned practice sets, and implicit motivation
+        learning = rec_mod.learning_snapshot(conn, child, today, root=cfg.root) if conn is not None else {
             'wrong': [], 'progress': [], 'priority_focus': [], 'tag_summary': {}, 'counts': {},
         }
         due_reviews = rec_mod.due_family_reviews(conn, child['id'], target_day, today) if conn is not None else []
+        upcoming_reviews = rec_mod.upcoming_family_reviews(conn, child['id'], today, horizon_days=21) if conn is not None else []
         due_fsrs = rec_mod.due_fsrs_items(learning, limit=6)
         practice_sets = camp_mod.list_practice_sets_parent(conn, child['id']) if conn is not None else []
         raw_recs = rec_mod.list_records_for_child(conn, child['name'], limit=100) if conn is not None else []
@@ -364,6 +365,7 @@ def parent_day_snapshot(cfg, child_id='', day=''):
         'notices': pending_notices,
         'recent_messages': recent_messages[:20],
         'due_reviews': due_reviews,
+        'upcoming_reviews': upcoming_reviews,
         'due_fsrs': due_fsrs,
         'practice_sets': practice_sets,
         'learning': learning,

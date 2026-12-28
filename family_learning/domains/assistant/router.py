@@ -311,7 +311,7 @@ def ask(cfg, obj):
     """Strictly read-only (0-DDL) dual-input assistant parsing: accepts text and/or uploaded photo IDs."""
     if not isinstance(obj, dict):
         raise AssistantError('请求格式不正确')
-    if set(obj) - {'child_id', 'text', 'attachments'}:
+    if set(obj) - {'child_id', 'text', 'attachments', 'confirmed_transcript'}:
         raise AssistantError('包含未允许的字段')
 
     raw = re.sub(r'\s+', ' ', str(obj.get('text') or '')).strip()
@@ -319,8 +319,11 @@ def ask(cfg, obj):
         a for a in (obj.get('attachments') or [])
         if isinstance(a, str) and storage.HEX32.fullmatch(a)
     ][:4]
+    confirmed_transcript = obj.get('confirmed_transcript')
+    if confirmed_transcript is not None and not isinstance(confirmed_transcript, list):
+        raise AssistantError('转写核对格式不正确')
 
-    if not raw and not att_ids:
+    if not raw and not att_ids and not confirmed_transcript:
         raise AssistantError('拍张试卷照片，或直接语音/打字说一句就行')
     if len(raw) > 2000:
         raise AssistantError('单次说明请控制在 2000 字以内')
@@ -331,6 +334,7 @@ def ask(cfg, obj):
     due_reviews = []
     uploads_meta = []
     seen_prompts = []
+    recent_ctx = None
     child_tired_today = False
     if conn is not None:
         try:
@@ -340,6 +344,7 @@ def ask(cfg, obj):
             if child is not None:
                 due_reviews = rec_mod.due_family_reviews(conn, child['id'], today, today)
                 seen_prompts = camp_mod.collect_seen_prompts(conn, child['id'])
+                recent_ctx = camp_mod.build_recent_learning_context(conn, child, topic_hint=raw[:40])
                 t_sig = motivation.today_events(conn, child['id'], today)
                 child_tired_today = t_sig.get('mood') in ('tired', 'stuck')
             if att_ids:
@@ -378,6 +383,64 @@ def ask(cfg, obj):
     valid_att_ids = [m['id'] for m in uploads_meta]
     urls = scaffolds.extract_urls(raw)
     text_no_urls = scaffolds.strip_urls(raw)
+
+    # -2. M7 Point 1: Photo/PDF uploaded -> FIRST verbatim-transcribe child's handwritten work for parent verification!
+    # NEVER judge right/wrong or generate practice until the parent reviews & confirms the handwriting transcript.
+    if valid_att_ids and confirmed_transcript is None:
+        tr = practice_gen.transcribe_paper_photo(cfg, child, image_items, note=text_no_urls)
+        tr_items = tr['items']
+        unclear_nos = [it['item_no'] for it in tr_items if it.get('unclear_flag')]
+        unclear_tip = (
+            f'其中 {"、".join(unclear_nos)} 有字迹/内容待核对，已标橙提示。'
+            if unclear_nos
+            else '请快速核对题目与孩子原写是否一致。'
+        )
+        return {
+            'ok': True,
+            'intent': 'photo_transcribe_preview',
+            'reply': f'已先把原图里的题目与孩子实际手写答案原样转写出来（暂不判对错、暂不出巩固题）。{unclear_tip}确认或改字后再继续：',
+            'card': {
+                'kind': 'photo_transcribe',
+                'source': tr['source'],
+                'attachments': uploads_meta,
+                'pdf_notes': pdf_notes,
+                'user_note': text_no_urls,
+                'items': tr_items,
+            },
+            'confirm_action': None,
+            'secondary_action': None,
+        }
+
+    # Build verified transcript lines when parent confirmed photo handwriting transcription
+    transcript_blocks = []
+    if isinstance(confirmed_transcript, list) and confirmed_transcript:
+        for idx, it in enumerate(confirmed_transcript[:6], 1):
+            if not isinstance(it, dict):
+                continue
+            ino = str(it.get('item_no') or f'第{idx}题').strip()[:20]
+            subj_t = str(it.get('subject') or '').strip()[:24]
+            qtxt = str(it.get('question_text') or '').strip()[:360]
+            cw = str(it.get('child_written') or '').strip()[:240]
+            if not qtxt and not cw:
+                continue
+            transcript_blocks.append({
+                'item_no': ino,
+                'subject': subj_t,
+                'question_text': qtxt,
+                'child_written': cw,
+                'bbox': practice_gen._sanitize_bbox(it.get('bbox')),
+            })
+        if not transcript_blocks:
+            raise AssistantError('请至少保留 1 条已核对的题目或孩子原写内容')
+        if len(transcript_blocks) == 1:
+            b = transcript_blocks[0]
+            raw = f'{b["subject"]} {b["item_no"]} {b["question_text"]}（孩子原写 {b["child_written"] or "未作答"}）'.strip()
+        else:
+            raw = '；'.join(
+                f'{i}. {b["subject"]} {b["item_no"]} {b["question_text"]}（孩子原写 {b["child_written"] or "未作答"}）'
+                for i, b in enumerate(transcript_blocks, 1)
+            )
+        text_no_urls = raw
 
     # -1. Submitted URL / Link handling (never misclassify https://... as English spelling words!)
     if urls and not valid_att_ids:
@@ -737,18 +800,26 @@ def ask(cfg, obj):
             'secondary_action': None,
         }
 
-    # 5. CORE M6 LOOP: Single Photo/Voice -> 1-5 Editable Mistakes + Cognitive Causes + BBoxes + Practice!
-    if is_wrong or re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', work_text) or subj != '科目待定':
-        multi = practice_gen.generate_multi_mistakes(cfg, child, subj, work_text, image_items=image_items, seen_prompts=seen_prompts)
+    # 5. CORE M6/M7 LOOP: Verified Transcript or Voice -> 1-5 Editable Mistakes + 15-Min Coaching Practice!
+    if transcript_blocks or is_wrong or re.search(r'\d+\s*[+\-×÷*/=]\s*\d+', work_text) or subj != '科目待定':
+        multi = practice_gen.generate_multi_mistakes(
+            cfg, child, subj, work_text,
+            image_items=image_items, seen_prompts=seen_prompts, recent_context=recent_ctx,
+        )
         mistakes = multi['mistakes']
         src_kind = multi['source']
         enriched = []
-        for m in mistakes:
+        for idx_m, m in enumerate(mistakes):
             m_tags = [t['name'] for t in tag_mod.extract_tags(m['subject'], m['wrong_title'], m['wrong_summary'])[:2]]
-            note_lines = [
+            note_lines = []
+            if idx_m < len(transcript_blocks):
+                tb = transcript_blocks[idx_m]
+                note_lines.append(f'【家长核对手写】{tb["item_no"]} 题目原文：{tb["question_text"]}')
+                note_lines.append(f'孩子原写：{tb["child_written"] or "（未作答）"}')
+            note_lines.extend([
                 f'题面与情况：{m["wrong_summary"]}',
                 f'认知错因：{m["error_cause_label"]}',
-            ]
+            ])
             if urls:
                 note_lines.append('参考链接：' + ' '.join(urls[:3]))
             if valid_att_ids:
@@ -764,7 +835,7 @@ def ask(cfg, obj):
                 'note': '\n'.join(note_lines),
                 'error_cause': m['error_cause'],
                 'error_cause_label': m['error_cause_label'],
-                'bbox': m.get('bbox') or [],
+                'bbox': m.get('bbox') or (transcript_blocks[idx_m]['bbox'] if idx_m < len(transcript_blocks) else []),
                 'encouragement': m['encouragement'],
                 'tags': m_tags,
                 'practice_items': m['items'],
@@ -781,6 +852,8 @@ def ask(cfg, obj):
                 'payload': {
                     'child_id': child['id'], 'day': today, 'attachments': valid_att_ids,
                     'mistakes': enriched,
+                    'adaptive_basis': (recent_ctx or {}).get('summary', ''),
+                    'difficulty_policy': (recent_ctx or {}).get('difficulty_policy', 'first_attempt'),
                 },
             }
             save_only_act = {
@@ -803,6 +876,8 @@ def ask(cfg, obj):
                     'day': today,
                     'attachments': valid_att_ids,
                     'practice_items': first['practice_items'],
+                    'adaptive_basis': (recent_ctx or {}).get('summary', ''),
+                    'difficulty_policy': (recent_ctx or {}).get('difficulty_policy', 'first_attempt'),
                 },
             }
             save_only_act = {
@@ -922,6 +997,11 @@ def confirm(cfg, obj):
             items=payload.get('practice_items') or [],
             uploads=payload.get('attachments') or [],
             request_key=(req_key + ':pset') if req_key else '',
+            meta={
+                'adaptive_basis': payload.get('adaptive_basis') or '',
+                'difficulty_policy': payload.get('difficulty_policy') or 'first_attempt',
+                'coaching_minutes': 15,
+            },
         )
         return dict(
             ok=True, action=action,
@@ -971,6 +1051,11 @@ def confirm(cfg, obj):
                     cfg, child, record_id=saved['record_id'], subject=subj, title=title, day=day,
                     items=m['practice_items'], uploads=atts,
                     request_key=f'{req_key}:pset{idx}' if req_key else '',
+                    meta={
+                        'adaptive_basis': payload.get('adaptive_basis') or '',
+                        'difficulty_policy': payload.get('difficulty_policy') or 'first_attempt',
+                        'coaching_minutes': 15,
+                    },
                 )
                 pset_ids.append(pset['practice_set_id'])
         return dict(

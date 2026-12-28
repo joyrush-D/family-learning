@@ -651,29 +651,51 @@ class FamilyHandler(BaseHTTPRequestHandler):
                 if child is None:
                     return self._json(404, {'error': '找不到孩子档案'})
                 return self._json(200, camp_mod.parent_review_practice(
-                    self.cfg, child, obj.get('practice_set_id', ''), obj.get('verdict', ''), note=obj.get('note', ''),
+                    self.cfg, child, obj.get('practice_set_id', ''), obj.get('verdict', ''),
+                    note=obj.get('note', ''), oral_explained=bool(obj.get('oral_explained', False)),
                 ))
             if path == '/api/practice/generate':
                 cid = str(obj.get('child_id') or '').strip()
                 rid = obj.get('record_id')
+                mode_override = str(obj.get('mode') or '').strip()
                 conn = open_read_only(self.cfg.db_path)
                 seen_prompts = []
+                recent_ctx = None
                 try:
                     child = next((p for p in load_profiles(conn, self.cfg) if p['id'] == cid), None) if conn else None
                     rec = conn.execute('SELECT * FROM records WHERE id=?', (rid,)).fetchone() if (conn and isinstance(rid, int)) else None
                     if conn and child and rec:
                         seen_prompts = camp_mod.collect_seen_prompts(conn, child['id'], record_id=rec['id'])
+                        recent_ctx = camp_mod.build_recent_learning_context(
+                            conn, child, record_id=rec['id'], subject=rec['subject'] or '',
+                            topic_hint=rec['title'] or '', mode_override=mode_override,
+                        )
                 finally:
                     if conn is not None:
                         conn.close()
                 if child is None or rec is None or rec['child'] != child['name']:
                     return self._json(404, {'error': '找不到对应错题'})
-                gen = practice_gen.generate_practice(self.cfg, child, rec['subject'] or '科目待定', f"{rec['title']} {rec['note']}", seen_prompts=seen_prompts)
+                gen = practice_gen.generate_practice(
+                    self.cfg, child, rec['subject'] or '科目待定',
+                    f"{rec['title']} {rec['note']}",
+                    seen_prompts=seen_prompts, recent_context=recent_ctx,
+                )
                 pset = camp_mod.assign_practice_set(
                     self.cfg, child, record_id=rec['id'], subject=gen['subject'],
                     title=rec['title'], day=self.cfg.today(), items=gen['items'],
+                    meta={
+                        'adaptive_basis': (recent_ctx or {}).get('summary', ''),
+                        'difficulty_policy': (recent_ctx or {}).get('difficulty_policy', 'first_attempt'),
+                        'coaching_minutes': 15,
+                    },
                 )
-                return self._json(200, {'ok': True, 'practice_set_id': pset['practice_set_id'], 'items_count': len(gen['items'])})
+                return self._json(200, {
+                    'ok': True,
+                    'practice_set_id': pset['practice_set_id'],
+                    'items_count': len(gen['items']),
+                    'adaptive_basis': (recent_ctx or {}).get('summary', ''),
+                    'difficulty_policy': (recent_ctx or {}).get('difficulty_policy', 'first_attempt'),
+                })
             if path == '/api/settings/model':
                 return self._json(200, {'ok': True, 'model': llm.save_model(self.cfg.data, obj)})
 

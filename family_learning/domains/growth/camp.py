@@ -17,7 +17,7 @@ from ...core import auth, llm
 from ...core.config import TZ, load_profiles
 from ...core.db import ensure_schema, open_read_only, table_exists, tx
 from ..assistant import math_verifier
-from ..learning import records as rec_mod
+from ..learning import fsrs, records as rec_mod
 from . import motivation
 
 
@@ -158,13 +158,20 @@ def resolve_session(cfg, secret):
         conn.close()
 
 
-def assign_practice_set(cfg, child, *, record_id, subject, title, day, items, uploads=(), request_key=''):
+def assign_practice_set(cfg, child, *, record_id, subject, title, day, items, uploads=(), request_key='', meta=None):
     """Parent-confirmed: create an assigned practice set in `practice_sets` for child's Growth Camp."""
     if not items:
         raise CampError('没有可派发的巩固题')
     now = cfg.now_iso()
     pset_id = 'ps_' + secrets.token_hex(8)
     req_key = str(request_key or '').strip()[:80]
+    init_resps = {}
+    if isinstance(meta, dict) and meta:
+        init_resps['_meta'] = {
+            'adaptive_basis': str(meta.get('adaptive_basis') or '')[:260],
+            'difficulty_policy': str(meta.get('difficulty_policy') or 'first_attempt')[:40],
+            'coaching_minutes': int(meta.get('coaching_minutes') or 15),
+        }
     with tx(cfg.db_path, immediate=True) as conn:
         ensure_schema(conn)
         if req_key:
@@ -182,7 +189,8 @@ def assign_practice_set(cfg, child, *, record_id, subject, title, day, items, up
             (
                 pset_id, child['id'], record_id, str(subject or '科目待定')[:40],
                 str(title or '巩固小练习')[:120], day, 'assigned',
-                json.dumps(items, ensure_ascii=False), '{}',
+                json.dumps(items, ensure_ascii=False),
+                json.dumps(init_resps, ensure_ascii=False),
                 json.dumps(list(uploads or []), ensure_ascii=False),
                 req_key, now, now,
             ),
@@ -295,15 +303,98 @@ def list_practice_sets_parent(conn, child_id, limit=20):
             resps = {}
         done_n = sum(1 for it in items if isinstance(resps.get(it.get('id')), dict) and resps[it['id']].get('done'))
         preview = resps.get('_parent_review') if isinstance(resps, dict) else None
+        pmeta = resps.get('_meta') if isinstance(resps, dict) and isinstance(resps.get('_meta'), dict) else {}
+        hints_total = sum(
+            int(v.get('hints_used') or 0)
+            for k, v in (resps.items() if isinstance(resps, dict) else ())
+            if not str(k).startswith('_') and isinstance(v, dict)
+        )
         out.append({
             'id': r['id'], 'short_code': short_code_for_pset(r['id']),
             'record_id': r['record_id'], 'subject': r['subject'],
             'title': r['title'], 'day': r['day'], 'status': r['status'],
             'done_count': done_n, 'total_count': len(items),
+            'hints_used_total': hints_total,
             'items': items, 'child_responses': resps,
             'parent_review': preview if isinstance(preview, dict) else None,
+            'meta': pmeta,
         })
     return out
+
+
+def build_recent_learning_context(conn, child, *, record_id=None, subject='', topic_hint='', mode_override=''):
+    """M7 Point 5 (0-DDL): Read child's grade, recent stuck topic, last verdict, and hints count before generating."""
+    grade = str((child or {}).get('grade') or '小学')
+    topic = str(topic_hint or '').removeprefix('错题：').strip()[:40] or '当前薄弱点'
+    last_verdict = ''
+    last_verdict_label = ''
+    last_hints = 0
+    recent_weak = topic
+
+    if conn is not None and child and table_exists(conn, 'practice_sets'):
+        rows = []
+        if isinstance(record_id, int) and record_id > 0:
+            rows = conn.execute(
+                'SELECT title, subject, status, child_responses_json, day FROM practice_sets '
+                'WHERE child_id=? AND record_id=? ORDER BY created_at DESC LIMIT 3',
+                (child['id'], record_id),
+            ).fetchall()
+        if not rows:
+            rows = conn.execute(
+                'SELECT title, subject, status, child_responses_json, day FROM practice_sets '
+                'WHERE child_id=? ORDER BY created_at DESC LIMIT 5',
+                (child['id'],),
+            ).fetchall()
+        if rows:
+            latest = rows[0]
+            if not topic_hint and latest['title']:
+                recent_weak = str(latest['title']).removeprefix('错题：').strip()[:40]
+            try:
+                resps = json.loads(latest['child_responses_json'] or '{}')
+            except (ValueError, TypeError):
+                resps = {}
+            last_hints = sum(
+                int(v.get('hints_used') or 0)
+                for k, v in (resps.items() if isinstance(resps, dict) else ())
+                if not str(k).startswith('_') and isinstance(v, dict)
+            )
+            prev = resps.get('_parent_review') if isinstance(resps.get('_parent_review'), dict) else {}
+            last_verdict = str(prev.get('verdict') or '')
+            last_verdict_label = str(prev.get('label') or '')
+
+    valid_overrides = ('hold_same_level', 'swap_numbers_same_type', 'review_transfer')
+    if mode_override in valid_overrides:
+        policy = mode_override
+    elif last_verdict == 'still_wrong' or last_hints >= 2:
+        policy = 'hold_same_level'
+    elif last_verdict == 'helped_pass' or last_hints >= 1:
+        policy = 'swap_numbers_same_type'
+    elif last_verdict == 'independent_pass':
+        policy = 'review_transfer'
+    else:
+        policy = 'first_attempt'
+
+    policy_desc = {
+        'hold_same_level': '保持当前难度不加难，换一道同类型例题继续巩固',
+        'swap_numbers_same_type': '暂不视作已会，换一组新数字再练同类型题',
+        'review_transfer': '上次已独立通过，安排轻量间隔复测与口头讲思路',
+        'first_attempt': '按 15 分钟三段节奏起步（带看例题 → 引导练习 → 独立自查）',
+    }[policy]
+    hist_part = (
+        f'上次「{last_verdict_label or last_verdict}」（提示 {last_hints} 次）'
+        if last_verdict or last_hints
+        else '首次针对该薄弱点练习'
+    )
+    summary = f'{grade} · 聚焦 1 个薄弱点「{recent_weak}」 · {hist_part} → {policy_desc}'
+    return {
+        'grade': grade,
+        'weak_topic': recent_weak,
+        'last_verdict': last_verdict,
+        'last_verdict_label': last_verdict_label,
+        'last_hints_used': last_hints,
+        'difficulty_policy': policy,
+        'summary': summary,
+    }
 
 
 def child_snapshot(cfg, child):
@@ -683,18 +774,20 @@ def practice_submit_answer(cfg, child, practice_set_id, item_id, answer_text, re
     return snap
 
 
-def parent_review_practice(cfg, child, practice_set_id, verdict, note=''):
-    """Parent 1-click verdict on a child's practice set: drives true FSRS-5 scheduling & Victory Wall."""
+def parent_review_practice(cfg, child, practice_set_id, verdict, note='', oral_explained=False):
+    """Parent 1-click verdict on a child's practice set: separates independent vs helped vs stuck and writes back to calendar."""
     verdict_map = {
         'independent_pass': ('completed', '独立复测', '独立尝试', '相近的新题或新片段', '[核定:独立做对]', '家长核定独立做对'),
-        'helped_pass': ('completed', '订正', '轻提示后完成', '相近的新题或新片段', '[核定:提示懂]', '家长核定提示/讲解后已理顺'),
-        'still_wrong': ('needs_retry', '复测', '独立尝试', '相近的新题或新片段', '[核定:仍错]', '家长核定仍有卡点，已缩短复习间隔'),
+        'helped_pass': ('completed', '订正', '轻提示后完成', '相近的新题或新片段', '[核定:提示懂]', '提示/讲解后懂了（暂不视作已会）'),
+        'still_wrong': ('needs_retry', '复测', '独立尝试', '相近的新题或新片段', '[核定:仍错]', '还有卡点（保持难度再练）'),
     }
     if verdict not in verdict_map:
         raise CampError('核定结果仅支持 independent_pass / helped_pass / still_wrong')
     new_status, fk, assist, rel_type, tag, label = verdict_map[verdict]
     clean_note = str(note or '').replace('\x00', '').strip()[:300]
     now_iso = cfg.now_iso()
+    today = cfg.today()
+    tomorrow = (dt.date.fromisoformat(today) + dt.timedelta(days=1)).isoformat()
 
     with tx(cfg.db_path, immediate=True) as conn:
         ensure_schema(conn)
@@ -705,8 +798,18 @@ def parent_review_practice(cfg, child, practice_set_id, verdict, note=''):
         if row is None:
             raise CampError('找不到这份巩固练习', 404, 'not_found')
         resps = json.loads(row['child_responses_json'] or '{}')
+        hints_n = sum(
+            int(v.get('hints_used') or 0)
+            for k, v in (resps.items() if isinstance(resps, dict) else ())
+            if not str(k).startswith('_') and isinstance(v, dict)
+        )
         resps['_parent_review'] = {
-            'verdict': verdict, 'label': label, 'note': clean_note, 'reviewed_at': now_iso,
+            'verdict': verdict,
+            'label': label,
+            'note': clean_note,
+            'oral_explained': bool(oral_explained),
+            'hints_used': hints_n,
+            'reviewed_at': now_iso,
         }
         conn.execute(
             'UPDATE practice_sets SET child_responses_json=?, status=?, updated_at=? WHERE id=?',
@@ -715,9 +818,10 @@ def parent_review_practice(cfg, child, practice_set_id, verdict, note=''):
         meta = dict(record_id=row['record_id'], subject=row['subject'], title=row['title'])
 
     rel_id = meta['record_id'] if isinstance(meta['record_id'], int) and meta['record_id'] > 0 else None
-    rec_note = f'{tag} {label}。' + (f'\n家长复盘：{clean_note}' if clean_note else '')
+    oral_tag = '（孩子已口头讲清思路，确认非蒙题）' if (verdict == 'independent_pass' and oral_explained) else ''
+    rec_note = f'{tag} {label}{oral_tag}。本次使用提示 {hints_n} 次。' + (f'\n家长复盘：{clean_note}' if clean_note else '')
     rec_mod.save_record(cfg, child, dict(
-        day=cfg.today(),
+        day=today,
         category='学习进展',
         subject=meta['subject'],
         title=f'{label}：{meta["title"].removeprefix("错题：")}',
@@ -727,6 +831,94 @@ def parent_review_practice(cfg, child, practice_set_id, verdict, note=''):
         followup_kind=fk if rel_id else '',
         assistance=assist,
         practice_relation=rel_type if rel_id else '',
-        request_key=f'parent-rev-{practice_set_id}-{verdict}-{cfg.today()}',
+        request_key=f'parent-rev-{practice_set_id}-{verdict}-{today}',
     ))
-    return dict(ok=True, practice_set_id=practice_set_id, status=new_status, verdict=verdict, label=label)
+
+    # Compute verdict-differentiated next review date & write back into `calendar_events`!
+    next_day = tomorrow
+    if verdict == 'independent_pass':
+        next_day = (dt.date.fromisoformat(today) + dt.timedelta(days=3)).isoformat()
+        if rel_id:
+            conn_ro = open_read_only(cfg.db_path)
+            if conn_ro is not None:
+                try:
+                    wrow = conn_ro.execute('SELECT * FROM records WHERE id=?', (rel_id,)).fetchone()
+                    if wrow is not None:
+                        fups = [dict(r) for r in conn_ro.execute(
+                            'SELECT * FROM records WHERE child=? AND related_record_id=? ORDER BY day ASC, id ASC',
+                            (child['name'], rel_id),
+                        ).fetchall()]
+                        plan = fsrs.schedule_wrong(dict(wrow), followups=fups, today=today)
+                        cand = str(plan.get('next_review_on') or '')
+                        if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', cand) and cand > today:
+                            next_day = cand
+                finally:
+                    conn_ro.close()
+
+    cal_info = None
+    if rel_id:
+        cal_prefix = {
+            'independent_pass': '间隔复测（独立过关后巩固）',
+            'helped_pass': '换新数字同型复测（上次靠提示）',
+            'still_wrong': '保难度同型例题再练（上次有卡点）',
+        }[verdict]
+        cal_info = rec_mod.schedule_family_review_on_calendar(
+            cfg, child,
+            record_id=rel_id,
+            title=meta['title'],
+            next_day=next_day,
+            note=clean_note or f'源于上次核定：{label}（提示 {hints_n} 次）',
+            verdict_label=cal_prefix,
+        )
+
+    if verdict == 'independent_pass':
+        next_step = {
+            'kind': 'calendar_scheduled',
+            'next_day': next_day,
+            'calendar_event_id': cal_info['event_id'] if cal_info else '',
+            'record_id': rel_id,
+            'summary': (
+                f'已确认独立做对{oral_tag}，后续间隔复习已写入日历 {next_day}。'
+                if cal_info else f'已确认独立做对{oral_tag}，建议 {next_day} 再轻复测一次。'
+            ),
+            'button_label': '',
+            'mode': '',
+        }
+    elif verdict == 'helped_pass':
+        next_step = {
+            'kind': 'swap_numbers_same_type',
+            'next_day': tomorrow,
+            'calendar_event_id': cal_info['event_id'] if cal_info else '',
+            'record_id': rel_id,
+            'summary': f'提示后懂了暂不视作已会：已排入明日（{tomorrow}）家庭复习日历，下次换一组新数字再独立练一道同型题。',
+            'button_label': '换新数字再出一组同型题',
+            'mode': 'swap_numbers_same_type',
+        }
+    else:
+        next_step = {
+            'kind': 'hold_same_level',
+            'next_day': tomorrow,
+            'calendar_event_id': cal_info['event_id'] if cal_info else '',
+            'record_id': rel_id,
+            'summary': f'还有卡点，保持当前难度不加难：已排入明日（{tomorrow}）家庭复习日历，换一道同类型例题继续练。',
+            'button_label': '保持难度换同型例题再练',
+            'mode': 'hold_same_level',
+        }
+
+    # Persist next_step metadata onto parent_review so reloads keep showing the clear calendar & action link
+    with tx(cfg.db_path, immediate=True) as conn:
+        row2 = conn.execute('SELECT child_responses_json FROM practice_sets WHERE id=?', (practice_set_id,)).fetchone()
+        if row2 is not None:
+            r2 = json.loads(row2['child_responses_json'] or '{}')
+            if isinstance(r2.get('_parent_review'), dict):
+                r2['_parent_review']['next_step'] = next_step
+                conn.execute(
+                    'UPDATE practice_sets SET child_responses_json=?, updated_at=? WHERE id=?',
+                    (json.dumps(r2, ensure_ascii=False), now_iso, practice_set_id),
+                )
+
+    return dict(
+        ok=True, practice_set_id=practice_set_id, status=new_status,
+        verdict=verdict, label=label, oral_explained=bool(oral_explained),
+        hints_used=hints_n, calendar_review=cal_info, next_step=next_step,
+    )

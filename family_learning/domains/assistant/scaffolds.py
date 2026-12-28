@@ -361,6 +361,7 @@ def english_word_card(word, context=''):
 
 def math_concept_card(text):
     raw = str(text or '').strip()
+    by_id = {sc['id']: sc for sc in _MATH_SCAFFOLDS}
     for sc in _MATH_SCAFFOLDS:
         if any(kw in raw for kw in sc['keywords']):
             return {
@@ -372,6 +373,28 @@ def math_concept_card(text):
                 'micro_step': sc['micro_step'],
                 'check_prompt': sc['check_prompt'],
             }
+    # Infer math concept directly from concrete arithmetic expressions (e.g. 52 - 17 -> borrowing subtraction)
+    m_sub = re.search(r'(\d{2,3})\s*[-−]\s*(\d{1,3})', raw)
+    if m_sub:
+        a, b = int(m_sub.group(1)), int(m_sub.group(2))
+        if a > b and (a % 10) < (b % 10):
+            sc = by_id['borrow_sub']
+            return {'kind': 'math_concept', **{k: sc[k] for k in ('concept', 'prereq_name', 'prereq_why', 'life_analogy', 'micro_step', 'check_prompt')}}
+    m_add = re.search(r'(\d{2,3})\s*[+＋]\s*(\d{1,3})', raw)
+    if m_add:
+        a, b = int(m_add.group(1)), int(m_add.group(2))
+        if (a % 10) + (b % 10) >= 10:
+            sc = by_id['carry_add']
+            return {'kind': 'math_concept', **{k: sc[k] for k in ('concept', 'prereq_name', 'prereq_why', 'life_analogy', 'micro_step', 'check_prompt')}}
+    if re.search(r'\d+\s*/\s*\d+', raw):
+        sc = by_id['fraction']
+        return {'kind': 'math_concept', **{k: sc[k] for k in ('concept', 'prereq_name', 'prereq_why', 'life_analogy', 'micro_step', 'check_prompt')}}
+    if re.search(r'\d+\.\d+', raw):
+        sc = by_id['decimal']
+        return {'kind': 'math_concept', **{k: sc[k] for k in ('concept', 'prereq_name', 'prereq_why', 'life_analogy', 'micro_step', 'check_prompt')}}
+    if '÷' in raw:
+        sc = by_id['div_remainder']
+        return {'kind': 'math_concept', **{k: sc[k] for k in ('concept', 'prereq_name', 'prereq_why', 'life_analogy', 'micro_step', 'check_prompt')}}
     return {
         'kind': 'math_concept',
         'concept': raw[:28] or '数学概念',
@@ -450,3 +473,62 @@ def extract_english_words(text):
         if lw not in _EN_IGNORE_WORDS and lw not in [x.lower() for x in seen]:
             seen.append(w)
     return seen
+
+
+def knowledge_card_for_record(subject, title, note='', root=None):
+    """Build read-only knowledge point & prerequisite step-back card directly for any wrong-question card."""
+    subj = str(subject or '').strip()
+    hay = f'{title or ""} {note or ""}'.strip()
+
+    if subj == '数学' or any(k in hay for k in ('退位', '进位', '余数', '分数', '周长', '面积', '小数', '应用题', '负数', '数轴', '除法', '乘法')):
+        card = math_concept_card(hay)
+        if root is not None:
+            from . import math_verifier
+            tax = math_verifier.lookup_local_taxonomy_prereqs(root, hay)
+            if tax and tax.get('prereqs'):
+                card['taxonomy_prereqs'] = tax['prereqs']
+                card['prereq_name'] = ' / '.join(tax['prereqs']) + '（本地知识依赖图） · ' + card['prereq_name']
+        card['subject'] = '数学'
+        return card
+
+    if subj == '语文':
+        card = chinese_scaffold_card(hay)
+        card['subject'] = '语文'
+        card.setdefault('prereq_why', '语文卡点重在先理解字理/语境/定位，再动手默写或作答，比机械重复更稳。')
+        return card
+
+    if subj == '英语':
+        words = extract_english_words(hay)
+        if detect_english_kind(hay) == 'grammar' or not words:
+            return {
+                'kind': 'english_scaffold',
+                'subject': '英语',
+                'concept': '英语语法信号词与句型结构',
+                'prereq_name': '先圈主语与时间信号词，再定动词/名词变形',
+                'prereq_why': '直接凭语感蒙词形容易反复出错，先找信号词就能稳住判断依据。',
+                'life_analogy': '像看交通信号灯：先看主语（单/复数）和时间词（现在/过去/经常），再决定动词穿什么“衣服”。',
+                'micro_step': '先不填空，只用手指指出句中决定变形的 1 个信号词。',
+                'check_prompt': '请孩子说出为什么选这个变形（依据哪个主语或时间词）。',
+            }
+        wc = english_word_card(words[0])
+        return {
+            'kind': 'english_scaffold',
+            'subject': '英语',
+            'concept': f'单词拼读与记忆：{wc["word"]}',
+            'prereq_name': f'自然拼读分节：{wc["syllables"]}' + (f' {wc["ipa"]}' if wc.get('ipa') else ''),
+            'prereq_why': '按音节和字母组合拆拍，比逐字母死记减少一半工作记忆负担。',
+            'life_analogy': wc['memory_tip'],
+            'micro_step': f'跟着读两遍音节「{wc["syllables"]}」，再遮住拼写一遍。',
+            'check_prompt': f'例句复现：{wc["sentence"]}',
+        }
+
+    return {
+        'kind': 'general_scaffold',
+        'subject': subj or '综合',
+        'concept': str(title or '错题知识点').removeprefix('错题：')[:36],
+        'prereq_name': '先退回课本/笔记原定义，再用一个小例子复述关键步骤',
+        'prereq_why': '当前学科暂未配置专用知识依赖图，先用原题与课本概念把卡住的那 1 步讲透。',
+        'life_analogy': '先让孩子指着原题说出“从哪一步开始不太确定”，再针对那一步做 1 道同难度例题。',
+        'micro_step': '不急着重做整题，先把已知条件和最终要问的内容各自圈出来。',
+        'check_prompt': '做完后请孩子用自己的话讲一遍解题关键步。',
+    }

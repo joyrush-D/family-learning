@@ -31,16 +31,44 @@ _VALID_LAB_TYPES = frozenset(('borrow', 'div_remainder', 'fraction', 'area', 'nu
 _ITEM_SCHEMA = {
     'type': 'object',
     'additionalProperties': False,
-    'required': ['role', 'role_label', 'prompt', 'hints', 'parent_reference', 'answer_type', 'expected_answer', 'audio_text'],
+    'required': ['role', 'role_label', 'prompt', 'hints', 'coach_question', 'parent_reference', 'answer_type', 'expected_answer', 'audio_text'],
     'properties': {
         'role': {'type': 'string', 'enum': ['warmup', 'variant', 'transfer']},
         'role_label': {'type': 'string'},
         'prompt': {'type': 'string'},
         'hints': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 2},
+        'coach_question': {'type': 'string'},
         'parent_reference': {'type': 'string'},
         'answer_type': {'type': 'string', 'enum': ['math', 'remainder', 'english_spell', 'chinese_exact', 'open']},
         'expected_answer': {'type': 'string'},
         'audio_text': {'type': 'string'},
+    },
+}
+
+_TRANSCRIBE_SCHEMA = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['items'],
+    'properties': {
+        'items': {
+            'type': 'array',
+            'minItems': 1,
+            'maxItems': 6,
+            'items': {
+                'type': 'object',
+                'additionalProperties': False,
+                'required': ['item_no', 'subject', 'question_text', 'child_written', 'unclear_flag', 'unclear_note', 'bbox'],
+                'properties': {
+                    'item_no': {'type': 'string'},
+                    'subject': {'type': 'string'},
+                    'question_text': {'type': 'string'},
+                    'child_written': {'type': 'string'},
+                    'unclear_flag': {'type': 'boolean'},
+                    'unclear_note': {'type': 'string'},
+                    'bbox': {'type': 'array', 'items': {'type': 'integer'}, 'minItems': 0, 'maxItems': 4},
+                },
+            },
+        },
     },
 }
 
@@ -166,12 +194,34 @@ def infer_error_cause(text, subject=''):
     return 'recall_slip'
 
 
+def _default_coach_question(role, hints):
+    if role == 'warmup':
+        return '先不急着算结果，请孩子指着例题说说：第一步要先看哪个数字或条件？'
+    if role == 'transfer':
+        return '做完后先别急着对答案：让孩子当小老师，把每一步怎么想的口头讲一遍，再自己检查一遍。'
+    if hints:
+        return f'如果孩子卡住，先轻声问一句：「{hints[0]}」'
+    return '引导孩子把中间步骤写出来，问一句：“这一步的数字是怎么变过来的？”'
+
+
 def _norm_items(raw_items):
     out = []
-    role_defaults = {'warmup': '热身超小步', 'variant': '变式巩固', 'transfer': '思路复盘'}
+    raw_list = list(raw_items or [])[:3]
+    role_defaults = {'warmup': '例题带看', 'variant': '引导练习', 'transfer': '独立做并自查'}
+    stage_defaults_3 = {
+        'warmup': (3, '第 1 段（约 3 分钟 · 带看例题）'),
+        'variant': (6, '第 2 段（约 6 分钟 · 引导练习）'),
+        'transfer': (6, '第 3 段（约 6 分钟 · 独立做并自己检查）'),
+    }
+    stage_defaults_2 = {
+        'warmup': (5, '第 1 段（约 5 分钟 · 带看例题）'),
+        'variant': (10, '第 2 段（约 10 分钟 · 引导后独立做并自查）'),
+        'transfer': (10, '第 2 段（约 10 分钟 · 独立做并自己检查）'),
+    }
     valid_types = ('math', 'remainder', 'english_spell', 'chinese_exact', 'open')
-    for idx, it in enumerate((raw_items or [])[:3], 1):
-        role = it.get('role') if it.get('role') in role_defaults else ('warmup' if idx == 1 else 'variant')
+    smap = stage_defaults_3 if len(raw_list) >= 3 else stage_defaults_2
+    for idx, it in enumerate(raw_list, 1):
+        role = it.get('role') if it.get('role') in role_defaults else ('warmup' if idx == 1 else ('transfer' if idx == 3 else 'variant'))
         hints = [str(h).strip()[:160] for h in (it.get('hints') or []) if str(h).strip()][:2]
         if not hints:
             hints = ['先放慢一点，把题目里的关键数字或关键词圈出来看看。']
@@ -181,10 +231,15 @@ def _norm_items(raw_items):
         exp = str(it.get('expected_answer') or '').strip()[:120]
         if not exp:
             atype = 'open'
+        mins, stitle = smap.get(role, (5, f'第 {idx} 段（约 5 分钟）'))
+        coach_q = str(it.get('coach_question') or '').strip()[:220] or _default_coach_question(role, hints)
         item = {
             'id': f'q{idx}',
             'role': role,
             'role_label': str(it.get('role_label') or role_defaults[role])[:24],
+            'stage_minutes': int(it.get('stage_minutes') or mins),
+            'stage_title': str(it.get('stage_title') or stitle)[:48],
+            'coach_question': coach_q,
             'prompt': str(it.get('prompt') or '').strip()[:500],
             'hints': hints,
             'parent_reference': str(it.get('parent_reference') or '').strip()[:400],
@@ -201,14 +256,100 @@ def _norm_items(raw_items):
     return [x for x in out if x['prompt']]
 
 
-def _local_math_practice(text, seen_prompts=()):
-    """Deterministic tailored math practice with real-number parameterized `lab_spec` micro-labs."""
+def transcribe_paper_photo(cfg, child, image_items, note=''):
+    """M7 Step 1 (0-DDL): Verbatim-transcribe child's handwritten work BEFORE judging right/wrong or generating practice."""
+    clean_note = str(note or '').strip()[:600]
+    state = llm.model_state(cfg.data)
+    if state.get('configured') and image_items:
+        user_parts = [{
+            'type': 'text',
+            'text': (
+                f'孩子年级：{child.get("grade") or "小学"}。\n'
+                f'家长补充说明：{clean_note or "（无额外说明，请转写图中可见题目及孩子手写答案）"}\n'
+                '请把图片中涉及的题目原文与孩子实际手写答案原样转写出来，保留孩子原来的写法和错误，不要帮孩子改正！'
+            ),
+        }]
+        for raw_bytes, mime in list(image_items)[:4]:
+            user_parts.append({'type': 'image_url', 'image_url': {'url': llm.image_data_url(raw_bytes, mime)}})
+        try:
+            res = llm.chat_json(
+                [
+                    {
+                        'role': 'system',
+                        'content': (
+                            '你是一位严谨的试卷手写转写助手。当前是“家长先核对原写”环节，必须严格遵守：\n'
+                            '1. 只做原样转写：分别输出 item_no（题号，如“第3题”）、subject（数学/语文/英语/科学/综合）、'
+                            'question_text（印刷/原题面）、child_written（孩子实际手写的算式或答案，原样保留错字、错数或漏写，绝不帮孩子改正！）；\n'
+                            '2. 严禁判定对错，严禁给评价，严禁出巩固题；\n'
+                            '3. 任何字迹模糊、被涂改、反光遮挡或拿不准的数字/符号，必须置 unclear_flag=true，'
+                            '并在 unclear_note 明确标出题号和看不清的位置（例如“第3题十位手写数字像1也像7，请家长确认”）；看得很清楚则 unclear_flag=false、unclear_note=""；\n'
+                            '4. bbox 返回该题在第一张图中的归一化位置 [x1,y1,x2,y2]（0..1000 整数），无法定位返回 []。严格返回 JSON。'
+                        ),
+                    },
+                    {'role': 'user', 'content': user_parts},
+                ],
+                _TRANSCRIBE_SCHEMA,
+                'family_m7_photo_transcribe',
+                data_path=cfg.data,
+                db_path=cfg.db_path,
+                timeout=45,
+                max_tokens=1800,
+            )
+            items = []
+            for idx, it in enumerate(list(res.get('items') or [])[:6], 1):
+                qtxt = str(it.get('question_text') or '').strip()[:360]
+                cw = str(it.get('child_written') or '').strip()[:240]
+                if not qtxt and not cw:
+                    continue
+                items.append({
+                    'id': f't{idx}',
+                    'item_no': str(it.get('item_no') or f'第{idx}题').strip()[:20],
+                    'subject': str(it.get('subject') or _detect_local_subject(f'{qtxt} {clean_note}') or '数学')[:24],
+                    'question_text': qtxt,
+                    'child_written': cw,
+                    'unclear_flag': bool(it.get('unclear_flag')),
+                    'unclear_note': str(it.get('unclear_note') or '').strip()[:160],
+                    'bbox': _sanitize_bbox(it.get('bbox')),
+                })
+            if items:
+                return {'source': 'llm', 'items': items}
+        except (llm.LLMUnavailable, llm.LLMError):
+            pass
+
+    # Clean offline / degraded fallback: never silently guess wrong/right without parent confirmation!
+    subj = _detect_local_subject(clean_note)
+    m_no = re.search(r'(第\s*[0-9一二三四五六七八九十]+\s*题)', clean_note)
+    item_no = m_no.group(1).replace(' ', '') if m_no else '第1题'
+    m_written = re.search(r'(?:算成|写成|答成|写成了|填了|写了)\s*([^\s，,。；;]{1,32})', clean_note)
+    guessed_written = m_written.group(1) if m_written else ''
+    return {
+        'source': 'local',
+        'items': [{
+            'id': 't1',
+            'item_no': item_no,
+            'subject': subj if subj != '综合' else '数学',
+            'question_text': clean_note or '（请对照原图简写题面，如 42 - 15）',
+            'child_written': guessed_written,
+            'unclear_flag': True,
+            'unclear_note': f'{item_no} 当前未走视觉识图（本地模式/AI 密钥待更新），请对照原图核对并补填孩子实际写的答案',
+            'bbox': [],
+        }],
+    }
+
+
+def _local_math_practice(text, seen_prompts=(), difficulty_policy='first_attempt'):
+    """Deterministic tailored math practice with real-number parameterized `lab_spec` + 15-min parent coaching prompts."""
     seen_blob = ' '.join(str(p) for p in (seen_prompts or ()))
+    hold_level = difficulty_policy == 'hold_same_level'
 
     # 1. Subtraction with borrowing
     m_sub = re.search(r'(\d{2,3})\s*[-−]\s*(\d{1,3})', text)
     if m_sub or any(k in text for k in ('退位', '借位', '减法')):
-        candidates = [(52, 17, 43, 18), (61, 26, 54, 19), (73, 28, 62, 27), (84, 39, 71, 25)]
+        candidates = (
+            [(32, 15, 24, 16), (41, 16, 33, 18), (52, 17, 43, 18)]
+            if hold_level
+            else [(52, 17, 43, 18), (61, 26, 54, 19), (73, 28, 62, 27), (84, 39, 71, 25)]
+        )
         v1, v2, t1, t2 = candidates[0]
         for pair in candidates:
             if f'{pair[0]} - {pair[1]}' not in seen_blob:
@@ -219,31 +360,34 @@ def _local_math_practice(text, seen_prompts=()):
         lab_seg = {'type': 'segment_bar', 'a': t1, 'b': t2, 'label_a': '原有绘本', 'label_b': '借走'}
         return _norm_items([
             {
-                'role': 'warmup', 'role_label': '热身超小步',
+                'role': 'warmup', 'role_label': '保难度同型例题' if hold_level else '例题带看（热身）',
                 'prompt': f'先把 {v1} 想成捆好的铅笔：拆开 1 捆十变成 10 支散的，{v1} 可以写成「{(v1 // 10 - 1) * 10} + ？」（填问号里的数）',
                 'hints': [
                     f'原来有 {v1 // 10} 捆十和 {v1 % 10} 支散的，拆开 1 捆后，散的铅笔多了 10 支。',
                     f'算一算 10 + {v1 % 10} 等于多少？',
                 ],
+                'coach_question': f'先不急着列竖式，问孩子：「{v1} 里拆开 1 捆十给个位，十位还剩几捆？散的变成几支？」',
                 'parent_reference': f'拆成 {(v1 // 10 - 1) * 10} + {10 + v1 % 10}，帮孩子看见十位少了 1、个位多了 10。',
                 'answer_type': 'math', 'expected_answer': str(10 + v1 % 10),
                 'lab_spec': lab_borrow,
             },
             {
-                'role': 'variant', 'role_label': '变式巩固',
+                'role': 'variant', 'role_label': '保难度引导跟练' if hold_level else '引导练习（换新数字）',
                 'prompt': f'用刚才拆捆的办法算一算新题：{v1} - {v2} = ？（写下你的计算过程和结果）',
                 'hints': [
                     f'个位 {v1 % 10} 不够减 {v2 % 10}，先向十位退 1 当 10，用 {10 + v1 % 10} 减 {v2 % 10}。',
                     f'十位被退走 1 之后还剩 {v1 // 10 - 1}，再减 {v2 // 10}。',
                 ],
+                'coach_question': f'让孩子先在十位点一个退位小点，问一句：「个位算完后，十位现在是几减 {v2 // 10}？」',
                 'parent_reference': f'参考结果：{v1} - {v2} = {ans}（十位退 1 后是 {v1 // 10 - 1} - {v2 // 10} = {ans // 10}）。',
                 'answer_type': 'math', 'expected_answer': str(ans),
                 'lab_spec': lab_borrow,
             },
             {
-                'role': 'transfer', 'role_label': '思路复盘',
-                'prompt': f'生活小场景：书架上有 {t1} 本绘本，借走了 {t2} 本，还剩多少本？顺便用一句话说说“十位为什么要少 1”。',
+                'role': 'transfer', 'role_label': '独立做并自己检查',
+                'prompt': f'生活小场景：书架上有 {t1} 本绘本，借走了 {t2} 本，还剩多少本？做完自己用加法验算，并口头说说“十位为什么要少 1”。',
                 'hints': ['先画两条线段判断是求“一共”还是求“还剩”，再注意个位不够减时的退位。'],
+                'coach_question': '这题先忍住不提示，等孩子独立写完自查后，请他当小老师讲一遍“十位为什么少 1”，确认不是蒙的。',
                 'parent_reference': f'参考结果：{t1} - {t2} = {t1 - t2}；能说清“拆了 1 个十给个位，所以十位少 1”就是真懂了。',
                 'answer_type': 'open', 'expected_answer': '',
                 'lab_spec': lab_seg,
@@ -584,14 +728,14 @@ def _detect_local_subject(text, hint_subject=''):
     return hint_subject if hint_subject and hint_subject != '科目待定' else '综合'
 
 
-def _local_single_mistake(raw_text, subject, seen_prompts=()):
+def _local_single_mistake(raw_text, subject, seen_prompts=(), difficulty_policy='first_attempt'):
     subj = _detect_local_subject(raw_text, subject)
     if subj == '英语':
         items = _local_english_practice(raw_text)
     elif subj == '语文':
         items = _local_chinese_practice(raw_text)
     elif subj == '数学':
-        items = _local_math_practice(raw_text, seen_prompts=seen_prompts)
+        items = _local_math_practice(raw_text, seen_prompts=seen_prompts, difficulty_policy=difficulty_policy)
     else:
         items = _norm_items([
             {
@@ -642,32 +786,42 @@ def _split_local_multi_text(raw_text):
     return [txt]
 
 
-def generate_multi_mistakes(cfg, child, subject, text, *, image_items=(), seen_prompts=()):
-    """M6 Core: extract 1-5 distinct mistakes + cognitive causes + bboxes + progressive practice in ONE VLM call."""
+def generate_multi_mistakes(cfg, child, subject, text, *, image_items=(), seen_prompts=(), recent_context=None):
+    """M6/M7 Core: extract 1-5 distinct mistakes + cognitive causes + bboxes + 15-min coached practice."""
     raw_text = str(text or '').strip()
     compact_text = re.sub(r'\s+', ' ', raw_text).strip()
     state = llm.model_state(cfg.data)
+    ctx = recent_context if isinstance(recent_context, dict) else {}
+    policy = str(ctx.get('difficulty_policy') or 'first_attempt')
 
     if state.get('configured') and (image_items or compact_text):
         avoid_note = ''
         if seen_prompts:
             avoid_note = '\n请务必换新数字/新情境，避免重复孩子以前做过的这些题：' + '；'.join(str(p)[:60] for p in list(seen_prompts)[:6])
+        ctx_note = ''
+        if ctx.get('summary'):
+            ctx_note = f'\n孩子近期学习上下文（请据此只聚焦 1 个薄弱点）：{ctx["summary"]}'
+            if policy == 'hold_same_level':
+                ctx_note += '\n策略要求：孩子上次仍有卡点，本次必须【保持当前难度不加难】，换一道同类型例题继续巩固。'
+            elif policy == 'swap_numbers_same_type':
+                ctx_note += '\n策略要求：孩子上次靠提示做对，暂不视作已会，本次必须【换一组全新数字】再练同类型题。'
         sys_prompt = (
             '你是一位温和、懂儿童心理学（SDT + 成长型思维）与 K12 学科教学法的家庭助教。'
-            '家长上传了试卷照片和/或语音文字描述。请一次性识别图中/描述中**所有明显的错题（1 到 5 道）**并严格返回 JSON：\n'
+            '家长提供了经核对的错题记录/照片描述。请整理错题（1 到 5 道；若上下文要求单点聚焦则只聚焦 1 个薄弱点）并严格返回 JSON：\n'
             '每道错题包含：\n'
             '1. subject（数学/语文/英语/科学/综合）、wrong_title（以“错题：”开头，中性知识点名，严禁出现“粗心/马虎/笨/已掌握/百分比”）、wrong_summary；\n'
             '2. error_cause（五选一：prereq_gap 前置断层 / concept_mix 概念混淆 / constraint_miss 审题漏条件 / step_skip 步骤跳跃 / recall_slip 提取滑失）；\n'
             '3. bbox：若来自试卷图片，返回该错题在第一张图中的归一化边框 [x1,y1,x2,y2]（0..1000 整数）；无图时返回空数组 []；\n'
-            '4. items（2–3 道阶梯巩固新题）：warmup（热身超小步）→ variant（换数字/语境变式）→ transfer（思路复盘）。\n'
+            '4. items（2–3 道约 15 分钟三段陪练题）：warmup（第 1 段约 3 分钟·例题带看）→ variant（第 2 段约 6 分钟·引导练习）→ transfer（第 3 段约 6 分钟·独立做并自查）。\n'
+            '   - 每道题必须填写 coach_question：1 句给家长直接念给孩子的苏格拉底引导问句（严禁剧透答案，仅家长小抄可见）；\n'
             '   - 学科策略：数学需保证算式精确；英语词汇题必须遮盖拼写并填 audio_text 为朗读词/句；语文古诗/错字题用字理/逐字校验（chinese_exact）；\n'
             '   - hints 严禁剧透答案；parent_reference 仅家长可见；\n'
             '   - answer_type 必填（math / remainder / english_spell / chinese_exact / open），客观题填纯 expected_answer，开放题填 ""；audio_text 无朗读需求填 ""。'
         )
         desc = (
             f'孩子年级：{child.get("grade") or "小学"}；学科线索：{subject}。\n'
-            f'家长说明：{compact_text or "（家长拍了试卷照片，请识别图中 1–5 道明显错题并分别出巩固题）"}'
-            f'{avoid_note}'
+            f'家长已核对说明：{compact_text or "（家长拍了试卷照片，请识别图中 1–5 道明显错题并分别出巩固题）"}'
+            f'{ctx_note}{avoid_note}'
         )
         user_parts = [{'type': 'text', 'text': desc}]
         for raw_bytes, mime in list(image_items)[:4]:
@@ -754,16 +908,16 @@ def generate_multi_mistakes(cfg, child, subject, text, *, image_items=(), seen_p
     local_list = []
     acc_seen = list(seen_prompts or ())
     for idx, seg in enumerate(segments, 1):
-        m = _local_single_mistake(seg, subject, seen_prompts=acc_seen)
+        m = _local_single_mistake(seg, subject, seen_prompts=acc_seen, difficulty_policy=policy)
         m['id'] = f'm{idx}'
         local_list.append(m)
         acc_seen.extend(it['prompt'] for it in m['items'])
     return {'source': 'local', 'mistakes': local_list}
 
 
-def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts=()):
+def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts=(), recent_context=None):
     """Backward-compatible single-mistake practice helper (returns first mistake of `generate_multi_mistakes`)."""
-    res = generate_multi_mistakes(cfg, child, subject, text, image_items=image_items, seen_prompts=seen_prompts)
+    res = generate_multi_mistakes(cfg, child, subject, text, image_items=image_items, seen_prompts=seen_prompts, recent_context=recent_context)
     first = dict(res['mistakes'][0])
     first['source'] = res['source']
     return first
