@@ -389,19 +389,25 @@ def ask(cfg, obj):
     if valid_att_ids and confirmed_transcript is None:
         tr = practice_gen.transcribe_paper_photo(cfg, child, image_items, note=text_no_urls)
         tr_items = tr['items']
+        llm_err = str(tr.get('llm_error') or '')
         unclear_nos = [it['item_no'] for it in tr_items if it.get('unclear_flag')]
-        unclear_tip = (
-            f'其中 {"、".join(unclear_nos)} 有字迹/内容待核对，已标橙提示。'
-            if unclear_nos
-            else '请快速核对题目与孩子原写是否一致。'
-        )
+        if llm_err:
+            reply_msg = f'⚠️ AI 视觉识图失败（{llm_err}），本次未能自动读取照片文字，已切换为手动核对模板。请先去「营地与设置」更新密钥，或先对照原图手填题目与孩子原写：'
+        else:
+            unclear_tip = (
+                f'其中 {"、".join(unclear_nos)} 有字迹/内容待核对，已标橙提示。'
+                if unclear_nos
+                else '请快速核对题目与孩子原写是否一致。'
+            )
+            reply_msg = f'已先把原图里的题目与孩子实际手写答案原样转写出来（暂不判对错、暂不出巩固题）。{unclear_tip}确认或改字后再继续：'
         return {
             'ok': True,
             'intent': 'photo_transcribe_preview',
-            'reply': f'已先把原图里的题目与孩子实际手写答案原样转写出来（暂不判对错、暂不出巩固题）。{unclear_tip}确认或改字后再继续：',
+            'reply': reply_msg,
             'card': {
                 'kind': 'photo_transcribe',
                 'source': tr['source'],
+                'llm_error': llm_err,
                 'attachments': uploads_meta,
                 'pdf_notes': pdf_notes,
                 'user_note': text_no_urls,
@@ -808,6 +814,7 @@ def ask(cfg, obj):
         )
         mistakes = multi['mistakes']
         src_kind = multi['source']
+        llm_err = str(multi.get('llm_error') or '')
         enriched = []
         for idx_m, m in enumerate(mistakes):
             m_tags = [t['name'] for t in tag_mod.extract_tags(m['subject'], m['wrong_title'], m['wrong_summary'])[:2]]
@@ -901,15 +908,21 @@ def ask(cfg, obj):
             secondary_act = save_only_act
 
         pdf_suffix = (' · ' + '；'.join(pdf_notes)) if pdf_notes else ''
-        reply_lead = (
-            f'一次识别出 {len(enriched)} 道错题（共配套 {total_qs} 道阶梯巩固题，可在下方勾选或原地修改题面）：'
-            if is_multi
-            else (
-                f'听懂了！已帮你整理好【{first["subject"]}】错题'
-                f'{"（已附 " + str(len(valid_att_ids)) + " 份原件" + pdf_suffix + "）" if valid_att_ids else ""}'
-                f'，并配套出了 {len(first["practice_items"])} 道「改进巩固新题」（支持原地微调后再派给孩子）：'
+        if llm_err:
+            reply_lead = (
+                f'⚠️ AI 模型调用失败（{llm_err}），本次已由本地规则模板临时生成 {len(enriched)} 组巩固练习'
+                '（可直接改字使用，建议去「营地与设置」更新密钥后再体验完整 AI 识图出题）：'
             )
-        )
+        else:
+            reply_lead = (
+                f'一次识别出 {len(enriched)} 道错题（共配套 {total_qs} 道阶梯巩固题，可在下方勾选或原地修改题面）：'
+                if is_multi
+                else (
+                    f'听懂了！已帮你整理好【{first["subject"]}】错题'
+                    f'{"（已附 " + str(len(valid_att_ids)) + " 份原件" + pdf_suffix + "）" if valid_att_ids else ""}'
+                    f'，并配套出了 {len(first["practice_items"])} 道「改进巩固新题」（支持原地微调后再派给孩子）：'
+                )
+            )
         return {
             'ok': True,
             'intent': 'wrong_and_practice',
@@ -927,6 +940,7 @@ def ask(cfg, obj):
                 'practice_items': first['practice_items'],
                 'mistakes': enriched,
                 'practice_source': src_kind,
+                'llm_error': llm_err,
                 'child_tired_today': child_tired_today,
                 'fsrs_hint': '保存后将按 FSRS-5 记忆曲线自动出现在首页「今日到期轻复测」',
             },
@@ -1071,11 +1085,13 @@ def confirm(cfg, obj):
 
     if action == 'review_practice_set':
         res = camp_mod.parent_review_practice(
-            cfg, child, payload.get('practice_set_id', ''), payload.get('verdict', ''), note=payload.get('note', ''),
+            cfg, child, payload.get('practice_set_id', ''), payload.get('verdict', ''),
+            note=payload.get('note', ''), oral_explained=bool(payload.get('oral_explained', False)),
         )
+        summary_msg = (res.get('next_step') or {}).get('summary') or f'已回写巩固结果：{res["label"]}，家庭复习日历已同步更新！'
         return dict(
             res, ok=True, action=action,
-            message=f'已回写巩固结果：{res["label"]}，FSRS-5 记忆间隔已同步更新！',
+            message=summary_msg,
         )
 
     if action == 'save_link_task':

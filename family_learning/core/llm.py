@@ -233,38 +233,157 @@ def _ledger_record(db_path, task, model, protocol, state, elapsed_ms, usage=(Non
 
 
 def health_alert(data_path, db_path):
-    """Read-only (0-DDL) check: warn parent immediately if the configured LLM API key is failing with 401/403."""
+    """Read-only (0-DDL) check: warn parent immediately if the configured LLM API key is failing."""
     st = model_state(data_path)
     if not st.get('configured'):
         return ''
     conn = open_read_only(db_path)
     if conn is None:
         return ''
+    mpath = Path(data_path) / 'model.json'
+    model_mtime = 0.0
+    if mpath.is_file():
+        try:
+            model_mtime = mpath.stat().st_mtime
+        except OSError:
+            model_mtime = 0.0
+
+    def _parse_ts(val):
+        if not val:
+            return 0.0
+        try:
+            d = dt.datetime.fromisoformat(str(val))
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=TZ)
+            return d.timestamp()
+        except ValueError:
+            return 0.0
+
     try:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_runtime'").fetchone():
-            return ''
-        row = conn.execute('SELECT state, last_run, last_error FROM agent_runtime WHERE id=1').fetchone()
-        if row is None:
-            return ''
-        err = str(row['last_error'] or '')
-        if not any(tok in err for tok in ('401', '403', 'Unauthorized', '鉴权失败')):
-            return ''
-        # Clear alert automatically once user edits private/model.json after last_run
-        mpath = Path(data_path) / 'model.json'
-        if mpath.is_file() and row['last_run']:
-            try:
-                last_dt = dt.datetime.fromisoformat(str(row['last_run']))
-                if last_dt.tzinfo is None:
-                    last_dt = last_dt.replace(tzinfo=TZ)
-                if mpath.stat().st_mtime > last_dt.timestamp() + 1:
-                    return ''
-            except (ValueError, OSError):
-                pass
-        return 'AI 模型接口鉴权失败（HTTP 401/403，API Key 可能已过期），识图与群摘要已暂退本地模式，请去「营地与设置」更新密钥'
+        # Check if a newer successful LLM call occurred in llm_usage_ledger
+        latest_ok_ts = 0.0
+        latest_row = None
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='llm_usage_ledger'").fetchone():
+            ok_row = conn.execute(
+                "SELECT started_at FROM llm_usage_ledger WHERE state='ok' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if ok_row is not None:
+                latest_ok_ts = _parse_ts(ok_row['started_at'])
+            latest_row = conn.execute(
+                'SELECT started_at, task, state FROM llm_usage_ledger ORDER BY id DESC LIMIT 1'
+            ).fetchone()
+
+        # 1. Background worker recorded 401/403 auth failure
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_runtime'").fetchone():
+            row = conn.execute('SELECT state, last_run, last_error FROM agent_runtime WHERE id=1').fetchone()
+            if row is not None:
+                err = str(row['last_error'] or '')
+                if any(tok in err for tok in ('401', '403', 'Unauthorized', '鉴权失败')):
+                    last_ts = _parse_ts(row['last_run'])
+                    cleared_by_edit = bool(model_mtime and last_ts and model_mtime > last_ts + 1)
+                    cleared_by_ok = bool(latest_ok_ts and last_ts and latest_ok_ts > last_ts + 1)
+                    if not cleared_by_edit and not cleared_by_ok:
+                        return 'AI 模型接口鉴权失败（HTTP 401/403，API Key 可能已过期），识图与群摘要已暂退本地模式，请去「营地与设置」更新密钥'
+
+        # 2. Interactive photo/practice/test call failed after the latest model.json edit
+        if latest_row is not None and latest_row['state'] in ('auth_failed', 'failed'):
+            fail_ts = _parse_ts(latest_row['started_at'])
+            cleared_by_edit = bool(model_mtime and fail_ts and model_mtime > fail_ts + 1)
+            if not cleared_by_edit:
+                if latest_row['state'] == 'auth_failed':
+                    return 'AI 模型接口鉴权失败（HTTP 401/403，API Key 可能已过期），识图与出题已暂退本地模式，请去「营地与设置」更新密钥'
+                task_name = str(latest_row['task'] or '')
+                if task_name.startswith(('family_m6_', 'family_m7_', 'model_connection_test')):
+                    return 'AI 模型最近一次调用失败，识图与出题已暂退本地模式，请去「营地与设置」核对接口并点「测试模型连接」'
+        return ''
     except sqlite3.Error:
         return ''
     finally:
         conn.close()
+
+
+def test_connection(data_path, db_path=None, timeout=12):
+    """Bounded 1-shot connectivity & API-key verification for the configured primary model (never leaks api_key)."""
+    try:
+        cfg = model_values(data_path)
+        endpoint, model = validate_model(cfg)
+    except LLMUnavailable as e:
+        return {'ok': False, 'error': str(e)}
+
+    responses_api = endpoint.endswith('/responses')
+    proto = 'responses' if responses_api else 'chat'
+    effort = cfg.get('reasoning_effort', '')
+    is_reasoning = bool(effort and effort != 'none') or bool(re.match(r'^(o[1-9]|gpt-5)', model.lower()))
+    if responses_api:
+        body = {'model': model, 'input': 'Reply OK', 'max_output_tokens': 32, 'stream': False, 'store': False}
+        if not is_reasoning:
+            body['temperature'] = 0
+        if effort:
+            body['reasoning'] = {'effort': effort}
+    else:
+        body = {
+            'model': model,
+            'messages': [{'role': 'user', 'content': 'Reply OK'}],
+            'max_tokens': 32,
+            'stream': False,
+        }
+        if not is_reasoning:
+            body['temperature'] = 0
+        if effort:
+            body['reasoning_effort'] = effort
+
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
+    if cfg.get('api_key'):
+        headers['Authorization'] = 'Bearer ' + cfg['api_key']
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
+    started = time.monotonic()
+    try:
+        req = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), headers=headers, method='POST')
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read(65536)
+        elapsed = (time.monotonic() - started) * 1000
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise ValueError('expected JSON object')
+        reported = str(result.get('model') or model)
+        _ledger_record(db_path, 'model_connection_test', model, proto, 'ok', elapsed, reported=reported)
+        return {
+            'ok': True,
+            'model': reported,
+            'elapsed_ms': int(elapsed),
+            'message': f'连接成功（{reported}，耗时 {int(elapsed)} ms），识图与出题已就绪！',
+        }
+    except HTTPError as e:
+        elapsed = (time.monotonic() - started) * 1000
+        detail = ''
+        try:
+            eb = e.read(1024).decode('utf-8', 'ignore')
+            ej = json.loads(eb)
+            if isinstance(ej, dict):
+                err_obj = ej.get('error')
+                if isinstance(err_obj, dict):
+                    detail = str(err_obj.get('message') or err_obj.get('code') or '')[:120]
+                elif isinstance(err_obj, str):
+                    detail = err_obj[:120]
+        except Exception:
+            pass
+        if e.code in (401, 403):
+            _ledger_record(db_path, 'model_connection_test', model, proto, 'auth_failed', elapsed)
+            return {
+                'ok': False,
+                'status': e.code,
+                'error': f'模型鉴权失败（HTTP {e.code}），API Key 无效或已过期，请更换密钥并重新保存' + (f'（{detail}）' if detail else ''),
+            }
+        _ledger_record(db_path, 'model_connection_test', model, proto, 'failed', elapsed)
+        return {
+            'ok': False,
+            'status': e.code,
+            'error': f'模型接口返回 HTTP {e.code}' + (f'：{detail}' if detail else '，请检查模型名与接口地址'),
+        }
+    except (URLError, TimeoutError, OSError, HTTPException, ValueError) as e:
+        elapsed = (time.monotonic() - started) * 1000
+        _ledger_record(db_path, 'model_connection_test', model, proto, 'failed', elapsed)
+        return {'ok': False, 'error': f'模型接口连接失败：{e}'}
 
 
 def usage_summary(db_path):
@@ -376,7 +495,7 @@ def chat_json(messages, schema, task_name, *, data_path, db_path=None, use_light
                 strict_mode = False
                 continue
             if e.code in (401, 403):
-                _ledger_record(db_path, task_name, model, proto, 'failed', (time.monotonic() - started) * 1000)
+                _ledger_record(db_path, task_name, model, proto, 'auth_failed', (time.monotonic() - started) * 1000)
                 raise LLMError(f'模型鉴权失败（HTTP {e.code}），API Key 可能已过期或无效，请在「营地与设置」更新密钥') from None
             if e.code in (429, 502, 503, 504) and attempt == 0:
                 time.sleep(1.2)

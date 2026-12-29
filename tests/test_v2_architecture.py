@@ -183,7 +183,7 @@ class TestV2CleanArchitecture(unittest.TestCase):
         self.assertTrue(final_snap['submitted_for_parent'])
 
         # Parent 1-click review closes the loop -> status='completed' & lights up Victory Wall
-        rev = camp.parent_review_practice(self.cfg, child, pset['id'], 'independent_pass', note='讲得很清楚')
+        rev = camp.parent_review_practice(self.cfg, child, pset['id'], 'independent_pass', note='讲得很清楚', oral_explained=True)
         self.assertEqual(rev['status'], 'completed')
         after_rev = camp.child_snapshot(self.cfg, child)
         self.assertEqual(after_rev['practices'][0]['status'], 'completed')
@@ -628,18 +628,25 @@ class TestV2CleanArchitecture(unittest.TestCase):
         code = camp.short_code_for_pset(pset['practice_set_id'])
         self.assertTrue(code.startswith('#P'))
 
-        # 1. Spoken return with short code matches exact practice set & updates FSRS via 1-click confirm
+        # 1. Spoken return with short code matches exact practice set & requires oral_explained for independent_pass
         ask_ret = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': f'打印卷 {code} 孩子做完了，独立全对'})
         self.assertEqual(ask_ret['intent'], 'review_practice')
         self.assertEqual(ask_ret['card']['practice_set_id'], pset['practice_set_id'])
         self.assertEqual(ask_ret['card']['verdict'], 'independent_pass')
+        with self.assertRaises(camp.CampError) as cm_oral:
+            assistant.confirm(self.cfg, {
+                'action': 'review_practice_set',
+                'payload': ask_ret['confirm_action']['payload'],
+            })
+        self.assertEqual(cm_oral.exception.code, 'oral_check_required')
         conf_ret = assistant.confirm(self.cfg, {
             'action': 'review_practice_set',
-            'payload': ask_ret['confirm_action']['payload'],
+            'payload': dict(ask_ret['confirm_action']['payload'], oral_explained=True),
         })
         self.assertEqual(conf_ret['status'], 'completed')
 
         # 2. Photographed paper return via HTTP /api/practice/review-photo NEVER creates duplicate wrong records
+        # and in offline/unreadable mode NEVER preselects independent_pass!
         server = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
         port = server.server_address[1]
         th = threading.Thread(target=server.serve_forever, daemon=True)
@@ -663,7 +670,7 @@ class TestV2CleanArchitecture(unittest.TestCase):
         with urlopen(req_photo, timeout=5) as r:
             gp = json.loads(r.read())
         self.assertTrue(gp['ok'])
-        self.assertEqual(gp['verdict'], 'independent_pass')
+        self.assertEqual(gp['verdict'], '')
         self.assertEqual(len(gp['item_results']), len(gen['items']))
 
         with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
@@ -1031,6 +1038,175 @@ class TestV2CleanArchitecture(unittest.TestCase):
         self.assertEqual(len(cal_for_rid), 1, 'Repeated reviews on one mistake must update 1 calendar event, not duplicate')
         wcard_final = next(w for w in snap_final['learning']['wrong'] if w['id'] == rid)
         self.assertEqual(wcard_final['calendar_review']['day'], rev_ind['calendar_review']['day'])
+
+    def test_18_issue366_oral_check_offline_grade_and_honest_llm_error(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from family_learning.core import llm
+
+        child = {'id': 'child-1', 'name': '示例甲', 'grade': '三年级'}
+        rec = rec_mod.save_record(self.cfg, child, {
+            'subject': '数学', 'title': '错题：两位数退位减法', 'note': '42-15=37', 'source': rec_mod.WRONG_SOURCE,
+        })
+        gen = practice_gen.generate_practice(self.cfg, child, '数学', '42-15 忘退位')
+        pset = camp.assign_practice_set(
+            self.cfg, child, record_id=rec['record_id'], subject='数学',
+            title='错题：两位数退位减法', day=self.cfg.today(), items=gen['items'],
+        )
+        psid = pset['practice_set_id']
+
+        # 1. Backend enforces oral_explained=True for independent_pass; helped_pass / still_wrong remain 1-click
+        with self.assertRaises(camp.CampError) as cm:
+            camp.parent_review_practice(self.cfg, child, psid, 'independent_pass', oral_explained=False)
+        self.assertEqual(cm.exception.status, 400)
+        self.assertEqual(cm.exception.code, 'oral_check_required')
+
+        self.assertEqual(camp.parent_review_practice(self.cfg, child, psid, 'helped_pass')['status'], 'completed')
+        self.assertEqual(camp.parent_review_practice(self.cfg, child, psid, 'still_wrong')['status'], 'needs_retry')
+
+        # 2. HTTP /api/practice/review strictly rejects independent_pass without oral_explained=True
+        srv = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        base = f'http://127.0.0.1:{port}'
+
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            tok = json.loads(r.read())['token']
+
+        req_bad = Request(
+            f'{base}/api/practice/review',
+            data=json.dumps({'child_id': 'child-1', 'practice_set_id': psid, 'verdict': 'independent_pass'}).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'X-Family-Token': tok},
+            method='POST',
+        )
+        with self.assertRaises(HTTPError) as cm_http:
+            urlopen(req_bad, timeout=5)
+        self.assertEqual(cm_http.exception.code, 400)
+        err_body = json.loads(cm_http.exception.read().decode('utf-8'))
+        self.assertEqual(err_body['code'], 'oral_check_required')
+
+        req_ok = Request(
+            f'{base}/api/practice/review',
+            data=json.dumps({'child_id': 'child-1', 'practice_set_id': psid, 'verdict': 'independent_pass', 'oral_explained': True}).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'X-Family-Token': tok},
+            method='POST',
+        )
+        with urlopen(req_ok, timeout=5) as r:
+            ok_rev = json.loads(r.read())
+        self.assertTrue(ok_rev['ok'])
+        self.assertTrue(ok_rev['oral_explained'])
+
+        # 3. Mock upstream LLM returning 401 -> honest error surfaced on photo transcribe, practice gen, paper grade, /api/day, and /api/settings/model/test!
+        mock_state = {'mode': '401'}
+
+        class _MockLLM(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length') or '0')
+                if length:
+                    self.rfile.read(length)
+                if mock_state['mode'] == '401':
+                    body = json.dumps({'error': {'code': 'AuthenticationError', 'message': "The API key doesn't exist"}}).encode('utf-8')
+                    self.send_response(401)
+                elif mock_state['mode'] == 'unclear_grade':
+                    inner = json.dumps({
+                        'verdict': 'independent_pass',
+                        'summary': '看不清',
+                        'item_results': [
+                            {'item_id': it['id'], 'observed_answer': '', 'status': 'unclear', 'note': '反光看不清'}
+                            for it in gen['items']
+                        ],
+                    }, ensure_ascii=False)
+                    body = json.dumps({
+                        'model': 'mock-vision-v1',
+                        'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': inner}]}],
+                    }, ensure_ascii=False).encode('utf-8')
+                    self.send_response(200)
+                else:
+                    body = json.dumps({
+                        'model': 'mock-vision-v1',
+                        'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'OK'}]}],
+                    }).encode('utf-8')
+                    self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = HTTPServer(('127.0.0.1', 0), _MockLLM)
+        mock_port = mock_srv.server_address[1]
+        threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+        self.addCleanup(mock_srv.shutdown)
+        self.addCleanup(mock_srv.server_close)
+
+        config.atomic_write_json(self.data / 'model.json', {
+            'base_url': f'http://127.0.0.1:{mock_port}/api/v3/responses',
+            'model': 'mock-vision-v1',
+            'light_model': '',
+            'api_key': 'expired-test-key',
+            'reasoning_effort': '',
+        })
+
+        # 3a. Photo upload with dead 401 key MUST surface honest llm_error in card & reply (never silently pretend it worked!)
+        up = storage.save_upload(self.cfg, TINY_PNG, 'real-hw.png')
+        tr_401 = assistant.ask(self.cfg, {'child_id': 'child-1', 'text': '', 'attachments': [up['id']]})
+        self.assertEqual(tr_401['intent'], 'photo_transcribe_preview')
+        self.assertEqual(tr_401['card']['source'], 'local')
+        self.assertIn('401', tr_401['card']['llm_error'])
+        self.assertIn('401', tr_401['reply'])
+
+        # 3b. /api/day immediately reflects llm.healthy == False and surfaces the 401 alert (even without agent_runtime!)
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            day_401 = json.loads(r.read())
+        self.assertTrue(day_401['llm']['configured'])
+        self.assertFalse(day_401['llm']['healthy'])
+        self.assertIn('401', day_401['llm']['alert'])
+        self.assertTrue(any('401' in a for a in day_401['sources_health']['alerts']))
+
+        # 3c. Paper photo grading with 401 key returns empty verdict + explicit llm_error
+        gp_401 = practice_gen.grade_paper_photo(self.cfg, child, {'title': 't', 'items': gen['items']}, [(TINY_PNG, 'image/png')])
+        self.assertEqual(gp_401['verdict'], '')
+        self.assertIn('401', gp_401['llm_error'])
+
+        # 3d. POST /api/settings/model/test catches 401 cleanly
+        req_test_401 = Request(
+            f'{base}/api/settings/model/test',
+            data=b'{}',
+            headers={'Content-Type': 'application/json', 'X-Family-Token': tok},
+            method='POST',
+        )
+        with urlopen(req_test_401, timeout=5) as r:
+            t_fail = json.loads(r.read())
+        self.assertFalse(t_fail['ok'])
+        self.assertEqual(t_fail['status'], 401)
+        self.assertIn('401', t_fail['error'])
+
+        # 3e. Even if LLM returns 200 with all item_results unclear, grade_paper_photo MUST clear verdict to ''
+        mock_state['mode'] = 'unclear_grade'
+        gp_unclear = practice_gen.grade_paper_photo(self.cfg, child, {'title': 't', 'items': gen['items']}, [(TINY_PNG, 'image/png')])
+        self.assertEqual(gp_unclear['source'], 'llm')
+        self.assertEqual(gp_unclear['verdict'], '')
+
+        # 3f. Once upstream key is fixed, POST /api/settings/model/test succeeds and clears /api/day health alert!
+        mock_state['mode'] = 'ok'
+        req_test_ok = Request(
+            f'{base}/api/settings/model/test',
+            data=b'{}',
+            headers={'Content-Type': 'application/json', 'X-Family-Token': tok},
+            method='POST',
+        )
+        with urlopen(req_test_ok, timeout=5) as r:
+            t_ok = json.loads(r.read())
+        self.assertTrue(t_ok['ok'])
+        self.assertEqual(t_ok['model'], 'mock-vision-v1')
+
+        with urlopen(f'{base}/api/day?child_id=child-1', timeout=5) as r:
+            day_ok = json.loads(r.read())
+        self.assertTrue(day_ok['llm']['healthy'])
+        self.assertEqual(day_ok['llm']['alert'], '')
 
 
 if __name__ == '__main__':

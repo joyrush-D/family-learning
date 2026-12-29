@@ -783,6 +783,8 @@ def parent_review_practice(cfg, child, practice_set_id, verdict, note='', oral_e
     }
     if verdict not in verdict_map:
         raise CampError('核定结果仅支持 independent_pass / helped_pass / still_wrong')
+    if verdict == 'independent_pass' and not oral_explained:
+        raise CampError('标为「独立做对」前，请先确认孩子已口头讲清一遍思路（确认不是蒙的）', 400, 'oral_check_required')
     new_status, fk, assist, rel_type, tag, label = verdict_map[verdict]
     clean_note = str(note or '').replace('\x00', '').strip()[:300]
     now_iso = cfg.now_iso()

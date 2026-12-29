@@ -436,7 +436,12 @@ class FamilyHandler(BaseHTTPRequestHandler):
             snap['token'] = self.csrf_token
             snap['asr'] = {'configured': bool(self.cfg.asr_url)}
             mstate = llm.model_state(self.cfg.data)
-            snap['llm'] = {'configured': mstate.get('configured', False)}
+            llm_alert = llm.health_alert(self.cfg.data, self.cfg.db_path)
+            snap['llm'] = {
+                'configured': mstate.get('configured', False),
+                'healthy': bool(mstate.get('configured', False) and not llm_alert),
+                'alert': llm_alert,
+            }
             snap['model'] = mstate
             snap['auth_enabled'] = bool(self._access_configs())
             snap['tls'] = {'active': self._is_https(), 'ca_available': bool(tls.ca_certificate(self.cfg.data))}
@@ -446,11 +451,17 @@ class FamilyHandler(BaseHTTPRequestHandler):
         # Lightweight compatibility endpoint for WeChat / QQ NapCat collectors (which fetch `token` here)
         if path == '/api/state':
             snap = agenda_mod.parent_day_snapshot(self.cfg)
+            mstate = llm.model_state(self.cfg.data)
+            llm_alert = llm.health_alert(self.cfg.data, self.cfg.db_path)
             return self._json(200, {
                 'ok': True, 'version': VERSION, 'today': snap['today'], 'token': self.csrf_token,
                 'children': snap['children'], 'sources_health': snap['sources_health'],
                 'asr': {'configured': bool(self.cfg.asr_url)},
-                'llm': {'configured': llm.model_state(self.cfg.data).get('configured', False)},
+                'llm': {
+                    'configured': mstate.get('configured', False),
+                    'healthy': bool(mstate.get('configured', False) and not llm_alert),
+                    'alert': llm_alert,
+                },
             })
 
         if path == '/api/agent/collector':
@@ -698,6 +709,8 @@ class FamilyHandler(BaseHTTPRequestHandler):
                 })
             if path == '/api/settings/model':
                 return self._json(200, {'ok': True, 'model': llm.save_model(self.cfg.data, obj)})
+            if path == '/api/settings/model/test':
+                return self._json(200, llm.test_connection(self.cfg.data, db_path=self.cfg.db_path))
 
             return self._json(404, {'error': '未找到接口'})
         except (

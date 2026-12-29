@@ -260,6 +260,7 @@ def transcribe_paper_photo(cfg, child, image_items, note=''):
     """M7 Step 1 (0-DDL): Verbatim-transcribe child's handwritten work BEFORE judging right/wrong or generating practice."""
     clean_note = str(note or '').strip()[:600]
     state = llm.model_state(cfg.data)
+    llm_err = ''
     if state.get('configured') and image_items:
         user_parts = [{
             'type': 'text',
@@ -312,18 +313,24 @@ def transcribe_paper_photo(cfg, child, image_items, note=''):
                     'bbox': _sanitize_bbox(it.get('bbox')),
                 })
             if items:
-                return {'source': 'llm', 'items': items}
-        except (llm.LLMUnavailable, llm.LLMError):
-            pass
+                return {'source': 'llm', 'items': items, 'llm_error': ''}
+        except (llm.LLMUnavailable, llm.LLMError) as e:
+            llm_err = str(e)
 
-    # Clean offline / degraded fallback: never silently guess wrong/right without parent confirmation!
+    # Clean offline / degraded fallback: never silently pretend AI read the photo!
     subj = _detect_local_subject(clean_note)
     m_no = re.search(r'(第\s*[0-9一二三四五六七八九十]+\s*题)', clean_note)
     item_no = m_no.group(1).replace(' ', '') if m_no else '第1题'
     m_written = re.search(r'(?:算成|写成|答成|写成了|填了|写了)\s*([^\s，,。；;]{1,32})', clean_note)
     guessed_written = m_written.group(1) if m_written else ''
+    unclear_note = (
+        f'{item_no} AI 视觉识图失败（{llm_err}），本次未读取照片内容，请去「营地与设置」更新密钥，或先对照原图手动填写题目与孩子原写'
+        if llm_err
+        else f'{item_no} 当前未配置视觉识图模型（本地模式），请对照原图核对并补填题目与孩子实际写的答案'
+    )
     return {
         'source': 'local',
+        'llm_error': llm_err,
         'items': [{
             'id': 't1',
             'item_no': item_no,
@@ -331,7 +338,7 @@ def transcribe_paper_photo(cfg, child, image_items, note=''):
             'question_text': clean_note or '（请对照原图简写题面，如 42 - 15）',
             'child_written': guessed_written,
             'unclear_flag': True,
-            'unclear_note': f'{item_no} 当前未走视觉识图（本地模式/AI 密钥待更新），请对照原图核对并补填孩子实际写的答案',
+            'unclear_note': unclear_note,
             'bbox': [],
         }],
     }
@@ -793,6 +800,7 @@ def generate_multi_mistakes(cfg, child, subject, text, *, image_items=(), seen_p
     state = llm.model_state(cfg.data)
     ctx = recent_context if isinstance(recent_context, dict) else {}
     policy = str(ctx.get('difficulty_policy') or 'first_attempt')
+    llm_err = ''
 
     if state.get('configured') and (image_items or compact_text):
         avoid_note = ''
@@ -899,9 +907,9 @@ def generate_multi_mistakes(cfg, child, subject, text, *, image_items=(), seen_p
                 except (llm.LLMUnavailable, llm.LLMError):
                     pass
             if parsed_mistakes:
-                return {'source': 'llm', 'mistakes': parsed_mistakes}
-        except (llm.LLMUnavailable, llm.LLMError):
-            pass
+                return {'source': 'llm', 'mistakes': parsed_mistakes, 'llm_error': ''}
+        except (llm.LLMUnavailable, llm.LLMError) as e:
+            llm_err = str(e)
 
     # Deterministic local multi-mistake extraction
     segments = _split_local_multi_text(raw_text)
@@ -912,7 +920,7 @@ def generate_multi_mistakes(cfg, child, subject, text, *, image_items=(), seen_p
         m['id'] = f'm{idx}'
         local_list.append(m)
         acc_seen.extend(it['prompt'] for it in m['items'])
-    return {'source': 'local', 'mistakes': local_list}
+    return {'source': 'local', 'mistakes': local_list, 'llm_error': llm_err}
 
 
 def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts=(), recent_context=None):
@@ -920,17 +928,19 @@ def generate_practice(cfg, child, subject, text, *, image_items=(), seen_prompts
     res = generate_multi_mistakes(cfg, child, subject, text, image_items=image_items, seen_prompts=seen_prompts, recent_context=recent_context)
     first = dict(res['mistakes'][0])
     first['source'] = res['source']
+    first['llm_error'] = res.get('llm_error', '')
     return first
 
 
 def grade_paper_photo(cfg, child, practice_set, image_items, note=''):
     """Paper-screen round-trip: evaluate a photographed handwritten/graded worksheet against an existing practice set.
 
-    NEVER creates a duplicate new wrong question — produces a structured verdict preview (`independent_pass |
-    helped_pass | still_wrong`) + per-item observation so the parent can 1-click confirm into FSRS-5.
+    NEVER creates a duplicate new wrong question and NEVER preselects `independent_pass` when photo reading
+    failed or all items are unclear (per Issue #366).
     """
     items = practice_set.get('items') or []
     state = llm.model_state(cfg.data)
+    llm_err = ''
     if state.get('configured') and image_items and items:
         q_lines = []
         for idx, it in enumerate(items, 1):
@@ -971,29 +981,36 @@ def grade_paper_photo(cfg, child, practice_set, image_items, note=''):
                 timeout=45,
                 max_tokens=1600,
             )
+            item_results = list(res.get('item_results') or [])[:len(items)]
+            all_unclear = bool(item_results) and all(ir.get('status') == 'unclear' for ir in item_results)
+            verdict = '' if all_unclear else str(res.get('verdict') or '')
+            if verdict not in ('', 'independent_pass', 'helped_pass', 'still_wrong'):
+                verdict = ''
+            summary = (
+                '照片字迹不够清晰，未能可靠识别各题作答（不预选结果），请对照原图手动选择本次核定结果。'
+                if all_unclear
+                else str(res.get('summary') or '已对照照片完成初步核对，请家长快速确认。')[:300]
+            )
             return {
                 'source': 'llm',
-                'verdict': res.get('verdict', 'helped_pass'),
-                'summary': str(res.get('summary') or '已对照照片完成初步核对，请家长快速确认。')[:300],
-                'item_results': list(res.get('item_results') or [])[:len(items)],
+                'llm_error': '',
+                'verdict': verdict,
+                'summary': summary,
+                'item_results': item_results,
             }
-        except (llm.LLMUnavailable, llm.LLMError):
-            pass
+        except (llm.LLMUnavailable, llm.LLMError) as e:
+            llm_err = str(e)
 
-    # Deterministic fallback when offline or LLM unconfigured
-    low = str(note or '')
-    if any(k in low for k in ('错', '没做对', '卡住', '不会')):
-        verdict = 'still_wrong'
-        summary = '已附批改卷原图（本地模式暂未自动识字），根据你的说明预选为「还有卡点」，确认后将缩短复习间隔。'
-    elif any(k in low for k in ('提示', '讲了', '订正')):
-        verdict = 'helped_pass'
-        summary = '已附批改卷原图（本地模式），预选为「提示/讲解后懂了」，请一键确认回写 FSRS。'
-    else:
-        verdict = 'independent_pass'
-        summary = '已附批改卷原图（本地模式），请对照下方参考答案点选本次真实掌握情况，一键回写 FSRS。'
+    # Honest offline / failed-LLM fallback: NEVER preselect a verdict when the photo was not read!
+    summary = (
+        f'照片视觉核对失败（{llm_err}），未自动判题、未预选结果。请先去「营地与设置」更新密钥，或对照原图与参考答案手动选择本次真实结果：'
+        if llm_err
+        else '已附批改卷原图（本地模式未自动识字，不预选结果），请对照原图与下方参考答案手动选择本次真实结果：'
+    )
     return {
         'source': 'local',
-        'verdict': verdict,
+        'llm_error': llm_err,
+        'verdict': '',
         'summary': summary,
         'item_results': [
             {'item_id': it.get('id', f'q{i}'), 'observed_answer': '', 'status': 'unclear', 'note': '请对照原图核对'}

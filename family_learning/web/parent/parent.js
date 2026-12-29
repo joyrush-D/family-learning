@@ -21,7 +21,8 @@
     },
     paperPhotoTarget: '', // practice_set_id awaiting 📷 拍回批改卷 upload
     paperUploading: false,
-    paperGrades: {}, // { psetId: { verdict, summary, item_results, source } }
+    paperGrades: {}, // { psetId: { verdict, summary, item_results, source, llm_error } }
+    modelTestResult: null, // { ok, message, error }
     refreshingInbox: false,
     pickingChild: false,
     inviteUrl: '',
@@ -290,7 +291,15 @@
         attachments: [d.id],
       });
       S.paperGrades[psetId] = res;
-      toast('已读完批改卷照片，确认下方结果即可一键回写 FSRS！');
+      if (res.llm_error) {
+        toast('照片视觉核对失败，请更新 API Key 或在下方对照原图手动点选结果');
+      } else if (!res.verdict) {
+        toast('批改卷原图已附好（未预选结果），请对照原图手动选择本次掌握情况');
+      } else if (res.verdict === 'independent_pass') {
+        toast('已读完批改卷照片：请确认孩子已口头讲清思路后再勾选回写日历');
+      } else {
+        toast('已读完批改卷照片，确认下方结果即可一键回写日历！');
+      }
       render();
     } catch (e) {
       toast(e.message);
@@ -455,11 +464,28 @@
   async function confirmAssistant(which) {
     const act = which === 'secondary' ? S.asst.reply?.secondary_action : S.asst.reply?.confirm_action;
     if (!act || S.asst.confirming) return;
+    let built;
+    try {
+      built = buildEditedConfirmPayload(act);
+    } catch (e) {
+      S.asst.err = e.message;
+      toast(e.message);
+      render();
+      return;
+    }
+    if (built.action === 'review_practice_set' && built.payload?.verdict === 'independent_pass') {
+      const oralAsst = document.querySelector('[data-oral-check-asst]');
+      if (!oralAsst || !oralAsst.checked) {
+        toast('先请孩子口头讲一遍思路并勾选上方确认，再标「独立做对」（确认不是蒙的）');
+        if (oralAsst) oralAsst.focus();
+        return;
+      }
+      built = { action: built.action, payload: Object.assign({}, built.payload, { oral_explained: true }) };
+    }
     S.asst.confirming = true;
     S.asst.err = '';
     render();
     try {
-      const built = buildEditedConfirmPayload(act);
       const reqKey = (S.asst.draftKey || ('asst_' + Date.now())) + '_' + (which || 'primary');
       const res = await apiPost('/api/assistant/confirm', {
         action: built.action,
@@ -627,6 +653,7 @@
           <span class="badge is-warm">第 1 步 · 先核对孩子手写原答（暂不判对错）</span>
           <span class="badge is-soft">${c.source === 'llm' ? '视觉原样转写' : '本地核对模板'}</span>
         </div>
+        ${c.llm_error ? `<div class="alert-strip" data-llm-card-error style="margin:6px 0"><span>⚠️ ${esc(c.llm_error)}</span><button type="button" class="btn btn-quiet" data-goto-tab="settings">去更新 API Key ›</button></div>` : ''}
         ${thumbs}
         <div class="item-list" data-transcribe-card>
           ${items.map((it, idx) => `
@@ -668,6 +695,7 @@
       const subjs = ['数学', '语文', '英语', '科学', '综合'];
       body = `
         <div class="row-meta">${srcBadge}${mistakes.length > 1 ? `<span class="badge is-warm">一拍拆出 ${mistakes.length} 道错题</span>` : ''}${firstImg ? `<button type="button" class="btn btn-quiet" data-deink-img="${esc(assetUrl(firstImg.url))}">✨ 去红/蓝笔手写预览</button>` : ''}</div>
+        ${c.llm_error ? `<div class="alert-strip" data-llm-card-error style="margin:6px 0"><span>⚠️ ${esc(c.llm_error)}</span><button type="button" class="btn btn-quiet" data-goto-tab="settings">去更新 API Key ›</button></div>` : ''}
         ${c.child_tired_today ? '<div class="small" style="color:var(--warm)">🌙 孩子今天在营地反馈有点累，已默认优先推荐「先存错题，明天再练」。</div>' : ''}
         ${thumbs}
         ${S.asst.deinkedUrl ? `<div class="deink-box"><div class="small muted" style="margin-bottom:4px">去手写淡化预览（可右键保存或截图留白卷）：</div><img src="${esc(S.asst.deinkedUrl)}" alt="去手写预览" style="max-height:220px;border-radius:8px;border:1px solid var(--line)"></div>` : ''}
@@ -695,6 +723,7 @@
           <div><span class="badge">${esc(c.short_code)}</span> <span class="badge is-soft">${esc(c.subject)}</span> <strong>${esc(c.title)}</strong></div>
           <div class="small" style="margin-top:6px">预选核定：<strong>${esc(c.verdict_label)}</strong></div>
           <div class="small muted" style="margin-top:4px">你的口述记录：${esc(c.note)}</div>
+          ${c.verdict === 'independent_pass' ? `<label class="small" style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:8px"><input type="checkbox" data-oral-check-asst><strong>已请孩子口头讲一遍思路（标「独立做对」前请确认不是蒙的）</strong></label>` : ''}
         </div>
       `;
     } else if (c.kind === 'english_words') {
@@ -820,8 +849,8 @@
     ];
 
     const banners = [];
-    if (alerts.length) {
-      banners.push(`<div class="alert-strip" data-source-alert><span>⚠️ ${esc(alerts[0])}</span><button type="button" class="btn btn-quiet" data-goto-tab="settings">去查看 ›</button></div>`);
+    for (const al of alerts.slice(0, 4)) {
+      banners.push(`<div class="alert-strip" data-source-alert><span>⚠️ ${esc(al)}</span><button type="button" class="btn btn-quiet" data-goto-tab="settings">去查看 ›</button></div>`);
     }
     if (guard.level === 'high' || guard.level === 'caution' || sig.mood_label || (sig.help_requests || []).length) {
       const parts = [];
@@ -894,10 +923,27 @@
 
       const gradePreviewHTML = pgrade ? `
         <div class="script-box" data-paper-grade-box>
-          <div><strong>📷 批改卷照片核对建议：</strong>${esc(pgrade.summary)}</div>
+          <div><strong>📷 批改卷照片核对：</strong>${esc(pgrade.summary)}</div>
+          ${pgrade.llm_error ? `<div class="alert-strip" style="margin:6px 0;padding:6px 10px;font-size:12.5px"><span>⚠️ ${esc(pgrade.llm_error)}</span><button type="button" class="btn btn-quiet" data-goto-tab="settings">去更新 API Key ›</button></div>` : ''}
           ${(pgrade.item_results || []).length ? `<div class="small muted" style="margin-top:4px">${pgrade.item_results.map((ir) => `${esc(ir.item_id)}: ${esc(ir.observed_answer || ir.note)} (${esc(ir.status)})`).join(' · ')}</div>` : ''}
+          ${(!pgrade.verdict || pgrade.verdict === 'independent_pass') ? `
+            <label class="small" style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:8px">
+              <input type="checkbox" data-oral-check-photo="${esc(ps.id)}">
+              <strong>已请孩子口头讲一遍思路（照片只能看书面结果，标「独立做对」前请确认不是蒙的）</strong>
+            </label>
+          ` : ''}
           <div class="row-acts" style="margin-top:6px">
-            <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="${esc(pgrade.verdict)}" data-from-photo="1">✓ 按照片建议一键回写并排日历</button>
+            ${pgrade.verdict === 'independent_pass' ? `
+              <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="independent_pass" data-oral-source="photo">✓ 确认「独立做对」并排日历</button>
+              <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="helped_pass">💡 改标「提示后懂了」</button>
+              <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="still_wrong">🔁 改标「还有卡点」</button>
+            ` : (pgrade.verdict ? `
+              <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="${esc(pgrade.verdict)}">✓ 按照片建议一键回写并排日历</button>
+            ` : `
+              <button type="button" class="btn btn-primary" data-review-pset="${esc(ps.id)}" data-verdict="independent_pass" data-oral-source="photo">✓ 独立做对（排入日历）</button>
+              <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="helped_pass">💡 提示后懂了（明日换新数）</button>
+              <button type="button" class="btn" data-review-pset="${esc(ps.id)}" data-verdict="still_wrong">🔁 还有卡点（保难度再练）</button>
+            `)}
           </div>
         </div>
       ` : '';
@@ -954,7 +1000,9 @@
       <section class="asst-hero" data-assistant-bar aria-label="拍照与语音交互小助手">
         <div class="asst-hero-sub">
           <span><strong>成长小助手</strong> · 正在为 <span class="badge">${esc(activeChildName)}</span> 记录 · 一拍多错题 + 语音/一句话</span>
-          <span class="small muted">${d.llm?.configured ? 'AI 识图出题就绪' : '本地极速模式'}</span>
+          ${d.llm?.alert
+            ? '<button type="button" class="badge is-warm" style="border:none;cursor:pointer" data-goto-tab="settings" data-llm-status-warn>⚠️ AI 密钥异常 · 点此更新</button>'
+            : `<span class="small muted">${d.llm?.configured ? 'AI 识图出题就绪' : '本地极速模式'}</span>`}
         </div>
         <form class="asst-bar" data-asst-form>
           <input type="file" id="asstPhotoInput" accept="image/*,.heic,.heif,application/pdf" multiple hidden>
@@ -1350,23 +1398,32 @@
           <h2 class="card-title">语音转写、AI 引擎与账号</h2>
           ${d.auth_enabled ? '<button type="button" class="btn btn-quiet" id="parentLogoutBtn">退出家长登录</button>' : ''}
         </div>
+        ${d.llm?.alert ? `<div class="alert-strip" style="margin-bottom:10px"><span>⚠️ ${esc(d.llm.alert)}</span></div>` : ''}
         <div class="row-meta" style="margin-bottom:10px">
           <span class="badge${d.asr?.configured ? '' : ' is-soft'}">本地语音转写 ASR：${d.asr?.configured ? '已就绪' : '未配置（可直接用系统语音输入法）'}</span>
-          <span class="badge${d.llm?.configured ? '' : ' is-soft'}">视觉识图与出题模型：${d.llm?.configured ? (esc(m.model || '已就绪')) : '未配置（已启用本地脚手架）'}</span>
-          <span class="badge is-soft">架构版本：v${esc(d.version || '2.2.0')}</span>
+          <span class="badge${d.llm?.alert ? ' is-warm' : (d.llm?.configured ? '' : ' is-soft')}">视觉识图与出题模型：${d.llm?.alert ? '鉴权/连接异常（需更新密钥）' : (d.llm?.configured ? (esc(m.model || '已就绪')) : '未配置（已启用本地脚手架）')}</span>
+          <span class="badge is-soft">架构版本：v${esc(d.version || '2.3.1')}</span>
         </div>
         ${m.origin !== 'environment' ? `
-          <details class="fold">
+          <details class="fold" ${d.llm?.alert ? 'open' : ''}>
             <summary>配置视觉识图与出题 AI 模型（密钥仅存本机 private/model.json）</summary>
             <form class="fold-body" data-model-form>
               <label class="small">接口地址（Base URL）<input type="text" inputmode="url" class="edit-mini" name="base_url" value="${esc(m.base_url || '')}" placeholder="https://api.openai.com/v1"></label>
               <label class="small">主模型名（视觉识图/出题）<input type="text" class="edit-mini" name="model" value="${esc(m.model || '')}" placeholder="gpt-4o / qwen-vl-max"></label>
               <label class="small">轻模型名（群通知/苏格拉底，可选）<input type="text" class="edit-mini" name="light_model" value="${esc(m.light_model || '')}" placeholder="可选"></label>
               <label class="small">API Key（留空保持原密钥不变）<input type="password" class="edit-mini" name="api_key" value="" placeholder="${m.has_api_key ? '已配置密钥（留空不修改）' : '填写 API Key'}"></label>
-              <div><button type="submit" class="btn btn-primary">保存模型配置</button></div>
+              <div class="row-acts">
+                <button type="submit" class="btn btn-primary">保存模型配置</button>
+                <button type="button" class="btn" id="testModelBtn">🔌 测试模型连接</button>
+              </div>
+              ${S.modelTestResult ? `<p class="${S.modelTestResult.ok ? 'asst-ok' : 'asst-err'}" role="status" data-model-test-result>${esc(S.modelTestResult.ok ? ('✓ ' + S.modelTestResult.message) : ('⚠️ ' + S.modelTestResult.error))}</p>` : ''}
             </form>
           </details>
-        ` : '<p class="small muted">当前模型由环境变量管理。</p>'}
+        ` : `
+          <p class="small muted">当前模型由环境变量管理。</p>
+          <div class="row-acts" style="margin-top:8px"><button type="button" class="btn" id="testModelBtn">🔌 测试模型连接</button></div>
+          ${S.modelTestResult ? `<p class="${S.modelTestResult.ok ? 'asst-ok' : 'asst-err'}" role="status" data-model-test-result>${esc(S.modelTestResult.ok ? ('✓ ' + S.modelTestResult.message) : ('⚠️ ' + S.modelTestResult.error))}</p>` : ''}
+        `}
       </section>
     `;
   }
@@ -1547,9 +1604,12 @@
     if (t.dataset.reviewPset && t.dataset.verdict) {
       const psetId = t.dataset.reviewPset;
       const verdict = t.dataset.verdict;
-      const oralBox = document.querySelector(`[data-oral-check="${psetId}"]`);
+      const oralSelector = t.dataset.oralSource === 'photo'
+        ? `[data-oral-check-photo="${psetId}"]`
+        : `[data-oral-check="${psetId}"]`;
+      const oralBox = document.querySelector(oralSelector) || document.querySelector(`[data-oral-check="${psetId}"]`);
       const oralChecked = Boolean(oralBox && oralBox.checked);
-      if (verdict === 'independent_pass' && !oralChecked && !t.dataset.fromPhoto) {
+      if (verdict === 'independent_pass' && !oralChecked) {
         toast('先请孩子口头讲一遍思路并勾选上方确认，再标「独立做对」（确认不是蒙的）');
         if (oralBox) oralBox.focus();
         return;
@@ -1560,7 +1620,7 @@
             child_id: S.childId,
             practice_set_id: psetId,
             verdict,
-            oral_explained: oralChecked || Boolean(t.dataset.fromPhoto),
+            oral_explained: oralChecked,
           });
           delete S.paperGrades[psetId];
           toast((res.next_step && res.next_step.summary) ? res.next_step.summary : `已核定：${res.label}（已同步更新复习日历）`);
@@ -1611,6 +1671,21 @@
           render();
           toast('已停用并吊销该孩子的营地会话，随时可重新生成链接开启');
         } catch (e) { toast(e.message); }
+      });
+      return;
+    }
+    if (t.id === 'testModelBtn') {
+      await withButtonBusy(t, '测试中…', async () => {
+        try {
+          const res = await apiPost('/api/settings/model/test', {});
+          S.modelTestResult = res;
+          toast(res.ok ? res.message : res.error);
+          await loadDay();
+        } catch (e) {
+          S.modelTestResult = { ok: false, error: e.message };
+          toast(e.message);
+          render();
+        }
       });
       return;
     }
@@ -1693,7 +1768,8 @@
       await withButtonBusy(btn, '保存中…', async () => {
         try {
           await apiPost('/api/settings/model', obj);
-          toast('AI 模型配置已保存');
+          S.modelTestResult = null;
+          toast('AI 模型配置已保存，请点击「测试模型连接」验证接口是否可用');
           await loadDay();
         } catch (e) { toast(e.message); }
       });
