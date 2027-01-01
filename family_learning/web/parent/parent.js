@@ -862,6 +862,7 @@
 
     const openTasks = d.tasks?.open || [];
     const olderTasks = d.tasks?.older || [];
+    const olderTotal = d.tasks?.older_total ?? olderTasks.length;
     const doneTasks = d.tasks?.done || [];
     const dig = d.digest || { channels: [], highlights: [], today_message_count: 0, recent_48h_message_count: 0, unread_media_count: 0 };
     const notices = d.notices || [];
@@ -1137,7 +1138,7 @@
         ` : '<p class="small muted">近 48 小时暂无新的微信/QQ 群老师通知。</p>'}
         ${notices.length > 6 ? `
           <details class="fold" style="margin-top:10px">
-            <summary>展开全部待确认通知（共 ${dig.pending_notice_count || notices.length} 条）</summary>
+            <summary>展开近 7 天待确认通知（共 ${dig.pending_notice_count || notices.length} 条）</summary>
             <div class="fold-body">
               ${notices.map((n) => `
                 <div class="row-item">
@@ -1204,13 +1205,13 @@
 
         ${olderTasks.length ? `
           <details class="fold" style="margin-top:12px">
-            <summary>更早的历史未完事项（${olderTasks.length} 项）</summary>
+            <summary>更早的历史归档事项（共 ${olderTotal} 项，已自动折叠不占今日清单）</summary>
             <div class="fold-body">
               ${olderTasks.map((t) => `
                 <div class="row-item">
                   <div class="row-main">
                     <div class="row-title">${esc(t.title)}</div>
-                    <div class="row-meta"><span class="badge is-soft">${esc(t.subject)}</span><span>原截止 ${esc(t.due)}</span></div>
+                    <div class="row-meta"><span class="badge is-soft">${esc(t.subject)}</span><span>${esc(t.effective_day ? ('记录/截止 ' + t.effective_day) : ('原截止 ' + (t.due || '历史归档')))}</span></div>
                   </div>
                   <div class="row-acts"><button type="button" class="btn btn-quiet" data-task-done="${esc(t.id)}">✓ 归档完成</button></div>
                 </div>
@@ -1326,22 +1327,45 @@
         </details>
       </section>
 
-      ${prog.length ? `
-        <section class="card">
-          <div class="card-head"><h2 class="card-title">学习进展与自主探索 <span class="badge">${prog.length} 条</span></h2></div>
-          <div class="item-list">
-            ${prog.slice(0, 15).map((r) => `
-              <div class="row-item">
-                <div class="row-main">
-                  <div class="row-title">${esc(r.title)}</div>
-                  <div class="row-meta"><span class="badge is-soft">${esc(r.subject)} · ${esc(r.category)}</span><span>${esc(r.day)}</span></div>
-                  ${r.note ? `<p class="row-body">${linkifyEsc(r.note)}</p>` : ''}
-                </div>
-              </div>
-            `).join('')}
+      ${prog.length ? (() => {
+        const cutoff30d = (() => {
+          const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d.today || '');
+          if (!m) return '';
+          const dtObj = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) - 30);
+          const y = dtObj.getFullYear();
+          const mo = String(dtObj.getMonth() + 1).padStart(2, '0');
+          const da = String(dtObj.getDate()).padStart(2, '0');
+          return `${y}-${mo}-${da}`;
+        })();
+        const recentProg = cutoff30d ? prog.filter((r) => (r.day || '') >= cutoff30d) : prog;
+        const archivedProg = cutoff30d ? prog.filter((r) => !r.day || r.day < cutoff30d) : [];
+        const renderProgRow = (r) => `
+          <div class="row-item">
+            <div class="row-main">
+              <div class="row-title">${esc(r.title)}</div>
+              <div class="row-meta"><span class="badge is-soft">${esc(r.subject)} · ${esc(r.category)}</span><span>${esc(r.day)}</span></div>
+              ${r.note ? `<p class="row-body">${linkifyEsc(r.note)}</p>` : ''}
+            </div>
           </div>
-        </section>
-      ` : ''}
+        `;
+        return `
+          <section class="card">
+            <div class="card-head">
+              <h2 class="card-title">学习进展与自主探索 <span class="badge">近 30 天 ${recentProg.length} 条</span></h2>
+              ${archivedProg.length ? `<span class="small muted">历史归档 ${archivedProg.length} 条</span>` : ''}
+            </div>
+            ${recentProg.length
+              ? `<div class="item-list">${recentProg.slice(0, 15).map(renderProgRow).join('')}</div>`
+              : '<p class="small muted">近 30 天暂无新记入的学习进展——可在首页「成长小助手」随口说一句好表现或拍张试卷照，随时开启新记录。</p>'}
+            ${archivedProg.length ? `
+              <details class="fold" style="margin-top:10px">
+                <summary>展开更早的历史进展归档（${archivedProg.length} 条 · ${esc((archivedProg[0]?.day || '').slice(0, 7))} 等）</summary>
+                <div class="fold-body">${archivedProg.slice(0, 20).map(renderProgRow).join('')}</div>
+              </details>
+            ` : ''}
+          </section>
+        `;
+      })() : ''}
     `;
   }
 

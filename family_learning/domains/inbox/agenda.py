@@ -41,6 +41,38 @@ def _parse_ledger_tasks(text):
     return out
 
 
+_ISO_DAY_RE = re.compile(r'^20\d{2}-\d{2}-\d{2}$')
+_EMBEDDED_ISO_RE = re.compile(r'\b(20\d{2}-\d{2}-\d{2})\b')
+
+
+def _is_iso_day(val):
+    s = str(val or '').strip()
+    if not _ISO_DAY_RE.fullmatch(s):
+        return False
+    try:
+        dt.date.fromisoformat(s)
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_task_day(due, *, source='', created='', updated=''):
+    """Return `(iso_due, effective_day)` so non-ISO Chinese text (`无明确截止` / `9月7日`) never sorts >= `2027-01-01`."""
+    raw_due = str(due or '').strip()
+    if _is_iso_day(raw_due):
+        return raw_due, raw_due
+    upd_day = str(updated or '').strip()[:10]
+    if _is_iso_day(upd_day):
+        return '', upd_day
+    cre_day = str(created or '').strip()[:10]
+    if _is_iso_day(cre_day):
+        return '', cre_day
+    found = [d for d in _EMBEDDED_ISO_RE.findall(f'{raw_due} {source}') if _is_iso_day(d)]
+    if found:
+        return '', max(found)
+    return '', ''
+
+
 def _subject_from_text(title, body=''):
     hay = f'{title} {body}'
     for subj in ('数学', '语文', '英语', '科学', '道法', '历史', '地理', '生物', '物理', '化学', '音乐', '美术', '体育'):
@@ -79,18 +111,30 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                 'motivation': None, 'sources_health': health,
             }
 
-        # 1. Task status overrides
+        today_d = dt.date.fromisoformat(today)
+        cutoff_48h = (today_d - dt.timedelta(days=2)).isoformat()
+        cutoff_7d = (today_d - dt.timedelta(days=7)).isoformat()
+
+        # 1. Task status overrides & linked agent_items timestamps (0-DDL)
         updates = {}
         if conn is not None and table_exists(conn, 'task_updates'):
             for r in conn.execute('SELECT id, status, note, updated FROM task_updates'):
                 updates[r['id']] = dict(r)
+
+        item_dates_by_task = {}
+        if conn is not None and table_exists(conn, 'agent_items'):
+            for r in conn.execute('SELECT id, task_id, created, updated FROM agent_items WHERE child_id=?', (child['id'],)):
+                meta_d = (r['created'] or '', r['updated'] or '')
+                item_dates_by_task[r['id']] = meta_d
+                if r['task_id']:
+                    item_dates_by_task[r['task_id']] = meta_d
 
         # 2. Collect tasks from manual_tasks + 跟踪台账.md + accepted agent_items
         open_tasks = []
         done_tasks = []
         seen_ids = set()
 
-        def _add_task(tid, title, due, source, action, default_status='待跟进', kind='task', evidence=''):
+        def _add_task(tid, title, due, source, action, default_status='待跟进', kind='task', evidence='', created='', updated=''):
             if tid in seen_ids:
                 return
             seen_ids.add(tid)
@@ -98,10 +142,14 @@ def parent_day_snapshot(cfg, child_id='', day=''):
             st = up.get('status') or default_status
             if st == '已取消':
                 return
-            overdue = bool(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', str(due or '')) and due < today and st != '已完成')
+            linked_cre, linked_upd = item_dates_by_task.get(tid, ('', ''))
+            eff_created = created or linked_cre
+            eff_updated = up.get('updated') or updated or linked_upd
+            iso_due, eff_day = _resolve_task_day(due, source=source, created=eff_created, updated=eff_updated)
+            overdue = bool(iso_due and iso_due < today and st != '已完成')
             item = {
-                'id': tid, 'title': title, 'due': due or '', 'source': source or '学校通知',
-                'action': action or '', 'status': st, 'overdue': overdue,
+                'id': tid, 'title': title, 'due': due or '', 'iso_due': iso_due, 'effective_day': eff_day,
+                'source': source or '学校通知', 'action': action or '', 'status': st, 'overdue': overdue,
                 'subject': _subject_from_text(title, action),
                 'kind': kind, 'evidence': evidence[:240],
             }
@@ -111,7 +159,7 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                 open_tasks.append(item)
 
         if conn is not None and table_exists(conn, 'manual_tasks'):
-            for r in conn.execute('SELECT * FROM manual_tasks WHERE child=? ORDER BY due DESC, id DESC LIMIT 60', (child['name'],)):
+            for r in conn.execute('SELECT * FROM manual_tasks WHERE child=? ORDER BY rowid DESC LIMIT 120', (child['name'],)):
                 _add_task(r['id'], r['title'], r['due'], r['source'], r['action'], r['original_status'] or '待跟进')
 
         for r in _parse_ledger_tasks(cfg.read_doc('跟踪台账.md')):
@@ -121,26 +169,36 @@ def parent_day_snapshot(cfg, child_id='', day=''):
         # 3. Auto-collected WeChat/QQ school notices (`agent_items`)
         pending_notices = []
         total_pending_notices = 0
+        archived_pending_notices = 0
         if conn is not None and table_exists(conn, 'agent_items'):
-            # Accepted recent school tasks
+            # Accepted school tasks (carry created & updated so old undated items archive cleanly after 7 days)
             for r in conn.execute(
-                "SELECT id, title, body, evidence, due, kind, state, created, task_id FROM agent_items "
-                "WHERE child_id=? AND state='accepted' ORDER BY created DESC LIMIT 30",
+                "SELECT id, title, body, evidence, due, kind, state, created, updated, task_id FROM agent_items "
+                "WHERE child_id=? AND state='accepted' ORDER BY updated DESC, created DESC LIMIT 60",
                 (child['id'],),
             ):
                 tid = r['task_id'] or r['id']
-                _add_task(tid, r['title'], r['due'], '群通知自动整理', r['body'][:240], '待跟进', kind='school_accepted', evidence=r['evidence'])
+                _add_task(
+                    tid, r['title'], r['due'], '群通知自动整理', r['body'][:240], '待跟进',
+                    kind='school_accepted', evidence=r['evidence'],
+                    created=r['created'] or '', updated=r['updated'] or '',
+                )
 
-            total_pending_notices = int(conn.execute(
+            all_pending = int(conn.execute(
                 "SELECT count(*) FROM agent_items WHERE child_id=? AND state='pending'",
                 (child['id'],),
             ).fetchone()[0])
+            total_pending_notices = int(conn.execute(
+                "SELECT count(*) FROM agent_items WHERE child_id=? AND state='pending' AND created>=?",
+                (child['id'], cutoff_7d),
+            ).fetchone()[0])
+            archived_pending_notices = max(0, all_pending - total_pending_notices)
 
-            # Pending notices waiting for 1-click accept/dismiss (most recent 25)
+            # Pending notices waiting for 1-click accept/dismiss (strictly recent 7 days so months-old items never resurface)
             for r in conn.execute(
                 "SELECT id, title, body, evidence, due, kind, state, created, plan FROM agent_items "
-                "WHERE child_id=? AND state='pending' ORDER BY created DESC LIMIT 25",
-                (child['id'],),
+                "WHERE child_id=? AND state='pending' AND created>=? ORDER BY created DESC LIMIT 25",
+                (child['id'], cutoff_7d),
             ):
                 try:
                     pmeta = json.loads(r['plan'] or '{}')
@@ -170,9 +228,6 @@ def parent_day_snapshot(cfg, child_id='', day=''):
         # 4. Recent raw WeChat & QQ messages + attachments + structured 48h digest for this child's bound groups
         recent_messages = []
         child_sources = {s['id']: s for s in health['sources'] if not s.get('child_id') or s['child_id'] == child['id']}
-        today_d = dt.date.fromisoformat(today)
-        cutoff_48h = (today_d - dt.timedelta(days=2)).isoformat()
-        cutoff_7d = (today_d - dt.timedelta(days=7)).isoformat()
         msg_today_count = 0
         msg_48h_count = 0
         att_by_msg = {}
@@ -314,6 +369,7 @@ def parent_day_snapshot(cfg, child_id='', day=''):
             'today_message_count': msg_today_count,
             'recent_48h_message_count': msg_48h_count,
             'pending_notice_count': total_pending_notices,
+            'archived_pending_notice_count': archived_pending_notices,
             'unread_media_count': unread_media_count,
             'channels': [
                 {
@@ -339,9 +395,15 @@ def parent_day_snapshot(cfg, child_id='', day=''):
         mot_state = motivation.read_state(conn, child['id'], today) if conn is not None else {
             'profile': dict(motivation.DEFAULT_PROFILE), 'signals': {}, 'recent': {},
         }
+        # Separate recent actionable tasks (strict ISO due or effective date >= cutoff_7d) from historical backlog
+        recent_open = [t for t in open_tasks if t['effective_day'] and t['effective_day'] >= cutoff_7d]
+        older_open = [t for t in open_tasks if not t['effective_day'] or t['effective_day'] < cutoff_7d]
+        recent_open.sort(key=lambda t: (0 if t['overdue'] else 1, t['iso_due'] or t['effective_day'] or '9999-99-99', t['id']))
+        older_open.sort(key=lambda t: (t['effective_day'] or '0000-00-00', t['id']), reverse=True)
+
         cal_rec_ids = {(r.get('review') or {}).get('record_id') for r in due_reviews}
         extra_fsrs_due = sum(1 for f in due_fsrs if f['record_id'] not in cal_rec_ids)
-        overdue_n = sum(1 for t in open_tasks if t['overdue'])
+        overdue_n = sum(1 for t in recent_open if t['overdue'])
         mot_snap = motivation.build_parent_snapshot(
             child, raw_recs, today, mot_state,
             overdue_count=overdue_n, due_review_count=len(due_reviews) + extra_fsrs_due,
@@ -350,17 +412,18 @@ def parent_day_snapshot(cfg, child_id='', day=''):
         if conn is not None:
             conn.close()
 
-    open_tasks.sort(key=lambda t: (0 if t['overdue'] else 1, t['due'] or '9999-99-99', t['id']))
-    # Separate recent actionable tasks (due within last 7 days or undated/upcoming) from older historical backlog
-    recent_open = [t for t in open_tasks if not t['due'] or t['due'] >= cutoff_7d]
-    older_open = [t for t in open_tasks if t['due'] and t['due'] < cutoff_7d]
     return {
         'ok': True,
         'today': today,
         'day': target_day,
         'children': children,
         'child': child,
-        'tasks': {'open': recent_open[:20], 'older': older_open[:30], 'done': done_tasks[:15]},
+        'tasks': {
+            'open': recent_open[:20],
+            'older': older_open[:35],
+            'older_total': len(older_open),
+            'done': done_tasks[:15],
+        },
         'digest': digest,
         'notices': pending_notices,
         'recent_messages': recent_messages[:20],

@@ -246,7 +246,7 @@ def save_manual_task(cfg, child, *, title, due='', source='家长链接收藏', 
     clean_title = str(title or '').replace('\x00', '').strip()[:120]
     if not clean_title:
         raise InboxError('事项标题不能为空')
-    clean_due = str(due or '').strip()[:20]
+    clean_due = str(due or '').strip()[:20] or cfg.today()
     clean_source = str(source or '家长添加').strip()[:40]
     clean_action = str(action or '').replace('\x00', '').strip()[:1200]
     seed = str(request_key or '').strip() or f'{child["id"]}:{clean_title}:{clean_action[:120]}'

@@ -1212,6 +1212,54 @@ class TestV2CleanArchitecture(unittest.TestCase):
         self.assertTrue(day_ok['llm']['healthy'])
         self.assertEqual(day_ok['llm']['alert'], '')
 
+    def test_19_stale_non_iso_tasks_and_old_notices_never_pollute_today(self):
+        # Seed legacy September non-ISO tasks (where Chinese Unicode > '2027-01-01'!) + old September notices
+        with db.tx(self.cfg.db_path, immediate=True) as conn:
+            conn.execute(
+                "INSERT INTO manual_tasks(id, child, title, due, original_status, source, action) VALUES (?,?,?,?,?,?,?)",
+                ('MANUAL-SEP1', '示例甲', '9月旧宣讲', '图片写9月7日前截止，09-07宣讲已过', '待跟进', '历史记录 2026-09-07', ''),
+            )
+            conn.execute(
+                "INSERT INTO manual_tasks(id, child, title, due, original_status, source, action) VALUES (?,?,?,?,?,?,?)",
+                ('MANUAL-SEP2', '示例甲', '9月无截止旧项', '无明确截止', '待跟进', '历史台账', ''),
+            )
+            conn.execute(
+                '''INSERT INTO agent_items(id, job_id, child_id, kind, title, body, evidence, due, state, created, updated, task_id, plan)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                ('item_sep_pending', 'j1', 'child-1', 'school', '9月旧待确认通知', '旧内容', '', '', 'pending', '2026-09-10T10:00:00+08:00', '2026-09-10T10:00:00+08:00', '', '{}'),
+            )
+            conn.execute(
+                '''INSERT INTO agent_items(id, job_id, child_id, kind, title, body, evidence, due, state, created, updated, task_id, plan)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                ('item_sep_acc', 'j1', 'child-1', 'school', '9月已接收无截止旧通知', '旧内容', '', '', 'accepted', '2026-09-12T10:00:00+08:00', '2026-09-12T10:00:00+08:00', '', '{}'),
+            )
+            now_iso = self.cfg.now_iso()
+            conn.execute(
+                '''INSERT INTO agent_items(id, job_id, child_id, kind, title, body, evidence, due, state, created, updated, task_id, plan)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                ('item_today_pending', 'j2', 'child-1', 'school', '今日新待确认通知', '今天作业', '', '', 'pending', now_iso, now_iso, '', '{}'),
+            )
+
+        # Accepting today's undated notice puts it into today's open tasks (via fresh `updated` timestamp)
+        inbox_store.act_on_notice(self.cfg, 'item_today_pending', 'accept')
+        # Saving a new manual task today without passing `due` defaults to today and stays in open tasks
+        inbox_store.save_manual_task(self.cfg, {'id': 'child-1', 'name': '示例甲'}, title='今日新收藏任务')
+
+        snap = agenda.parent_day_snapshot(self.cfg, 'child-1')
+        open_titles = [t['title'] for t in snap['tasks']['open']]
+        older_titles = [t['title'] for t in snap['tasks']['older']]
+
+        self.assertIn('今日新待确认通知', open_titles)
+        self.assertIn('今日新收藏任务', open_titles)
+        for stale in ('9月旧宣讲', '9月无截止旧项', '9月已接收无截止旧通知'):
+            self.assertNotIn(stale, open_titles, f'Stale item leaked into open_tasks: {stale}')
+            self.assertIn(stale, older_titles)
+
+        # September pending notice NEVER inflates recent 7-day pending notice list
+        self.assertFalse(any(n['title'] == '9月旧待确认通知' for n in snap['notices']))
+        self.assertEqual(snap['digest']['pending_notice_count'], 0)
+        self.assertGreaterEqual(snap['digest']['archived_pending_notice_count'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()
