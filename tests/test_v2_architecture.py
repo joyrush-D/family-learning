@@ -320,6 +320,9 @@ class TestV2CleanArchitecture(unittest.TestCase):
         restore_dir = self.root / 'restored'
         backup.restore(archive, restore_dir)
         self.assertTrue((restore_dir / 'private' / 'family.sqlite3').is_file())
+        daily_res = backup.daily(self.root)
+        self.assertEqual(daily_res['status'], 'created')
+        self.assertTrue(Path(daily_res['path']).is_file())
 
     def test_06_oss_upgrades_math_verifier_unseen_dedup_socratic_coach_and_reflection(self):
         # 1. Deterministic math verifier catches LLM arithmetic slips & verifies fractions
@@ -1259,6 +1262,33 @@ class TestV2CleanArchitecture(unittest.TestCase):
         self.assertFalse(any(n['title'] == '9月旧待确认通知' for n in snap['notices']))
         self.assertEqual(snap['digest']['pending_notice_count'], 0)
         self.assertGreaterEqual(snap['digest']['archived_pending_notice_count'], 1)
+
+        # Unread WeChat image message NEVER exposes raw '[image：内容未读取...]' as highlight card title
+        config.atomic_write_json(self.data / 'agent.json', {
+            'enabled': True,
+            'sources': [{'id': 'wx_img@chatroom', 'platform': 'wechat', 'child_id': 'child-1', 'name': '一班群', 'enabled': True, 'cursor': '0'}],
+        })
+        now_iso = self.cfg.now_iso()
+        inbox_store.ingest(self.cfg, {
+            'source_id': 'wx_img@chatroom', 'expected_cursor': '0', 'cursor': '1',
+            'checked_at': now_iso, 'last_message_time': now_iso,
+            'messages': [{'id': 'm_img1', 'time': now_iso, 'kind': 'image', 'sender': '李老师', 'text': '[image：内容未读取，仅保留消息说明]\n[图片]', 'unread': True}],
+            'error': '',
+        })
+        snap_img = agenda.parent_day_snapshot(self.cfg, 'child-1')
+        hl_titles = [h['title'] for h in snap_img['digest']['highlights']]
+        self.assertFalse(any(t.startswith('[image') for t in hl_titles), hl_titles)
+        self.assertTrue(any('李老师发了图片通知' in t for t in hl_titles), hl_titles)
+
+        # Zero-privacy live sanity checker validates real server invariants end-to-end
+        from family_learning.core import sanity
+        srv = srv_mod.create_server(self.cfg, host='127.0.0.1', port=0, use_tls=False)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        sres = sanity.run_checks(self.cfg, urls=(f'http://127.0.0.1:{port}',))
+        self.assertTrue(sres['ok'], sres)
 
 
 if __name__ == '__main__':

@@ -346,11 +346,25 @@ def parent_day_snapshot(cfg, child_id='', day=''):
                 continue
             seen_hl.add(key)
             urg = 'urgent' if any(k in txt for k in _urgent_cues) else ('week' if (any(k in txt for k in _action_cues) or m['attachments'] or is_unread_media) else 'info')
+            clean_lines = [
+                ln.strip() for ln in txt.splitlines()
+                if ln.strip() and not ln.strip().startswith(('[image', '[file', '[图片', '[文件'))
+                and '内容未读取，仅保留消息说明' not in ln
+            ]
+            if clean_lines:
+                hl_title = clean_lines[0][:64]
+                hl_body = '\n'.join(clean_lines)[:260]
+            elif m.get('kind') == 'file' or '[file' in txt or '[文件' in txt:
+                hl_title = f'{m["sender"] + "发了" if m["sender"] else "群内"}文件通知（请回群打开原文件）'
+                hl_body = ''
+            else:
+                hl_title = f'{m["sender"] + "发了" if m["sender"] else "群内"}图片通知（请回群查看原图，或截图发给小助手）'
+                hl_body = ''
             digest_highlights.append({
                 'kind': 'message', 'id': m['id'], 'subject': m['subject'],
                 'urgency': urg, 'urgency_label': _urg_labels[urg],
-                'title': txt.splitlines()[0][:64] if txt else '群内图片/文件通知',
-                'body': txt[:260], 'due': '',
+                'title': hl_title,
+                'body': hl_body, 'due': '',
                 'time': m['time'], 'sender': m['sender'],
                 'channel': f'{m["platform_label"]} · {m["group_name"]}',
                 'platform': m['platform'],

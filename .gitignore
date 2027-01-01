@@ -49,6 +49,7 @@
 !/family_learning/core/db.py
 !/family_learning/core/llm.py
 !/family_learning/core/pdf.py
+!/family_learning/core/sanity.py
 !/family_learning/core/storage.py
 !/family_learning/core/tls.py
 !/family_learning/domains/__init__.py

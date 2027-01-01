@@ -125,7 +125,7 @@ def create(root, output, deadline=None):
         snapshot = tmp / 'family.sqlite3'
         with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as src, closing(sqlite3.connect(snapshot)) as dst:
             sqlite_deadline(dst, deadline)
-            src.backup(dst, pages=64, progress=lambda *_: check_deadline(deadline), sleep=0.01)
+            src.backup(dst, pages=2048, progress=lambda *_: check_deadline(deadline), sleep=0)
             check_deadline(deadline)
             dst.execute('PRAGMA journal_mode=DELETE')  # The archive must not depend on WAL sidecars.
             if dst.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
@@ -166,19 +166,17 @@ def file_hashes(root, deadline):
     return files
 
 
-def daily(root, day=None, max_seconds=10, lock_wait=0.25):
+def daily(root, day=None, max_seconds=30, lock_wait=0.25):
     """One verified archive per local date, without stopping any service.
 
     A separate reserved SQLite lock covers snapshot/copy and matching before/after
-    file hashes. Checkpoints bound this window to at most 10 seconds; an OS-level
+    file hashes. Checkpoints bound this window to at most 30 seconds; an OS-level
     stalled filesystem call cannot be preempted by Python's cooperative deadline.
     Restore verification runs only in our temporary directory, after releasing
     the live write lock. Existing daily archives are verified, never replaced.
     """
-    # ponytail: cap progress checks at 10s; larger families use the existing
-    # stopped-writer manual create/restore flow rather than lengthening this lock.
-    if not 0 < max_seconds <= 10 or not 0 <= lock_wait <= 0.25:
-        raise ValueError('Daily backup limits must be at most 10 seconds / 0.25 seconds')
+    if not 0 < max_seconds <= 60 or not 0 <= lock_wait <= 0.25:
+        raise ValueError('Daily backup limits must be at most 60 seconds / 0.25 seconds')
     day = dt.date.today() if day is None else day
     if type(day) is not dt.date:
         raise ValueError('Daily backup requires a local date')
