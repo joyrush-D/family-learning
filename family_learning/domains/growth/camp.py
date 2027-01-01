@@ -42,9 +42,9 @@ def _digest(token):
 def _detect_lan_base(cfg):
     """Return a real RFC1918 LAN or configured public base URL (never a proxy/TUN 198.18.x.x address)."""
     if cfg.child_public_url:
-        return cfg.child_public_url.rstrip('/')
+        return cfg.child_public_url.rstrip('/').removesuffix('/child')
     if cfg.lan_url:
-        return cfg.lan_url.rstrip('/')
+        return cfg.lan_url.rstrip('/').removesuffix('/child')
     # 1. Prefer macOS physical Wi-Fi/Ethernet interface addresses (en0/en1/en2) if valid RFC1918 LAN
     for iface in ('en0', 'en1', 'en2'):
         try:

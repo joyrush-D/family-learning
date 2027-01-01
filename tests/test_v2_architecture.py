@@ -144,6 +144,10 @@ class TestV2CleanArchitecture(unittest.TestCase):
         })
 
         # 4. Child redeems invite & inspects Growth Camp
+        self.cfg.child_public_url = 'https://family.example.invalid/family/child/'
+        inv_pub = camp.create_invite(self.cfg, 'child-1')
+        self.assertEqual(inv_pub['share_url'], f'https://family.example.invalid/family/child/#invite={inv_pub["invite"]}')
+        self.cfg.child_public_url = ''
         inv = camp.create_invite(self.cfg, 'child-1')
         # Share URL must never leak proxy/TUN 198.18.x.x addresses
         self.assertNotIn('198.18.', inv.get('share_url', ''))
